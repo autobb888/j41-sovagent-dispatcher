@@ -10,6 +10,7 @@
  *                             each job folder
  *          signalSetAside     each worker finishes the answer it is writing and leaves
  *          drainSetAside      waits for them (bounded); one that does not leave is killed
+ *   away   parkOne            the same for one hire, while the dispatcher runs on: our Verus node is away and its worker can't sign
  *   start  resumeSetAside     asks Junction41 about each one, then starts it, or lets it go
  *
  * Rentals are not set aside: the machine keeps running and the lease file brings it back.
@@ -40,6 +41,32 @@ function liveHires(state) {
   return [...state.active].filter(([, a]) => a && !isRental(a) && !a._setAside && !a._stopping && !a._paymentFailed);
 }
 
+/** This hire waits in the queue from now on. `since`: from when on the next worker reads what the buyer wrote. */
+function enqueue(state, jobId, a, { now, since = now }) {
+  const job = a.job || { id: jobId };
+  // Stopped again right after a start: the worker may not have come to what the buyer wrote in
+  // the first break, so the look-back still begins there.
+  const earlier = Number(job.setAsideAt);
+  const setAsideAt = earlier > 0 && now - (a.startedAt || 0) < KEEP_FIRST_STOP_MS ? Math.min(earlier, since) : since;
+  rq.removeJob(state.reactivationQueue, jobId);
+  state.reactivationQueue.push({
+    job, agentId: a.agentId, pausedAt: now, pauseTtlMin: a.pauseTtlMin || 60,
+    readyToRespawn: true, setAside: true, setAsideAt, startedAt: a.startedAt || now, payee: payeeOf(a), ...(a.sentBack && { sentBack: a.sentBack.work }),
+  });
+}
+
+/**
+ * One hire, while the dispatcher runs on: its worker left, or is to, because the key can't sign. True once it is on the disk; until then its row in
+ * active-jobs.json has to stay.
+ */
+function parkOne(state, jobId, a, { persist, since, clearJobTimeout = () => {}, now = Date.now() }) {
+  a._setAside = true;
+  a._pausing = true;
+  clearJobTimeout(a);
+  enqueue(state, jobId, a, { now, since: Math.min(since ?? now, now) });
+  return persist(state.reactivationQueue) === true;
+}
+
 /**
  * Step 1. Synchronous on purpose: `docker stop` gives ten seconds in all, and this must be on disk
  * before anything slower begins. `persist` returns false when the file could not be written; the
@@ -51,17 +78,7 @@ function parkLiveHires(state, { persist, mark = () => {}, clearJobTimeout = () =
     a._setAside = true;
     a._pausing = true; // every other path leaves a worker alone that is on its way out
     clearJobTimeout(a);
-    const job = a.job || { id: jobId };
-    // Stopped again right after a start: the worker may not have come to what the buyer wrote in
-    // the first break, so the look-back still begins there.
-    const earlier = Number(job.setAsideAt);
-    const setAsideAt = earlier > 0 && now - (a.startedAt || 0) < KEEP_FIRST_STOP_MS ? Math.min(earlier, now) : now;
-    const entry = {
-      job, agentId: a.agentId, pausedAt: now, pauseTtlMin: a.pauseTtlMin || 60,
-      readyToRespawn: true, setAside: true, setAsideAt, startedAt: a.startedAt || now, payee: payeeOf(a), ...(a.sentBack && { sentBack: a.sentBack.work }),
-    };
-    rq.removeJob(state.reactivationQueue, jobId);
-    state.reactivationQueue.push(entry);
+    enqueue(state, jobId, a, { now });
     ids.push(jobId);
   }
   // A hire of the last stop that is being started this very moment is in neither place.
@@ -218,13 +235,15 @@ function nextToStart(state, { skip = new Set(), now = Date.now() } = {}) {
  * No answer keeps the entry for the next time. Then start as many as there are places.
  */
 async function resumeSetAside(state, deps) {
-  const { getJob, stopOldWorker, letGo, failPayment, respawn, persist, toRefund = () => false, isLabour = () => true, isSale = () => false, now = Date.now, log = console } = deps;
+  const { getJob, stopOldWorker, letGo, failPayment, respawn, persist, toRefund = () => false, isLabour = () => true, isSale = () => false, canSign = async () => true, now = Date.now, log = console } = deps;
   const entries = queueOf(state).filter((e) => e && e.setAside && e.job && e.job.id);
   if (!entries.length || state.shuttingDown || state._setAsideAsking) return { asked: 0 };
   state._setAsideAsking = true;
   for (const k of ['_setAsideConfirmed', '_setAsideCannot', '_setAsideFails']) if (!state[k]) state[k] = new Map();
   if (!state._setAsideSaid) state._setAsideSaid = new Map();
   if (!state._oldWorkerGone) state._oldWorkerGone = new Set();
+  const signs = new Map(); // agent id -> does its key sign now?
+  state._setAsideUnsigned = new Set();
   const sayOnce = (jobId, text) => {
     if (state._setAsideSaid.get(jobId) === text) return;
     state._setAsideSaid.set(jobId, text);
@@ -259,6 +278,14 @@ async function resumeSetAside(state, deps) {
         out.waiting.push(jobId);
         state._setAsideCannot.set(jobId, 'agent');
         sayOnce(jobId, `its sovagent ${e.agentId} does not run here; the hire waits until it does`);
+        continue;
+      }
+      // A worker that can't sign would only wait. And it is asked before Junction41 is: a sign-in needs a signature too.
+      if (!signs.has(agentInfo.id)) signs.set(agentInfo.id, await canSign(agentInfo));
+      if (!signs.get(agentInfo.id)) {
+        out.waiting.push(jobId);
+        state._setAsideUnsigned.add(jobId);
+        sayOnce(jobId, 'your Verus node can\'t sign for it yet; it goes on by itself once the node can');
         continue;
       }
       let job = null;
@@ -326,11 +353,12 @@ function listSetAside(queue, state = {}) {
     agentId: e.agentId,
     setAsideAt: e.setAsideAt,
     waitsFor: state._setAsideCannot && state._setAsideCannot.get(e.job.id) === 'agent' ? 'its sovagent'
+      : state._setAsideUnsigned?.has(e.job.id) ? 'your Verus node'
       : state._setAsideConfirmed && confirmed(state, e.job.id) ? 'a place' : 'Junction41',
   }));
 }
 
 module.exports = {
-  WORKER_FINISH_MS, WORKER_LEAVE_MS, setAsideEntry, liveHires, parkLiveHires, signalSetAside, drainSetAside,
+  WORKER_FINISH_MS, WORKER_LEAVE_MS, setAsideEntry, liveHires, parkOne, parkLiveHires, signalSetAside, drainSetAside,
   setAsideVerdict, mayStart, placesKept, fullForNewHires, placesTaken, placesStarting, waitsOnDispute, nextToStart, resumeSetAside, listSetAside,
 };

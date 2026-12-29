@@ -43,6 +43,18 @@ test('its own pack at its own price is signed, once, and is on the disk before a
   assert.equal(w2.signed.length, 1);
 });
 
+test('while the node that signs isn\'t ready no new order is signed. One that is signed goes on', async (t) => {
+  const w = packWorld(t);
+  const [old, next] = [w.j41.order(), w.j41.order()];
+  await w.orders.sign(w.agent, old.code);
+  w.whyNotNow = 'Your Verus node isn\'t ready: it catches up.';
+  await assert.rejects(w.orders.sign(w.agent, next.code), (e) => e.code === 'WAIT' && e.why === w.whyNotNow);
+  assert.deepEqual([w.signed.length, w.orders.store.read(next.code)], [1, null]);
+  assert.ok((await w.orders.sign(w.agent, old.code)).signature);
+  w.whyNotNow = null;
+  assert.ok((await w.orders.sign(w.agent, next.code)).signature);
+});
+
 test('anything else than its own pack, price and address is never signed', async (t) => {
   const pay = (seller, platform, more = []) => [{ role: 'seller', amountSats: seller, address: SELLER }, { role: 'platform', amountSats: platform, address: TESTNET_FEE_ADDRESS }, ...more];
   const wrongs = {

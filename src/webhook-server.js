@@ -398,7 +398,7 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
         res.end(JSON.stringify(envelope));
       } catch (e) {
         console.error(`[Discovery] Access request failed: ${e.message}`);
-        const code = e && e.code;
+        const code = e?.isSignerAway ? 'ACCESS_CHECK_LATER' : e && e.code;
         let status = 500;
         if (code === 'ACCESS_NOT_API_ENDPOINT' || code === 'ACCESS_SELLER_NOT_FOUND') status = 400;
         else if (['KEYS_UNSIGNED', 'KEYS_BAD_SIGNATURE', 'KEYS_TOO_OLD', 'IDENTITY_MISMATCH'].includes(code)) status = 502;
@@ -408,7 +408,8 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
         if (status === 500) {
           res.end(JSON.stringify({ error: 'Access request failed' }));
         } else {
-          res.end(JSON.stringify({ error: e.message || 'Access request failed', code }));
+          // Why the seller's node doesn't sign now is the seller's own business: it stands in the log.
+          res.end(JSON.stringify({ error: e.isSignerAway ? 'The seller can\'t give out a key just now. Ask again in a minute.' : e.message || 'Access request failed', code }));
         }
       }
       return;

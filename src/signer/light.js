@@ -31,8 +31,10 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
   let signer = null;
   /** What signs with this key. Each function asks for it before anything else, so without the package nothing is used up. */
   const own = () => { signer ??= lightPackage.openLight({ count: count() }).signerOf({ wif, network }); return signer; };
-  /** The key says it, so a damaged one shows. Without the package it is what keys.json has. */
-  const said = (name, saved) => (signer || !saved || lightPackage.hasLight() ? own()[name] : saved);
+  /** The key says it, so a damaged one shows. Where our code doesn't sign it is what keys.json has. */
+  const said = (name, saved) => {
+    try { return own()[name]; } catch (e) { if (saved && e.code === 'LIGHT_NOT_HERE') return saved; throw e; }
+  };
   // A buyer's own address is the i-address alone: nothing of a payment stays at the other one (buying/role.js).
   const permits = createPermits(() => (isBuyer({ role }) ? [iAddress] : [handle.address, iAddress]), guestOf);
   const permitted = (outputs, build, isToOne = false) => async (p) => {
@@ -51,6 +53,7 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
     iAddress,
     identity,
     role,
+    ownNode: null,
     signMessage: async (text) => own().signMessage(text),
     signDatahash: async (p) => own().signDatahash(p),
     /** Notes that this one payment may be built: {by, purpose, outputs: [{address, amount}]}. The answer takes it back if it wasn't used. */
@@ -72,9 +75,9 @@ function lightKey({ id, wif, network, address, publicKey, iAddress, identity, ro
       return its.signInputs({ hex, prevouts });
     },
     /** A buyer's request for API access, signed. `ephPub` belongs to a key that is made for this one request. */
-    async requestAccess({ sellerVerusId, ephPub }) { own(); return envelope.buildAccessRequest(wif, sellerVerusId, ephPub, network); },
+    async requestAccess({ sellerVerusId, ephPub }) { own(); return envelope.signAccessRequest(handle, sellerVerusId, ephPub); },
     /** A seller's answer to one: `payload`, locked for that buyer and signed. */
-    async mintAccess({ request, payload }) { own(); return envelope.mintAccessEnvelope(request, wif, payload, network); },
+    async mintAccess({ request, payload }) { own(); return envelope.sealAccessEnvelope(handle, request, payload); },
   };
   // What JSON shows of it. Reading `address` would decode the key.
   Object.defineProperty(handle, 'toJSON', { value: () => ({ id, identity, iAddress, network }) });

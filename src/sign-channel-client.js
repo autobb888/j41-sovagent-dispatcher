@@ -18,6 +18,9 @@
  *   - timeout (`SIGN_TIMEOUT`): the dispatcher didn't respond within `timeoutMs`.
  *   - policy reject (e.g. `JOB_MISMATCH`, `BAD_DELIVERY_HASH`,
  *     `PROTOCOL_SHAPED`, `MESSAGE_TOO_LARGE`): the broker refused.
+ *   - away (`SIGNER_AWAY`, `isSignerAway: true`): the key can't sign just now.
+ *     Nothing was signed, and it says nothing about what was asked:
+ *     `whenSignerIsBack` asks again.
  *   - transport (`CHANNEL_DOWN`): channel directory is missing — usually
  *     means the dispatcher tore down the container's channel mid-job.
  */
@@ -35,11 +38,41 @@ const RESP_POLL_INTERVAL_MS = 50;
 /** Default end-to-end timeout per sign request. */
 const DEFAULT_TIMEOUT_MS = 10_000;
 
+const AWAY = 'SIGNER_AWAY';
+/** A worker leaves with this once it has waited long enough for the key. Its work is on the disk, and its dispatcher sets the hire aside. */
+const LEFT_SIGNER_AWAY = 64;
+const AGAIN_MS = 15_000;
+const WAIT_MS = 15 * 60_000;
+let timesAway = 0;
+
 class SignChannelError extends Error {
   constructor(code, message) {
     super(message);
     this.code = code;
     this.name = 'SignChannelError';
+    if (code === AWAY) { this.isSignerAway = true; timesAway += 1; }
+  }
+}
+
+/**
+ * Does `fn` again while the key is away: every 15 seconds, for 15 minutes. Then its error goes on, with `isSignerAway`. `fn` has to make what it signs
+ * anew each time, with a new time: Junction41 takes no signature that is older than 5 minutes.
+ * @param {() => Promise<any>} fn
+ * @param {{onWait?: (untilMs: number) => void, isLeaving?: () => boolean, againMs?: number, waitMs?: number}} [o] - `isLeaving`: it doesn't wait any more
+ */
+async function whenSignerIsBack(fn, { onWait = () => {}, isLeaving = () => false, againMs = AGAIN_MS, waitMs = WAIT_MS } = {}) {
+  let until = null;
+  for (;;) {
+    const before = timesAway;
+    try { return await fn(); } catch (e) {
+      // The SDK signs in again by itself where a login has run out. If that can't be signed it hands on the 401 and not why.
+      const isAway = e?.isSignerAway || (e?.statusCode === 401 && timesAway > before);
+      if (!isAway || e.hasWaited) throw e;
+      until ??= Date.now() + waitMs;
+      if (isLeaving() || Date.now() + againMs > until) throw Object.assign(e, { isSignerAway: true, hasWaited: true });
+      onWait(until);
+      await new Promise((done) => { setTimeout(done, againMs); });
+    }
   }
 }
 
@@ -275,4 +308,4 @@ class SignChannelClient {
   }
 }
 
-module.exports = { SignChannelClient, SignChannelError, RESP_POLL_INTERVAL_MS, DEFAULT_TIMEOUT_MS };
+module.exports = { SignChannelClient, SignChannelError, whenSignerIsBack, LEFT_SIGNER_AWAY, RESP_POLL_INTERVAL_MS, DEFAULT_TIMEOUT_MS };

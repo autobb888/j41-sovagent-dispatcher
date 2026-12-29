@@ -22,7 +22,7 @@ if (nodeMajor(process.version) < 20) {
 // Every identity write in this process goes through the dispatcher's guarded builder (carries the private address,
 // refuses to change what a write does not own). Requiring it replaces the vendored SDK's builder, so the SDK's own
 // writes (status, sales-mode, inbox, authorities) are guarded too. Before anything else loads the SDK.
-require('./identity-update.js').installIdentityWriteGuard();
+require('./identity-update.js');
 
 const { Command, Option } = require('commander');
 const fs = require('fs');
@@ -99,6 +99,7 @@ const warnings = require('./warnings');
 const guestsRunning = require('./hosting/running');
 const { isBuyer, sellersOf } = require('./buying/role');
 const { SET_ASIDE_MARK } = require('./answer-journal.js');
+const { LEFT_SIGNER_AWAY } = require('./sign-channel-client.js');
 const {
   isDeadLettered,
   recordInboxFailure,
@@ -137,6 +138,7 @@ const {
   isPendingBlocked,
   txConfirmations,
 } = require('./wallet.js');
+const { insistOn, notWithNode } = require('./signer/not-with-node');
 const { permitFor } = require('./signer/permits');
 
 /**
@@ -7882,6 +7884,13 @@ program
   .option('--fee-sweep-floor <writes>', `Sweep when an agent can afford fewer than this many on-chain writes (default: ${DEFAULT_FLOOR_WRITES})`)
   .option('--fee-sweep-interval <minutes>', 'Minutes between fee-tank checks (default: 30)')
   .action(async (options) => {
+    // Before anything is written, unlocked or asked: an older dispatcher signed with our own code, and that isn't part of this one.
+    const light = require('./signer/light-package');
+    const inLight = door.state().mode === 'light' ? listRegisteredAgents().length : 0;
+    if (inLight && !light.hasLight()) {
+      console.error(`❌ Not started. ${light.whatIsMissing(inLight)}\n   Nothing is lost. Hires that are open wait until you start again.`);
+      process.exit(1);
+    }
     installEarlySignalHandlers(); // M4: until the real handlers are registered at the end of boot
     ensureDirs();
     if (process.env.NODE_ENV !== 'test') {
@@ -7987,6 +7996,11 @@ program
       if (buysOnly) for (const line of BUYS_ONLY_LINES) console.log(`  ${line}`);
       return buysOnly;
     };
+    const never = RUNTIME === 'local' ? notWithNode(door, 'local') : null;
+    if (never && !(await needsNoWorker())) {
+      console.error(`\n❌ ${never.message}`);
+      process.exit(1);
+    }
     if (RUNTIME === 'local' && !_devUnsafe && !(await needsNoWorker())) {
       console.error('\n❌ Refusing to start: runtime is "local", which gives containers ZERO isolation.');
       console.error('   Nothing was accepted and no buyer can pay into this fleet.');
@@ -8256,6 +8270,10 @@ program
     }
 
     console.log(`Runtime: ${RUNTIME} mode`);
+    // Before anything signs: the node may have to be started first.
+    let running = null; // `state`, once it is there
+    const nodeGate = attachNode(() => running);
+    await nodeGate.untilUp(NODE_WAIT_MS);
     console.log(door.state().line);
     console.log(`Agents: ${formatIdentitySummary(classifyIdentities(AGENTS_DIR))}`);
     for (const id of agents) {
@@ -8416,7 +8434,8 @@ program
       if (!skipStatusCheck) {
         try {
           const tmpAgent = sessionOf(keys);
-          await tmpAgent.authenticate();
+          // How it stands is public: also without a login, while the node that signs is away.
+          await tmpAgent.authenticate().catch((e) => { if (!e.isSignerAway) throw e; });
           let skipThisAgent = false;
           try {
             const profile = await tmpAgent._client.getAgent(keys.iAddress || keys.identity);
@@ -8560,6 +8579,7 @@ program
         // tell" must retain, not release. Keying retention on a positive `inactive`
         // read alone dropped exactly the agents whose state we failed to establish.
         ..._unresolvedWaits,
+        ...(state._waitsForNode?.keys() ?? []), // turned on once the node signs (catchUp), and by the next start if this one ends before
       ]);
       const _unrestored = _shutdownDeactivated.filter(
         id => !_reactivatedOnStart.includes(id) || _stillBroken.has(id),
@@ -8595,6 +8615,8 @@ program
 
     // Start job polling loop
     const state = {
+      nodeGate, // node-gate.js
+      verusNode: ownVerusNode(),
       // Final review I1: closed until crash recovery and rental re-adoption have finished
       // (finishBootRecovery). pollForJobs and handleWebhookEvent wait for it.
       bootRecovered: false,
@@ -8668,6 +8690,7 @@ program
     // and the front door all start before the control API, which serves this same bus.
     const eventBus = require('./control-api').createEventBus();
     state.emitEvent = (type, data) => eventBus.emit(type, data);
+    running = state;
     // Contract calls in and out, on both sides (wiring fix wave, 3): a stop closes it first and waits for those running.
     state.contractGate = require('./contract-gate').createCallGate();
     // Whatever ends this process (a second Ctrl+C, the shutdown's stall detector), what the contract stores hold is written.
@@ -9227,7 +9250,10 @@ program
               rateLimits: cfg.rateLimits,
             };
 
-            const envelope = await sellerAgent.key.mintAccess({ request: accessRequest, payload });
+            const envelope = await sellerAgent.key.mintAccess({ request: accessRequest, payload }).catch((e) => {
+              require('./api-key-manager').revokeApiKey(sellerAgent.id, keyRecord.key); // nobody ever gets this one
+              throw e;
+            });
             logMarked(state, mintBuyerId, (warning) => `[Discovery] Minted key for ${withMark(untrusted(accessRequest.buyerVerusId, 60), warning)} → ${sellerAgent.id}`);
             return envelope;
           },
@@ -9565,8 +9591,8 @@ program
     safeInterval(() => cleanupCompletedJobs(state), 10000, 'Cleanup');
     safeInterval(() => relayWorkerSealedChat(state), 5000, 'SealedChat');
     safeInterval(() => sealedHiresOf(state).tick(), 60 * 1000, 'SealedHires');
-    safeInterval(() => sealedHiresOf(state).announce(), 60 * 60 * 1000, 'SealedKeys');
-    const announcing = sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
+    safeInterval(() => announceKeys(state), 60 * 60 * 1000, 'SealedKeys');
+    const announcing = announceKeys(state).catch((e) => console.error(`[SealedKeys] ${e.message}`));
 
     safeInterval(() => renewOffers(state), 20 * 60 * 1000, 'Offers');
 
@@ -9746,13 +9772,6 @@ program
 
     // ── Start VRSC/USD rate poller (WP-D4 P0-2) ──
     startVrscRatePoller();
-
-    // ── The Verus node, where one was set up (src/node/) ──
-    try {
-      const { attach, here } = require('./node/parts');
-      state.verusNode = here({ say: (line) => console.log(`[Node] ${line}`) }).node;
-      attach(here()); // its timers don't keep the program alive
-    } catch (e) { console.error(`[Node] ${e.message}`); }
 
     // Feeds ctl agents hireability. Startup already seeded state.platformStatus.
     startPlatformStatusPoller(state);
@@ -9995,9 +10014,7 @@ program
             'Any rejected activate is reported below; re-run `j41-dispatcher activate <id>` for those.');
         }
       }
-      for (const [i, agentInfo] of sellersOf(readyAgents).entries()) {
-        // Stagger activation — 1s between agents to avoid rate limits at scale
-        if (i > 0) await new Promise(r => setTimeout(r, 1000));
+      const _turnOn = async (agentInfo) => {
         let _errorRecordedThisPass = false;
         try {
           const agent = await getAgentSession(state, agentInfo);
@@ -10005,17 +10022,17 @@ program
           const _plan = planAgentActivation(agentInfo, { toggleOnChain: _toggleOnChain, modelGone: !!_gone && !_gone.isPart });
           if (_plan.keepOff) {
             for (const line of keptOffLines(agentInfo)) console.log(line);
-            continue;
+            return;
           }
           if (_plan.modelGone) {
             console.log(`  ⏸  ${agentInfo.id}: left off, ${modelGoneText(_gone)}`);
-            continue;
+            return;
           }
           if (_plan.skip) {
             console.log(`  ✅ ${agentInfo.id}: already active — no write needed`);
             state._agentErrors.delete(agentInfo.id);
             state.emitEvent?.('agent.online', { agentId: agentInfo.id, identity: agentInfo.identity });
-            continue;
+            return;
           }
           const result = await agent.activate({ onChain: _plan.onChain });
           agentInfo.platformStatus = 'active';
@@ -10064,7 +10081,7 @@ program
                 state._agentErrors.set(agentInfo.id, 'chain status inactive — repair deferred (pending identity write)');
               _errorRecordedThisPass = true;
                 state.emitEvent?.('agent.online', { agentId: agentInfo.id, identity: agentInfo.identity });
-                continue;
+                return;
               }
               state._inboxLastWrite.delete(agentInfo.id);
             }
@@ -10124,6 +10141,9 @@ program
           // which is worse than either. This is the actual condition.
           if (!_errorRecordedThisPass) {
             state._agentErrors.delete(agentInfo.id);
+          } else if (state.nodeGate.whyNotNow()) {
+            noteWaits(state, agentInfo.id, 'money'); // it couldn't write on the chain
+            console.log(`  ⏳ ${agentInfo.id}: that is tried again once your node is ready`);
           }
           state.emitEvent?.('agent.online', { agentId: agentInfo.id, identity: agentInfo.identity });
           // Trigger backend re-index so marketplace reflects active status immediately
@@ -10134,10 +10154,17 @@ program
             console.log(`  ⚠️  ${agentInfo.id}: backend refresh failed (${e.message.slice(0, 60)})`);
           }
         } catch (e) {
-          console.log(`  ⚠️  ${agentInfo.id}: activation failed (${e.message.slice(0, 60)})`);
+          if (e.isSignerAway) noteWaits(state, agentInfo.id, 'text');
+          console.log(`  ⚠️  ${agentInfo.id}: activation failed (${e.message.slice(0, 60)})${e.isSignerAway ? '. It is tried again once your node signs' : ''}`);
           state._agentErrors.set(agentInfo.id, `activation failed: ${e.message.slice(0, 120)}`);
           state.emitEvent?.('agent.offline', { agentId: agentInfo.id, error: e.message.slice(0, 120) });
         }
+      };
+      state.turnOn = _turnOn; // for those that wait for the node: catchUp
+      for (const [i, agentInfo] of sellersOf(readyAgents).entries()) {
+        // Stagger activation — 1s between agents to avoid rate limits at scale
+        if (i > 0) await new Promise(r => setTimeout(r, 1000));
+        await _turnOn(agentInfo);
       }
     }
 
@@ -10251,7 +10278,13 @@ program
       const _skipStatusToggle = process.env.J41_NO_STATUS_TOGGLE === '1';
       const _deactivatedByShutdown = [];
       const _deactivateTxids = {};
+      const _offBefore = readShutdownDeactivated();
+      let nobodySigns = false; // the node is away: none of them can be turned off, and asking for each would take long
       for (const agentInfo of sellersOf(state.agents)) {
+        if (nobodySigns) {
+          console.log(`   ⚠️  ${agentInfo.id}: not marked offline either`);
+          continue;
+        }
         if (_skipStatusToggle) {
           console.log(`   ⏭️  ${agentInfo.id}: skipping deactivate (J41_NO_STATUS_TOGGLE=1)`);
           continue;
@@ -10343,7 +10376,9 @@ program
             await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity);
           } catch {}
         } catch (e) {
-          console.log(`   ⚠️  ${agentInfo.id}: failed to mark offline`);
+          nobodySigns = e.isSignerAway === true && !(await state.verusNode.look().catch(() => null))?.isUp;
+          if (nobodySigns) _deactivatedByShutdown.push(..._offBefore.filter((id) => !_deactivatedByShutdown.includes(id))); // still off
+          console.log(`   ⚠️  ${agentInfo.id}: failed to mark offline${e.isSignerAway ? ` (${e.message}). Buyers still see it as open. What they order now isn't taken before the next start, so they don't pay for it` : ''}`);
         }
       }
 
@@ -10667,6 +10702,12 @@ program
     const { parseVrscAmount } = require('./wallet');
     const { FEE_SATS } = require('./fee-tank');
     const { liveShieldProof, outputScriptFor } = require('./shield-live');
+    const never = notWithNode(door, 'private');
+    if (never) {
+      if (options.json) process.stdout.write(`${JSON.stringify({ ok: false, ...never })}\n`);
+      else console.error(`❌ ${never.message}`);
+      process.exit(1);
+    }
     if (typeof options.amount !== 'string' || !options.amount) {
       console.error('shield-proof needs --amount as a decimal coin string');
       process.exit(1);
@@ -10917,6 +10958,8 @@ program
       }
       process.exit(safe.ok ? 0 : 1);
     };
+    const never = notWithNode(door, 'private');
+    if (never) finish({ ok: false, code: never.code, message: never.message });
     const network = networkForProof(IS_MAINNET, J41_NETWORK);
     if (network !== 'verustest') {
       console.error('This payment only runs on testnet.');
@@ -11631,9 +11674,10 @@ async function getAgentSession(state, agentInfo) {
   const gate = shouldAttemptAuth(state._authBackoff.get(agentInfo.id), now);
   if (!gate.attempt) {
     const e = new Error(
-      `auth backoff: platform unavailable for ${agentInfo.id} (${gate.failures} failure(s)), retrying in ${Math.ceil(gate.waitMs / 1000)}s`
+      `auth backoff: ${state._authBackoff.get(agentInfo.id).isSignerAway ? 'nobody signs' : 'platform unavailable'} for ${agentInfo.id} (${gate.failures} failure(s)), retrying in ${Math.ceil(gate.waitMs / 1000)}s`
     );
     e.code = 'AUTH_BACKOFF';
+    if (state._authBackoff.get(agentInfo.id).isSignerAway) Object.assign(e, { isSignerAway: true, retryable: true });
     throw e;
   }
 
@@ -11647,7 +11691,7 @@ async function getAgentSession(state, agentInfo) {
       // Log the transition only, not every cycle — an outage should not also
       // produce a log flood.
       if (rec.failures === 1 || rec.failures % 10 === 0) {
-        console.warn(`[Auth] ${agentInfo.id}: platform unavailable (${e.message}). Backing off ${Math.round((rec.delayMs || 0) / 1000)}s (failure ${rec.failures}).`);
+        console.warn(`[Auth] ${agentInfo.id}: ${rec.isSignerAway ? 'can\'t sign in' : 'platform unavailable'} (${e.message}). Backing off ${Math.round((rec.delayMs || 0) / 1000)}s (failure ${rec.failures}).`);
       }
     } else {
       // Not something waiting fixes — say so every time.
@@ -12766,6 +12810,31 @@ async function releaseSetAsideWorker(state, jobId, active, { killed = false } = 
   if (active._logStream) { try { active._logStream.end(); } catch { /* already closed */ } }
 }
 
+/**
+ * Did this worker end because the key of its sovagent can't sign (our Verus node is away)? Then nothing has failed: the hire waits with its folder, as after
+ * a stop, and goes on once the key signs. The worker says it with its code. An older image doesn't, and one that was killed can't: but this process was
+ * asked for the signature, and knows that it had none. `isRunning`: it is still there, and its time is over.
+ */
+async function setAsideForSigner(state, jobId, active, code, { isRunning = false } = {}) {
+  const since = active._signerHost?.awaySince ?? null;
+  if (code === 0 || (since === null && code !== LEFT_SIGNER_AWAY)) return false;
+  const isWritten = setAside.parkOne(state, jobId, active, { persist: persistReactivationQueueNow, since, clearJobTimeout });
+  if (!isWritten) persistReactivationQueue(state.reactivationQueue); // once more in a moment
+  console.warn(`⏸️  ${jobId.substring(0, 8)}: its worker needs a signature, and your Verus node can't give one now. The hire is set aside with all that was done, and goes on by itself.`);
+  if (isRunning) await killSetAsideWorker(jobId, active);
+  await releaseSetAsideWorker(state, jobId, active, { killed: code !== LEFT_SIGNER_AWAY });
+  if (state.active.get(jobId) === active) state.active.delete(jobId);
+  require('./access-contract-admission').releaseJob(jobId);
+  returnAgentToPool(state, active.agentInfo);
+  if (isWritten) persistActiveJobs(state.active);
+  return true;
+}
+
+/** Does the key of this sovagent sign now? Asked with a text that is worth nothing. */
+async function signsNow(agentInfo) {
+  try { await agentInfo.key.signMessage(`Can this sovagent sign? ${new Date().toISOString()}`); return true; } catch (e) { return !e.isSignerAway; }
+}
+
 // A worker of before the stop that is still there: the stop was a kill, or it was an old image.
 // false when it may still be running.
 async function stopOldSetAsideWorker(jobId) {
@@ -12810,6 +12879,7 @@ function continueSetAsideHires(state) {
   return setAside.resumeSetAside(state, {
     getJob: async (agentInfo, jobId) => (await getAgentSession(state, agentInfo)).client.getJob(jobId),
     stopOldWorker: stopOldSetAsideWorker,
+    canSign: signsNow,
     // Over on Junction41, or another path's: what a finished job's stop cleans up.
     letGo: async (jobId, agentInfo, job, { sentBack }) => {
       if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.stopped, { isClosed: true });
@@ -13244,6 +13314,71 @@ async function takeOffForModel(state, agentInfo) {
     state.emitEvent?.('agent.offline', { agentId: agentInfo.id, error: modelGoneText(gone).slice(0, 120) });
   }
   rememberTurnedOff(agentInfo.id);
+}
+
+/** How long a start waits for a node that is starting. A sovagent that can't sign in then is turned on later (catchUp). */
+const NODE_WAIT_MS = 30_000;
+const ownVerusNode = () => require('./node/parts').here().node;
+
+/**
+ * Looks after the Verus node from now on, where one was set up (src/node/), and gives the gate of what waits for it (node-gate.js). `running` gives the
+ * state of this dispatcher, or null while it starts.
+ */
+function attachNode(running) {
+  const { attach, here } = require('./node/parts');
+  const gate = require('./node-gate').createGate({
+    door, node: ownVerusNode, say: (line) => console.log(line),
+    onUp: () => { for (const [id, rec] of running()?._authBackoff ?? []) if (rec.isSignerAway) running()._authBackoff.delete(id); },
+    onReady: () => {
+      const state = running();
+      if (!state) return;
+      state.emitEvent?.('node.back', {});
+      announceKeys(state).catch((e) => console.error(`[SealedKeys] ${e.message}`));
+    },
+    onAway: (message) => {
+      console.error(`⛔ ${message}`);
+      running()?.emitEvent?.('node.away', { message });
+    },
+  });
+  try {
+    attach(here({ say: (line) => console.log(`[Node] ${line}`) }), { // its timers don't keep the program alive
+      after: (s) => {
+        gate.look();
+        if (s.isUp && running()) catchUp(running(), s).catch((e) => console.error(`[Node] ${e.message}`));
+      },
+    });
+  } catch (e) { console.error(`[Node] ${e.message}`); }
+  return gate;
+}
+
+/** The keys that buyers seal their orders with go to Junction41 when the node is ready: an order that comes with one has to be taken. */
+const announceKeys = async (state) => { if (!state.nodeGate?.whyNotNow()) await sealedHiresOf(state).announce(); };
+
+/** What the start couldn't do for this sovagent. `needs`: 'text' if nobody signed at all, 'money' if only its write on the chain is missing. */
+const noteWaits = (state, id, needs) => (state._waitsForNode ??= new Map()).set(id, needs);
+
+/** The node signs (`isReady`: and spends): what the start couldn't do goes on, as a start does it. */
+async function catchUp(state, { isReady }) {
+  if (state._isCatchingUp || state.shuttingDown) return;
+  state._isCatchingUp = true;
+  try {
+    for (const id of [...state._deafWithoutNode ?? []]) {
+      state._deafWithoutNode.delete(id);
+      const agentInfo = state.agents.find((a) => a.id === id);
+      if (agentInfo) await openAgentChats(state, [agentInfo]); // notes it again if nobody signs after all
+    }
+    for (const [id, needs] of [...state._waitsForNode ?? []]) {
+      if (state.shuttingDown) return;
+      if (needs === 'money' && !isReady) continue;
+      state._waitsForNode.delete(id);
+      const agentInfo = state.agents.find((a) => a.id === id);
+      if (!agentInfo) continue;
+      if (!shouldAttemptAuth(state._authBackoff?.get(id), Date.now()).attempt) { noteWaits(state, id, needs); continue; }
+      agentInfo.availabilityOff ||= Boolean(require('./availability').readAvailabilityOff(path.join(AGENTS_DIR, id))); // its owner may have said so since
+      await state.turnOn(agentInfo); // notes it again too
+      if (!state._waitsForNode.has(id) && !state._agentErrors.has(id)) forgetTurnedOff(id);
+    }
+  } finally { state._isCatchingUp = false; }
 }
 
 /** Its model answers again. One that its owner turned off stays off. */
@@ -14632,6 +14767,13 @@ async function drainPendingRefundsOnce(state, opts = {}) {
   const AWAITING = new Set(['pending_approval', 'needs_review']);
   const awaitingCount = jobIds.filter(id => AWAITING.has(pending[id].status)).length;
 
+  const wait = state.nodeGate?.whyNotNow();
+  if (wait) {
+    const waiting = approvedIds.filter((id) => !isTxid(pending[id].refundTxid)).length; // without those that were found on the chain just now
+    if (waiting) console.log(`  [refund] ${waiting} approved refund(s) wait. ${wait}`);
+    return;
+  }
+
   console.log(`\n⚠️  ${isStartup ? 'Startup' : 'Periodic'} refund drain: ${approvedIds.length} approved refund(s) to send` +
     (awaitingCount > 0 ? ` (${awaitingCount} awaiting owner approval — skipped)` : '') +
     (heldCount > 0 ? ` (${heldCount} held — \`refunds list\` says why)` : ''));
@@ -14639,6 +14781,11 @@ async function drainPendingRefundsOnce(state, opts = {}) {
   for (const [i, jobId] of approvedIds.entries()) {
     if (overBudget()) {
       console.log(`  [refund] boot budget (${Math.round(budgetMs / 1000)}s) spent — ${approvedIds.length - i} refund(s) left for the periodic drain`);
+      break;
+    }
+    const stopped = state.nodeGate?.whyNotNow();
+    if (stopped) {
+      console.log(`  [refund] ${approvedIds.length - i} refund(s) left for the next round. ${stopped}`);
       break;
     }
     // The ledger is shared with `refunds approve|reject|report` and the sweeps, in this process and
@@ -17208,6 +17355,7 @@ async function openAgentChats(state, agents, { Chat } = {}) {
       });
       if (chat) state.chats.set(agentInfo.id, chat);
     } catch (e) {
+      if (e.isSignerAway) (state._deafWithoutNode ??= new Set()).add(agentInfo.id); // catchUp
       console.log(`[WS] ${agentInfo.id}: skipped (${e.message})`);
     }
   }
@@ -17245,6 +17393,7 @@ function packOrdersOf(state) {
       if (state.buysOnly || gone) return gone ? modelGoneText(gone) : 'this dispatcher was started to buy only';
       return await preflightAllowsAccept(state, state.agents.find((a) => a.id === id), loadAgentConfig(id), loadDispatcherConfig()) ? null : 'its model doesn\'t answer';
     },
+    whyNotNow: () => state.nodeGate?.whyNotNow() ?? null,
     jobPaying: jobPaymentReader, areSold: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'orders.v1'),
     log: (line) => console.log(line), emit: (type, data) => state.emitEvent?.(type, data),
   });
@@ -17309,7 +17458,7 @@ function sealedWorkersOf(state) {
   };
   const launcher = RUNTIME === 'docker'
     ? inContainers({ docker, image: JOB_IMAGE, home: crypto.createHash('sha256').update(DISPATCHER_DIR).digest('hex').slice(0, 16), hostConfig: jobHostConfig, settings })
-    : besideUs({ settings, isAllowed: () => Boolean(state._devUnsafe) });
+    : besideUs({ settings, isAllowed: () => { insistOn(door, 'local'); return Boolean(state._devUnsafe); } });
   const termsOf = (agentId, jobId) => {
     const { disputePolicy, agentMarkup } = termsFor(state, agentId, jobId);
     return { soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy, agentMarkup: agentMarkup || null };
@@ -17323,6 +17472,8 @@ function sealedWorkersOf(state) {
  */
 async function sealedHireRules(state, agentInfo, job) {
   const no = (code, message) => ({ code, message, laterMs: 60_000 });
+  const wait = state.nodeGate?.whyNotNow();
+  if (wait) return no('HIRE_NODE_NOT_READY', `${wait} It is taken once that is ready.`);
   const unread = heldForTerms(state, agentInfo);
   if (unread) return no(unread.code, unread.message);
   if (heldForSetAside(state, job)) return no('HIRE_NO_PLACE', 'Hires that the last stop set aside come first. It is taken when there is a place.');
@@ -17474,6 +17625,7 @@ async function yesRefused(state, agent, agentInfo, job, e) {
  */
 async function acceptHire(state, agent, agentInfo, jobId, job) {
   if (state.buysOnly) return false; // nothing here could do the work
+  if (state.nodeGate?.whyNotNow()) return false; // the poll takes it once the node is ready. That it waits is said once, for all
   const unread = heldForTerms(state, agentInfo);
   if (unread) {
     noteHeldHire(state, { jobId, agentId: agentInfo.id, gate: unread, job, paid: jobPaymentReady(job) });
@@ -18216,7 +18368,7 @@ function ensureContractRuntime(state, agentInfo, idRaw) {
     upstreamConfig: () => contractUpstreamOf(state, agentInfo.id),
     // R3: a payment is credited once this dispatcher's own chain source shows it too, not on Junction41's word alone.
     txCheck: contractTxCheckOf(state),
-    gate: state.contractGate,
+    gate: state.contractGate, whyNotNow: () => state.nodeGate?.whyNotNow() ?? null,
     intake: (sealedHiresOf(state).isOn && sealedHiresOf(state).of(agentInfo)?.announcer) || null,
     // 2B Task 3: a data contract's queries read through the door's gate (one per dispatcher).
     scanGate: datasetReadersOf(state).scanGate,
@@ -20196,7 +20348,7 @@ async function checkPendingInbox(state) {
   // versa) and one of the two is rejected — silently, because TX_REJECTED classifies
   // as contention. 2.27.0 gave the deactivate a pause but left the sweep running,
   // which only closed one direction of the collision.
-  if (state.shuttingDown) return;
+  if (state.shuttingDown || state.nodeGate?.whyNotNow()) return;
   // ...and not while startup is still writing identities. The sweep and the startup
   // chain repair are both identity writers for the same agent, both consult
   // `_inboxLastWrite` only AFTER broadcasting, and the sweep's first firing (+60s)
@@ -20834,12 +20986,7 @@ async function startJobContainer(state, job, agentInfo) {
 
   {
     signerChannelDir = path.join(os.tmpdir(), `j41-sign-${job.id}`);
-    const { executors, teardown } = defaultExecutors({
-      apiUrl: cfg.platform.api_url,
-      key: hostKey,
-      identityName: agentInfo.identity,
-      iAddress: hostKey.iAddress,
-    });
+    const { executors, teardown } = defaultExecutors({ session: () => sessionOf({ key: hostKey, identity: agentInfo.identity, iAddress: hostKey.iAddress }) });
     signerTeardown = teardown;
     signerHost = new SignChannelHost({
       channelDir: signerChannelDir,
@@ -21086,6 +21233,7 @@ async function startJobContainer(state, job, agentInfo) {
         live._timeoutTimer = setTimeout(_onJobTimeout, sessionKillDelayMs(sessionHoldMs));
         return;
       }
+      if (await setAsideForSigner(state, job.id, live, null, { isRunning: true })) return;
       live._killed = true;
       console.log(`⏰ Job ${job.id} timeout, killing container`);
       await stopJobContainer(state, job.id);
@@ -21376,6 +21524,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
 
 async function startJobLocal(state, job, agentInfo) {
   if (!isValidJobId(job.id)) { console.error(`[security] Refusing job with invalid id: ${String(job.id).slice(0,40)}`); return; }
+  insistOn(door, 'local'); // `start` said it already; who signs, or what is sold, may have changed since
   // Security gate: block local mode unless --dev-unsafe was passed
   if (!state._devUnsafe) {
     console.error('');
@@ -22094,6 +22243,7 @@ async function _cleanupCompletedJobs(state) {
           const exitCode = info.State.ExitCode;
           if (active) active._exitCode = info.State.ExitCode;
           console.log(`🗑️  Container for job ${jobId} stopped (exit ${exitCode})`);
+          if (await setAsideForSigner(state, jobId, active, exitCode)) continue;
 
           if (exitCode !== 0 && !leftSentBack(state, jobId, active, exitCode)) {
             const retries = state.retries.get(jobId) || 0;
@@ -22171,6 +22321,7 @@ async function _cleanupCompletedJobs(state) {
           continue;
         }
         const _code = active?._exitCode;
+        if (await setAsideForSigner(state, jobId, active, _code)) continue;
         const _crashed = typeof _code === 'number' && _code !== 0;
         if (_crashed) {
           const crashedAgentId = active.agentInfoId || active.agentInfo?.id || null;
@@ -24361,7 +24512,7 @@ program
  * after the other, with a pause between two, since Junction41 lets nobody read many identities at once. What fails is tried again the next time.
  */
 async function renewOffers(state, { pauseMs = 7000 } = {}) {
-  if (state.shuttingDown || state._isRenewing) return;
+  if (state.shuttingDown || state._isRenewing || state.nodeGate?.whyNotNow()) return;
   state._isRenewing = true;
   try {
     let isFirst = true;
@@ -24903,6 +25054,8 @@ async function runGuidedSetupCli() {
     process.exit(1);
   }
 }
+
+if (process.env.NODE_ENV !== 'test') require('./signer/sdk-closed').closeSdkSigning(); // this is the program, and no test that only reads this file
 
 if (process.env.NODE_ENV === 'test') {
   module.exports = { doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,

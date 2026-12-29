@@ -61,8 +61,8 @@ test('nothing else in src makes a session with a key', () => {
   const src = path.join(__dirname, '..', 'src');
   const made = fs.readdirSync(src, { recursive: true }).filter((f) => f.endsWith('.js'))
     .flatMap((f) => [...withoutComments(fs.readFileSync(path.join(src, f), 'utf8')).matchAll(/new J41Agent\(/g)].map(() => f));
-  // In the job image: the worker, twice (one asks the signing broker, one is local mode), and the host's executors, which are given the handle.
-  assert.deepEqual(made.sort(), ['broker-executors.js', 'job-agent.js', 'job-agent.js', path.join('signer', 'session.js')]);
+  // In the job image: the worker, twice (one asks the signing broker, one is local mode).
+  assert.deepEqual(made.sort(), ['job-agent.js', 'job-agent.js', path.join('signer', 'session.js')]);
 });
 
 test('a dispatcher that starts makes its sessions with the handles of its sovagents', async () => {

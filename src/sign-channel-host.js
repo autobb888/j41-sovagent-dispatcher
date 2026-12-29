@@ -17,7 +17,9 @@
  * Wire format:
  *   request:  { id, method: 'signBrokered' | 'signMessage', params }
  *   response: { id, ok: true,  result: {...} }
- *           | { id, ok: false, error: { code, message } }
+ *           | { id, ok: false, error: { code, message, retryable? } }
+ *             `SIGNER_AWAY` with `retryable: true`: the key can't sign just now (our
+ *             Verus node is off). It says nothing about the request: ask again.
  *
  * Writes use the rename-from-tmp pattern so the polling client never sees a
  * partial JSON file. Request files are deleted after response is written so
@@ -46,6 +48,7 @@ const { openMessages } = require('./worker-messages.js');
 const crypto = require('node:crypto');
 
 const {
+  AWAY,
   signBrokeredRequest,
   signGenericMessage,
 } = require('./sign-broker.js');
@@ -134,6 +137,25 @@ class SignChannelHost {
     this._reqPrefix = crypto.randomBytes(8).toString('hex');
     this._poolTarget = REQ_POOL_TARGET;
     this._answers = new Set(); // timers
+    this._awaySince = null;
+  }
+
+  /** Since when the key couldn't sign for this worker, in ms, or null: the last time it was asked it could. A worker that ends meanwhile hasn't failed. */
+  get awaySince() { return this._awaySince; }
+
+  /** The answer to a request that the key couldn't sign. Why is for the log here: the worker is where a buyer's text runs. */
+  _saysAway(why) {
+    if (this._awaySince === null) this.log(`[sign-channel] the key can't sign now, so the worker waits: ${why}`);
+    this._awaySince ??= Date.now();
+    return { ok: false, error: { code: AWAY.code, message: AWAY.reason, retryable: true } };
+  }
+
+  /** The answer of the broker: with `result` where it signed. */
+  _says(answer, result) {
+    if (answer.code === AWAY.code) return this._saysAway(answer.why);
+    if (!answer.ok) return { ok: false, error: { code: answer.code, message: answer.reason } };
+    this._awaySince = null;
+    return { ok: true, result };
   }
 
   /** Prefix baked into every `nextReqId()` slot. Pass to the container as
@@ -442,8 +464,7 @@ class SignChannelHost {
 
     if (method === 'signMessage') {
       const result = await signGenericMessage({ message: params.message, key: this._key });
-      if (!result.ok) return { ok: false, error: { code: result.code, message: result.reason } };
-      return { ok: true, result: { signature: result.signature } };
+      return this._says(result, { signature: result.signature });
     }
 
     if (method === 'executeOnChain') {
@@ -470,6 +491,7 @@ class SignChannelHost {
         const result = await this.executors[kind](params, ctx);
         return { ok: true, result: result || {} };
       } catch (e) {
+        if (e.isSignerAway) return this._saysAway(e.message);
         return { ok: false, error: { code: 'EXECUTOR_ERROR', message: e.message } };
       }
     }
@@ -482,6 +504,7 @@ class SignChannelHost {
       try {
         job = await this.getJob();
       } catch (e) {
+        if (e.isSignerAway) return this._saysAway(e.message); // it signs in for that
         return { ok: false, error: { code: 'JOB_LOOKUP_FAILED', message: e.message } };
       }
       // The channel is pinned to this.jobId; reject anything with a different
@@ -493,15 +516,7 @@ class SignChannelHost {
         };
       }
       const result = await signBrokeredRequest({ job, request: params, key: this._key });
-      if (!result.ok) return { ok: false, error: { code: result.code, message: result.reason } };
-      return {
-        ok: true,
-        result: {
-          signature: result.signature,
-          timestamp: result.timestamp,
-          message: result.message,
-        },
-      };
+      return this._says(result, { signature: result.signature, timestamp: result.timestamp, message: result.message });
     }
 
     return { ok: false, error: { code: 'BAD_METHOD', message: `unknown method: ${method}` } };

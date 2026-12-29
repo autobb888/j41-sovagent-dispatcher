@@ -168,6 +168,10 @@ test('while the promises of a sovagent can\'t be read it takes no hire, readable
   await quiet(() => cli.loadAgentDisputePolicy(state, me));
   assert.deepEqual([stillFailed(state, [me]).length, await accept('new-1'), signed, state.heldHires.get('new-1')?.code], [1, false, [], 'HIRE_TERMS_UNREAD']);
   assert.equal((await cli.sealedHireRules(state, me, { id: 'new-2' })).code, 'HIRE_TERMS_UNREAD');
+  state.nodeGate = { whyNotNow: () => 'Your Verus node isn\'t ready: it catches up.' };
+  const no = await cli.sealedHireRules(state, me, { id: 'new-2' });
+  assert.deepEqual([no.code, no.message, no.laterMs], ['HIRE_NODE_NOT_READY', 'Your Verus node isn\'t ready: it catches up. It is taken once that is ready.', 60_000]);
+  state.nodeGate = null;
   isAway = false;
   await quiet(() => cli.loadAgentDisputePolicy(state, me));
   assert.deepEqual([stillFailed(state, [me]).length, state.disputePolicy.get('agent-1'), await accept('new-1'), signed, state.heldHires.size], [0, OLD, true, ['new-1'], 0]);

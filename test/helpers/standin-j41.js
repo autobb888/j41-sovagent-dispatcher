@@ -46,7 +46,7 @@ async function freePorts(count) {
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { jobs: new Map(), files: [], packages: [], chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, backendIsQuiet: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
+  const st = { env: {}, jobs: new Map(), files: [], packages: [], chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, backendIsQuiet: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
   const buyer = newBuyer(); // signs every hire of addJob
   const { client: chainByJ41, nodeAnswer } = chainOf(buyer);
   let seq = 0;
@@ -194,7 +194,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       env: {
         PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: home,
         ...(docker ? { J41_STANDIN_DOCKER: '1', J41_JOB_IMAGE: docker.image } : { J41_SIGNING_BROKER: '0' }),
-        J41_STANDIN_URL: url, J41_STANDIN_AGENTS: JSON.stringify(recs), J41_EGRESS_PROXY_PORT: String(egressPort),
+        J41_STANDIN_URL: url, J41_STANDIN_AGENTS: JSON.stringify(recs), J41_EGRESS_PROXY_PORT: String(egressPort), ...st.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -227,7 +227,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   function cli(...args) {
     return new Promise((resolve) => {
       const c = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), ...args], {
-        cwd: home, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: home, J41_STANDIN_URL: url }, stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: home, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: home, J41_STANDIN_URL: url, ...st.env }, stdio: ['ignore', 'pipe', 'pipe'],
       });
       let out = '';
       for (const x of [c.stdout, c.stderr]) x.on('data', (b) => { out += b; });

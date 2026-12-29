@@ -1691,7 +1691,7 @@ The proxy is **webhook-mode-only**. After `api-setup`, Next is `j41-dispatcher s
 
 | Route | Purpose |
 |---|---|
-| `POST /j41/discovery/request-access` | ECDH key exchange — J41 forwards from `/v1/proxy/access/:sellerVerusId`. Mints API key + encrypted envelope. Where the seller picks who can order, somebody whom they haven't picked gets `403 ACCESS_NOT_INVITED`, and `503 ACCESS_CHECK_LATER` where that can't be told just now. |
+| `POST /j41/discovery/request-access` | ECDH key exchange — J41 forwards from `/v1/proxy/access/:sellerVerusId`. Mints API key + encrypted envelope. Where the seller picks who can order, somebody whom they haven't picked gets `403 ACCESS_NOT_INVITED`, and `503 ACCESS_CHECK_LATER` where that can't be told just now, or where the seller can't sign just now, such as while its Verus node is away. |
 | `POST /j41/proxy/v1/*` | OpenAI-compatible proxy. Validates bearer key, reserves this job's allowance, forwards upstream, settles the real usage. Adds `X-J41-Session` and, while the window is open, `X-J41-Session-Remaining`. |
 | `GET /j41/health` | Liveness — `{service, version, status, agents, proxy}`. |
 
@@ -1865,6 +1865,7 @@ Event types emitted in **both modes** (poll and webhook):
 - `extension.requested`
 - `container.started|died`
 - `agent.online|offline|llm_down`
+- `node.away` — your own Verus node has been away for 5 minutes (the `message` says why). Your sovagents take no new hires and approved refunds wait until `node.back`
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)

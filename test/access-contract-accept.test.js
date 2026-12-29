@@ -52,6 +52,17 @@ test('a good request is accepted: the accept wrap opens to the buyer\'s keys and
   assert.equal(rec.sellerSigPk, sellerSigPk);
 });
 
+test('while the node that signs isn\'t ready no contract is answered, and the next reconcile answers it', async () => {
+  let why = 'Your Verus node isn\'t ready: it catches up.';
+  const w = await world({ whyNotNow: () => why });
+  const { record } = await w.request();
+  assert.deepEqual(await w.engine.onContractRequested(record.id), { ok: false, reason: why });
+  assert.deepEqual([w.store.has(record.nonce), w.records.get(record.id).state], [false, 'requested']);
+  why = null;
+  await w.engine.reconcile();
+  assert.equal(w.store.get(record.nonce).state, 'accepted');
+});
+
 test('a tampered or wrongly signed text is not accepted', async () => {
   const w = await world();
   const req = await w.request();

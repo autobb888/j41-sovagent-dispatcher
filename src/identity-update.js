@@ -380,15 +380,10 @@ const sdkBuildIdentityUpdateTx = sdkUpdate.buildIdentityUpdateTx === buildIdenti
   : sdkUpdate.buildIdentityUpdateTx;
 
 /**
- * Put the guarded builder in place of the vendored SDK's, so every identity write the SDK makes itself (status at
- * start/stop, sales-mode, inbox reviews/attestations/job records, removeAndRewriteVdxfFields, authorities) goes through
- * it. Idempotent; runs when this module is first required. Returns the SDK module so a test can check the install.
+ * Whoever loads this file has the guarded builder in place of the vendored SDK's, so every identity write that the SDK makes itself (status at
+ * start/stop, sales-mode, inbox reviews/attestations/job records, removeAndRewriteVdxfFields, authorities) goes through it.
  */
-function installIdentityWriteGuard() {
-  if (sdkUpdate.buildIdentityUpdateTx !== buildIdentityUpdateTx) sdkUpdate.buildIdentityUpdateTx = buildIdentityUpdateTx;
-  return sdkUpdate;
-}
-installIdentityWriteGuard();
+sdkUpdate.buildIdentityUpdateTx = buildIdentityUpdateTx;
 
 module.exports = {
   buildIdentityUpdateTx,
@@ -402,7 +397,6 @@ module.exports = {
   identityInTx,
   openValue,
   sizeWith,
-  installIdentityWriteGuard,
   sdkBuildIdentityUpdateTx,
   IDENTITY_EXPIRY_DELTA,
   MULTIMAPREMOVE_KEY,

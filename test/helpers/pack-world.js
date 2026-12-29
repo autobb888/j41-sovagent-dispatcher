@@ -40,7 +40,7 @@ function packWorld(t, { more = [], entry = ENTRY, offer = null, refundHours = 72
   const key = testKey();
   const agent = { id: 'agent-1', iAddress: SELLER };
   const at = { now: Date.parse('2026-12-26T12:00:00Z') };
-  const w = { dir, key, agent, at, seller: SELLER, isOn: true, isSold: true, whyNoAnswer: null, jobs: new Map(), said: [], calls: [], signed: [], listing: null };
+  const w = { dir, key, agent, at, seller: SELLER, isOn: true, isSold: true, whyNoAnswer: null, whyNotNow: null, jobs: new Map(), said: [], calls: [], signed: [], listing: null };
 
   /** What the chain has now: an entry of `agent.services`, or an offer. */
   w.publish = (its, isOffer = false) => {
@@ -176,7 +176,7 @@ function packWorld(t, { more = [], entry = ENTRY, offer = null, refundHours = 72
     w.orders?.stop();
     w.orders = createOrders({
       dir, network: 'verustest', node: () => w.node, agents: () => [agent, ...more], client: async () => counted, signer: async () => signer, published: () => published,
-      isSoldHere: (_id, listing) => w.isSold && (listing === undefined || listing === LISTING), whyNoAnswer: async () => w.whyNoAnswer, jobPaying: () => (txid) => w.jobs.get(txid) ?? null,
+      isSoldHere: (_id, listing) => w.isSold && (listing === undefined || listing === LISTING), whyNoAnswer: async () => w.whyNoAnswer, whyNotNow: () => w.whyNotNow, jobPaying: () => (txid) => w.jobs.get(txid) ?? null,
       areSold: async () => w.isOn, feeProblem: (address) => (address === TESTNET_FEE_ADDRESS ? null : 'Junction41 names another address for its fee than this computer knows.'),
       now: () => at.now, log: (line) => w.said.push(line), ...over,
     });

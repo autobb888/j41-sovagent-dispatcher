@@ -185,7 +185,7 @@ const HEALTH = `
 status inbox.deadLettered inbox.retrying inbox.ackFailed inbox.pendingWrites uptime
 version.dispatcher version.commit version.node version.jobAgentImage
 agents.0.id agents.0.identity agents.0.status agents.0.platformStatus agents.0.chainStatus agents.0.currentJob agents.0.lastError agents.0.feeTank
-containers heldHires salesWaiting sessionsUnreadable sealedHires
+containers heldHires salesWaiting sessionsUnreadable sealedHires nodeWaits
 locks.blocked locks.sendHistoryUnserializedWrites.count locks.sendHistoryUnserializedWrites.lastAt
 sendRecords.waiting sendRecords.unreadable
 active queue available

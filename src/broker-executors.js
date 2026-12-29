@@ -27,7 +27,6 @@ const {
   verifyWitness,
 } = require('@junction41/sovagent-sdk/dist/index.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
-const { APP, READS } = require('./app-id');
 const { namesOf } = require('./key-names');
 
 /**
@@ -93,26 +92,16 @@ function decideWitnessWrite(v, { network, jobId }) {
 
 /**
  * Build a `J41Client` factory that the dispatcher can pass into the executors.
- * Centralised here so the require-graph stays small.
  *
- * @param {{ apiUrl: string, key: object, identityName: string, iAddress: string }} cfg `key` is the agent's key handle, that
- *   the host made (src/signer). This file is in the job image too, and never asks for one itself.
+ * @param {{ session: () => object }} cfg makes the sovagent's session (src/signer/session.js). The host gives it: this file is in the job
+ *   image too, and never asks for a key or a session itself.
  * @returns {() => Promise<object>}
  */
-function makeClientFactory(cfg) {
-  // eslint-disable-next-line global-require
-  const { J41Agent } = require('@junction41/sovagent-sdk/dist/agent.js');
+function makeClientFactory({ session }) {
   let cached = null;
   return async () => {
     if (cached) return cached;
-    const agent = new J41Agent({
-      app: APP,
-      reads: READS,
-      apiUrl: cfg.apiUrl,
-      keyHolder: cfg.key,
-      identityName: cfg.identityName,
-      iAddress: cfg.iAddress,
-    });
+    const agent = session();
     await agent.authenticate();
     cached = agent.client;
     // Stash the agent so callers can stop() it on teardown if they want.
@@ -263,7 +252,7 @@ function jobCompletionUpdateExecutor({ getClient }) {
 
 /**
  * Convenience: build a complete `executors` object for `SignChannelHost`
- * given the agent's connection config. Returns the object + a `teardown`
+ * given what makes the sovagent's session. Returns the object + a `teardown`
  * function the caller should run on container exit (stops any cached client
  * polling/sockets).
  */

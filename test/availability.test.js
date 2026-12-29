@@ -592,7 +592,7 @@ test('C-I1: a purged sovagent stays off at the next start (the purge keeps the o
     assert.equal(planAgentActivation({ ...agentInfo, availabilityOff: false }, { toggleOnChain: false }).repairChain, true);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  assert.match(src, /if \(_plan\.keepOff\) \{\s*for \(const line of keptOffLines\(agentInfo\)\) console\.log\(line\);\s*continue;/);
+  assert.match(src, /if \(_plan\.keepOff\) \{\s*for \(const line of keptOffLines\(agentInfo\)\) console\.log\(line\);\s*return;/);
 });
 
 test('m-d: a sovagent with no i-address in its keys is pointed to recover', async () => {

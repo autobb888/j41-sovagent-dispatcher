@@ -46,9 +46,9 @@ const hasNode = (d) => { try { return settings.readNote(d.root) !== null; } catc
 
 /**
  * In the running dispatcher: starts the node if it should run and doesn't, looks after it, and looks for updates. One that broke down three times
- * stays off. Returns what ends the looking; the node runs on.
+ * stays off. Returns what ends the looking; the node runs on. `after` gets each state that it sees.
  */
-function attach(d) {
+function attach(d, { after = () => {} } = {}) {
   const start = async () => {
     const note = settings.readNote(d.root);
     if (!note?.isSetUp || !note.isWanted || settings.isMoved(d.root, note)) return;
@@ -61,7 +61,7 @@ function attach(d) {
     }
   };
   start().catch((e) => d.say(`The node didn't start: ${e.message}`));
-  const ends = [d.node.watch((s) => { if (s.isReady) forgetPrevious(d.root); }), watchUpdates(d)];
+  const ends = [d.node.watch((s) => { if (s.isReady) forgetPrevious(d.root); after(s); }), watchUpdates(d)];
   return () => { for (const end of ends) end(); };
 }
 

@@ -284,6 +284,7 @@ async function checkChainSource(d, state) {
     }
     if (mode === 'unreachable_fail_closed') {
       if (desc && desc.state === 'refused') return `${desc.reason}; then run j41-dispatcher setup again`;
+      if (desc && desc.isOwn) return 'see how your own Verus node is with j41-dispatcher node status; once it is ready, run j41-dispatcher setup again';
       return 'check that the chain source ([chain] rpc_url) answers from this machine, and its [chain] rpc_user and rpc_password if it needs them, then run j41-dispatcher setup again';
     }
     return `the chain source and Junction41 disagree about ${row.iAddress}; wait a few blocks and run j41-dispatcher setup again, and if it persists tell Junction41 support`;

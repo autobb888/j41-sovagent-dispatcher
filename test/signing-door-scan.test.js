@@ -51,6 +51,7 @@ const NAMED = [
   { file: 'src/signer/move.js', line: "const { readKeysFile } = require('../keys-file');", reason: LOOKS_FOR },
   { file: 'src/signer/move.js', line: "const found = filesWithKey(d.root, all.map((s) => ({ id: s.id, wif: readKeysFile(path.join(s.dir, 'keys.json')).wif })));", reason: LOOKS_FOR },
   { file: 'src/signer/node-wallet-files.js', reason: LOOKS_FOR },
+  { file: 'src/signer/sdk-closed.js', reason: 'names what signs in the SDK, so that nothing calls it' },
   { file: 'src/keys-file.js', reason: BEHIND },
   { file: 'src/keys-migrate.js', reason: BEHIND },
   { file: 'src/keygen.js', reason: BEHIND },

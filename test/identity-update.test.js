@@ -87,7 +87,7 @@ test('no dispatcher source takes the vendored SDK builder directly; the entry po
   }
   for (const f of ['cli.js', 'dashboard.js']) {
     const text = fs.readFileSync(path.join(dir, f), 'utf8');
-    const install = text.indexOf("require('./identity-update.js').installIdentityWriteGuard();");
+    const install = text.indexOf("\nrequire('./identity-update.js');");
     assert.ok(install > 0, `${f} installs the guard`);
     assert.ok(install < text.indexOf("require('@junction41/sovagent-sdk"), `${f} installs it before anything loads the SDK`);
   }

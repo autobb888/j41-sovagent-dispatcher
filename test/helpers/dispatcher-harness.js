@@ -183,6 +183,7 @@ class ExitCalled extends Error {
  * @param {boolean}       [scenario.asRoot]         stub process.getuid() === 0
  * @param {boolean}       [scenario.tty]            stub process.stdin.isTTY
  * @param {object}        [scenario.secureSetup]    { setup, quickCheck } overrides
+ * @param {object}        [scenario.node]           the dispatcher's own Verus node: {state, look, watch, call}, as src/node/index.js gives it
  * @param {(home: string) => (void|Promise<void>)} [scenario.beforeStart] runs after the fixture is written
  * @returns {Promise<object>} result — see the returned object's fields
  */
@@ -391,6 +392,11 @@ async function runStart(scenario = {}) {
           readBody: async () => null,
           setOrchardDoor: () => {},
         };
+      }
+      if (scenario.node && /^\.\.?\/node\/parts$/.test(request)) {
+        const real = realLoad.call(this, rawRequest, parent, isMain);
+        const root = path.join(home, '.j41', 'dispatcher', 'verus', 'verustest'); // nothing is set up in it, so nothing is started
+        return { ...real, here: ({ say = () => {} } = {}) => ({ root, network: 'verustest', say, node: scenario.node }) };
       }
       if (request === 'dockerode') return DockerStub;
       if (request === './daemon-guard' || request === './daemon-guard.js') {

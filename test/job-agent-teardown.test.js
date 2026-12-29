@@ -26,6 +26,9 @@ const CODE = SRC
   .replace(/\/\*[\s\S]*?\*\//g, '')     // block comments
   .replace(/^\s*\/\/.*$/gm, '');        // line comments
 
+/** The end of the work waits for a signer that is away. The two that end with the box don't: their time is short. */
+const ATTESTS = /await (?:untilSigned\(\(\) => )?signAndSubmitDeletionAttestation\(/g;
+
 test('deprecated getDeletionAttestationMessage flow is not CALLED anywhere', () => {
   // The broker correctly refuses to sign `J41-DELETE-…` (signing-oracle guard).
   // Both shutdown handlers used to call this, so every SIGTERM'd or timed-out
@@ -42,7 +45,7 @@ test('deprecated getDeletionAttestationMessage flow is not CALLED anywhere', () 
 });
 
 test('all three teardown paths sign the attestation through the single helper', () => {
-  const calls = CODE.match(/await signAndSubmitDeletionAttestation\(/g) || [];
+  const calls = CODE.match(ATTESTS) || [];
   assert.strictEqual(calls.length, 3,
     `expected 3 call sites (completion, SIGTERM, timeout), found ${calls.length}`);
   assert.ok(CODE.includes("require('./job-agent-teardown.js')"),
@@ -64,9 +67,9 @@ test('the canary is released on every teardown path, AFTER the attestation', () 
   // canary hygiene, so attest first and release last on every path.
   let from = 0;
   for (let i = 0; i < 3; i++) {
-    const att = CODE.indexOf('await signAndSubmitDeletionAttestation(', from);
+    const att = from + CODE.slice(from).search(ATTESTS);
     const rel = CODE.indexOf('await releaseCanary(', from);
-    assert.ok(att !== -1 && rel !== -1, 'both calls must be present on each path');
+    assert.ok(att >= from && rel !== -1, 'both calls must be present on each path');
     assert.ok(att < rel, `path ${i + 1}: attestation must come BEFORE canary release`);
     from = rel + 1;
   }

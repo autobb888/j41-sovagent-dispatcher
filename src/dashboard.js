@@ -13,7 +13,7 @@ if (nodeMajor(process.version) < 20) {
 // Every identity write in this process goes through the dispatcher's guarded builder (carries the private address,
 // refuses to change what a write does not own). Requiring it replaces the vendored SDK's builder, so the SDK's own
 // writes (status, sales-mode, inbox, authorities) are guarded too. Before anything else loads the SDK.
-require('./identity-update.js').installIdentityWriteGuard();
+require('./identity-update.js');
 
 const fs = require('fs');
 const path = require('path');
@@ -4501,6 +4501,7 @@ async function main() {
 // Direct `node src/dashboard.js` starts the TUI. cli.js requires this file
 // and calls main() itself. A test require must not.
 if (require.main === module) {
+  require('./signer/sdk-closed').closeSdkSigning();
   main().catch(e => { console.error(e); process.exit(1); });
 }
 

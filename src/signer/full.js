@@ -7,6 +7,7 @@
  * encrypted pool stays locked. Whatever it can't do is an error with `isSignerAway`: nothing was signed, nothing left, and nothing is wrong with what
  * was to be signed. There is no way from here back to our own code.
  */
+const { sealAccessEnvelope, signAccessRequest } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { verifySigndataOffline } = require('@junction41/sovagent-sdk/dist/identity/witness-verify.js');
 const { isBuyer } = require('../buying/role');
@@ -17,6 +18,7 @@ const { addressOfName } = require('../verus-primitives');
 const { AWAY, asking, noKey, satsOf } = require('./ask-node');
 const { writeThroughNode } = require('./node-identity');
 const { payThroughNode } = require('./node-payment');
+const { NOT } = require('./not-with-node');
 const { createPermits } = require('./permits');
 
 /** How long the node may take for a text, and for a payment or a write, with all that is asked for it. */
@@ -26,7 +28,7 @@ const USUAL_FEE_SATS = 10_000; // the SDK's, where none is named
 
 const away = (code, message) => refuse(code, `${message} Nothing was signed.`, { isSignerAway: true });
 const wrongAnswer = (id) => away('NODE_WRONG_ANSWER', `Your Verus node gave a signature that isn't one of ${id}, and it wasn't used.`);
-const noPrivate = () => refuse('NODE_NO_PRIVATE', 'Private payments aren\'t possible with your Verus node yet: it would send one before anybody can check it. They work with light signing: j41-dispatcher signing light', { isSignerAway: true });
+const noPrivate = () => refuse(NOT.private.code, NOT.private.message, { isSignerAway: true });
 
 /**
  * @param {{id: string, address?: string, publicKey?: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, role?: string, node: () => object|null,
@@ -114,8 +116,6 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
     } catch (e) { giveBack(); throw e; }
   };
 
-  const notYet = async () => { throw away('SIGNER_NOT_YET', 'This version can\'t open access to a model or a computer with your Verus node yet.'); };
-
   const handle = {
     network,
     get address() { return told(address, 'address'); },
@@ -129,10 +129,14 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
       params: { ...p, iAddress: p.iAddress ?? iAddress ?? addressOfName(identity, network), network, firstNames: (await namesToWrite(p.identityData?.identity, network, newNames)).form },
     })),
     id, iAddress, identity, role,
+    /** The node that signs. A session sends through it first (send.js). */
+    get ownNode() { return node(); },
     permit: (p) => permits.note(p),
     usePermit: () => { throw noPrivate(); },
     signShieldedInputs: async () => { const { code, message } = noPrivate(); return { ok: false, code, message }; },
-    requestAccess: notYet, mintAccess: notYet,
+    /** As in light.js. What it is locked with is made for this one answer, so the node only signs. */
+    requestAccess: async ({ sellerVerusId, ephPub }) => signAccessRequest(handle, sellerVerusId, ephPub),
+    mintAccess: async ({ request, payload }) => sealAccessEnvelope(handle, request, payload),
   };
   Object.defineProperty(handle, 'toJSON', { value: () => ({ id, identity, iAddress, network }) });
   return Object.freeze(handle);

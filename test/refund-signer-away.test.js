@@ -25,13 +25,13 @@ const NEXT_ROUND = /Nothing was sent\. It is tried again at the next round\./;
 const away = (more = {}) => Object.assign(new Error('The Verus node that signs for test@ doesn\'t answer.'), { isSignerAway: true, ...more });
 
 /** One approved refund, and what its session does: `send` for each round, the last one for all after it. */
-function refund(t, jobId, sends, client = {}) {
+function refund(t, jobId, sends, client = {}, nodeGate = undefined) {
   const entry = { status: 'approved', agentInfoId: 'agent-1', buyerAddress: 'iBuyerTest', orphan: { currency: 'VRSC', jobAmount: 1 }, refundAmount: 1, refundPercent: 100 };
   cli._resetDispatcherRateLimit(false);
   cli.updatePendingRefunds((m) => { for (const id of Object.keys(m)) delete m[id]; m[jobId] = entry; });
   const r = { sent: 0, said: '', marker: () => cli.readRefundInflight(jobId), places: () => cli.loadSendHistory().global.length };
   const state = fits({
-    agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iAgentSelf', address: 'RAgentSelf' }], agentSessions: new Map(),
+    agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iAgentSelf', address: 'RAgentSelf' }], agentSessions: new Map(), nodeGate,
     _testAgentSession: { sendCurrency: async () => { r.sent += 1; return (sends.length > 1 ? sends.shift() : sends[0])(); }, client: { sendChatMessage: async () => {}, ...client } },
   }, { addresses: ['iBuyerTest'] });
   for (const how of ['log', 'warn', 'error']) t.mock.method(console, how, (...a) => { r.said += `${a.join(' ')}\n`; });
@@ -71,6 +71,23 @@ for (const [name, what, error] of [['away', 'whoever signs is away', away], ['no
     assert.deepEqual([r.sent, r.places(), r.isOwed()], [2, 1, false], r.said);
   });
 }
+
+test('while the node isn\'t ready no refund is begun, and one line says so. One that may be out is looked up all the same', async (t) => {
+  let why = 'Your Verus node isn\'t ready: it catches up.';
+  const r = refund(t, 'job-gate', [async () => TX], { getTxStatus: async (txid) => ({ txid, confirmations: 1 }) }, { whyNotNow: () => why });
+  const other = 'job-maybe-out';
+  t.after(() => cli.clearRefundInflight(other));
+  cli.updatePendingRefunds((m) => { m[other] = { ...m['job-gate'] }; });
+  cli.markRefundInflight(other, { buyerAddress: 'iBuyerTest', amount: 1, currency: 'VRSC', txid: 'cd'.repeat(32), txidAmbiguous: true });
+  await r.round();
+  assert.deepEqual([r.sent, r.marker(), r.places(), r.isOwed(), r.isWalletFree()], [0, null, 1, true, true], r.said); // the place is the other one's
+  assert.equal(r.said.split('\n').filter((l) => l.includes(why)).join(), `  [refund] 1 approved refund(s) wait. ${why}`);
+  assert.doesNotMatch(r.said, /refund\(s\) to send/);
+  assert.deepEqual([cli.readRefundInflight(other), /the ambiguous send is on-chain/.test(r.said)], [null, true], r.said);
+  why = null;
+  await r.round();
+  assert.deepEqual([r.sent, r.places(), r.isOwed()], [1, 2, false], r.said);
+});
 
 test('Junction41 doesn\'t say how far the chain is: nothing is begun, and the next round pays once', async (t) => {
   const [height, silent] = [async () => ({ blockHeight: 5000 }), async () => { throw Object.assign(new Error('no answer'), { statusCode: 503 }); }];

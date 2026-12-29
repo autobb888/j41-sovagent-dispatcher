@@ -130,6 +130,19 @@ for (const [name, hear] of Object.entries(ways)) {
 }
 
 for (const [name, hear] of Object.entries(ways)) {
+  test(`${name}: no hire is taken while the node that signs isn't ready, and the next round takes it once it is`, async (t) => {
+    const w = world(t);
+    let why = 'Your Verus node isn\'t ready: it catches up.';
+    w.state.nodeGate = { whyNotNow: () => why };
+    await hear(w);
+    await ways['the poll'](w);
+    assert.deepEqual([w.accepted, w.started(), partyOf(dispatcherDir, 'taken', w.id), w.held()], [[], [], null, undefined], w.said.join('\n'));
+    assert.deepEqual(w.events.filter((e) => e.type.startsWith('job.') && e.type !== 'job.requested'), []);
+    why = null;
+    await ways['the poll'](w);
+    assert.deepEqual(w.accepted, [w.id], w.said.join('\n'));
+  });
+
   test(`${name}: the line of a hire that was taken, given with a second job, is held, whether that is paid or not`, async (t) => {
     const w = world(t);
     await hear(w);

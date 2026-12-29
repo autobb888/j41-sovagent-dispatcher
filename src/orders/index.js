@@ -55,10 +55,11 @@ const viewOf = ({ code, unit, units, used, endsAt, state }) => ({ code, unit, un
  * @param {(agent) => object} o.published                  its listings, by the node and by Junction41 (sealed-hires/published.js)
  * @param {(agentId: string, listing: string) => boolean} o.isSoldHere   is a website on for this listing?
  * @param {(agentId: string) => Promise<string|null>} o.whyNoAnswer      why its model can't answer now
+ * @param {() => string|null} [o.whyNotNow]                why no new order can be signed now (node-gate.js)
  * @param {() => (txid: string, since: number) => string|null} o.jobPaying   the hire that a transaction paid for (job-payment-notes.js)
  * @param {() => Promise<boolean>} o.areSold                does Junction41 sell packs?
  */
-function createOrders({ dir, network, node, agents, client, signer, published, isSoldHere, whyNoAnswer, jobPaying, areSold, feeProblem, now = Date.now, log = console.log, emit = () => {} }) {
+function createOrders({ dir, network, node, agents, client, signer, published, isSoldHere, whyNoAnswer, whyNotNow = () => null, jobPaying, areSold, feeProblem, now = Date.now, log = console.log, emit = () => {} }) {
   const store = createPacksStore({ dir, now });
   const coin = currencies.find((c) => c.name === coinOf(network)) ?? { name: coinOf(network) };
   const running = new Map(); // one step of one order → its promise
@@ -125,6 +126,8 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
       const theirs = order ? null : await j41.getPackOfferText(code);
       order ??= await broughtBack(agent, code, theirs);
       if (!order) {
+        const why = whyNotNow();
+        if (why) throw new OrderNo('WAIT', why);
         const { text } = theirs;
         const { facts, listing } = await checkOffer(text, { ...readTerms(agent), code });
         const signature = await (await signer(agent)).signOffer(text);
