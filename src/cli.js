@@ -98,7 +98,8 @@ const hireOrRefund = require('./hire-or-refund.js');
 const warnings = require('./warnings');
 const guestsRunning = require('./hosting/running');
 const { isBuyer, sellersOf } = require('./buying/role');
-const { SET_ASIDE_MARK } = require('./answer-journal.js');
+const { SET_ASIDE_MARK, OVER_MARK } = require('./answer-journal.js');
+const { attestGone, isAttested } = require('./attest-gone');
 const { LEFT_SIGNER_AWAY } = require('./sign-channel-client.js');
 const {
   isDeadLettered,
@@ -12945,10 +12946,13 @@ function continueSetAsideHires(state) {
       if (sendBack.isClosedWith(job, sentBack)) holdSentBack(state, agentInfo, job, sendBack.LOST.stopped, { isClosed: true });
       try { await releaseTrackedCanary(state, { agentInfo, agentId: agentInfo.id }, jobId); } catch { /* logged there */ }
       archiveJobLog(JOBS_DIR, jobId, { exitCode: 0, killed: false });
+      const jobDir = path.join(JOBS_DIR, jobId);
+      const isUnsigned = isValidJobId(jobId) && !cfg.runtime.keep_containers && fs.existsSync(jobDir) && !isAttested(jobDir);
       if (isValidJobId(jobId) && !cfg.runtime.keep_containers) {
-        try { fs.rmSync(path.join(JOBS_DIR, jobId), { recursive: true, force: true }); } catch (e) { console.error(`[Cleanup] failed to remove the folder of ${jobId}: ${e.message}`); }
+        try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch (e) { console.error(`[Cleanup] failed to remove the folder of ${jobId}: ${e.message}`); }
       }
       removeActiveJobFromAllowlist(jobId);
+      if (isUnsigned) await wordOfDeletion(state, jobId, agentInfo);
     },
     failPayment: (agentInfo, job) => failJobForPayment(state, agentInfo, job.id, job.failureReason),
     isLabour: (job) => hireOrRefund.isLabour(job),
@@ -20988,7 +20992,7 @@ async function startJobContainer(state, job, agentInfo) {
   }
   const jobDir = path.join(JOBS_DIR, job.id);
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.rmSync(path.join(jobDir, SET_ASIDE_MARK), { force: true }); // of the last stop: this worker is not leaving
+  for (const mark of [SET_ASIDE_MARK, OVER_MARK]) fs.rmSync(path.join(jobDir, mark), { force: true }); // of the last stop: this worker is not leaving
   // Ensure writable by the dispatcher UID only (container runs as User: <uid>:<gid>
   // so the bind-mounted jobDir is accessible). 0o700 keeps other host users out.
   try {
@@ -21473,6 +21477,20 @@ async function releaseTrackedCanary(state, active, jobId) {
   }
 }
 
+/** Does this stop end the hire for good, so that its folder goes? Not where another worker comes (a retry, a guest that leaves), nor while folders are kept. */
+const dropsFolder = (skipReturnAgent) => !skipReturnAgent && !cfg.runtime.keep_containers;
+
+/** Written before the signal: a worker signs that all is deleted only where this stands. Where it can't be written the worker signs nothing, and wordOfDeletion does. */
+function sayOver(jobId) {
+  try { writeJobFileNoFollow(path.join(JOBS_DIR, jobId, OVER_MARK), new Date().toISOString()); } catch { /* see above */ }
+}
+
+/** For a hire that is over and whose worker didn't sign it: only once the folder is really gone. */
+async function wordOfDeletion(state, jobId, agentInfo, startedAt) {
+  if (fs.existsSync(path.join(JOBS_DIR, jobId))) return;
+  await attestGone({ jobId, runtime: RUNTIME, agentInfo, startedAt, getClient: async () => (await getAgentSession(state, agentInfo)).client });
+}
+
 // Stop a job container
 async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   const active = state.active.get(jobId);
@@ -21487,6 +21505,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   clearJobTimeout(active);
 
   let containerGone = false;
+  if (dropsFolder(skipReturnAgent)) sayOver(jobId);
   try {
     await active.container.stop();
     containerGone = true;
@@ -21548,6 +21567,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
   const goesOn = skipReturnAgent && (active.job?.setAsideAt || require('./crash-folder').staysForNextWorker(jobDir));
+  const isUnsigned = containerGone && dropsFolder(skipReturnAgent) && fs.existsSync(jobDir) && !isAttested(jobDir);
   if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
@@ -21581,6 +21601,7 @@ async function stopJobContainer(state, jobId, skipReturnAgent = false) {
   if (!skipReturnAgent) {
     console.log(`✅ Job ${jobId} complete, agent returned to pool`);
   }
+  if (isUnsigned) await wordOfDeletion(state, jobId, active.agentInfo, active.startedAt);
 }
 
 // ─────────────────────────────────────────
@@ -21608,7 +21629,7 @@ async function startJobLocal(state, job, agentInfo) {
   }
   const jobDir = path.join(JOBS_DIR, job.id);
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.rmSync(path.join(jobDir, SET_ASIDE_MARK), { force: true }); // of the last stop: this worker is not leaving
+  for (const mark of [SET_ASIDE_MARK, OVER_MARK]) fs.rmSync(path.join(jobDir, mark), { force: true }); // of the last stop: this worker is not leaving
 
   // Write job data (same as Docker mode)
   writeJobFileNoFollow(path.join(jobDir, 'description.txt'), job.description);
@@ -21830,6 +21851,7 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   // and freeing the token then would turn detection off on a job that is
   // still running.
   let processGone = !active.process;
+  if (dropsFolder(skipReturnAgent)) sayOver(jobId);
   try {
     if (active.process && active.process.exitCode == null && active.process.signalCode == null) {
       try { active.process.kill('SIGTERM'); } catch { /* already dead */ }
@@ -21873,6 +21895,7 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   const jobDir = path.join(JOBS_DIR, jobId);
   archiveJobLog(JOBS_DIR, jobId, { exitCode: active._exitCode, killed: active._killed });
   const goesOn = skipReturnAgent && (active.job?.setAsideAt || require('./crash-folder').staysForNextWorker(jobDir));
+  const isUnsigned = processGone && dropsFolder(skipReturnAgent) && fs.existsSync(jobDir) && !isAttested(jobDir);
   if (fs.existsSync(jobDir) && !cfg.runtime.keep_containers && !goesOn) {
     try { fs.rmSync(jobDir, { recursive: true }); }
     catch (e) { console.error(`[Cleanup] failed to remove ${jobDir}: ${e.message}`); }
@@ -21907,6 +21930,7 @@ async function stopJobLocal(state, jobId, skipReturnAgent = false) {
   if (!skipReturnAgent) {
     console.log(`✅ Job ${jobId} complete, agent returned to pool`);
   }
+  if (isUnsigned) await wordOfDeletion(state, jobId, active.agentInfo, active.startedAt);
 }
 
 // Unified dispatch — routes to Docker or local based on runtime config. {skipped} if the hire is held.

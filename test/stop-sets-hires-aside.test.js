@@ -399,13 +399,6 @@ for (const webhook of [false, true]) {
   });
 }
 
-test('a worker sent SIGTERM although nothing sets the hire aside ends as before: it attests and leaves', async (t) => {
-  const { s } = await live();
-  t.after(() => s.close());
-  process.kill(s.workers()[0], 'SIGTERM');
-  await until('the attestation', () => s.calls('submitAttestation').length > 0, 15000);
-});
-
 for (const [how, broken] of [['the way to the model is cut', 'modelCut'], ["the seller's own backend fails", 'backendBad']]) {
   test(`a second signal, and ${how} while the last answer is written: the message stays open and is answered at the next start`, async (t) => {
     const s = await createStandin({ webhook: broken === 'backendBad' });

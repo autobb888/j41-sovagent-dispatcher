@@ -74,22 +74,25 @@ async function signAndSubmitDeletionAttestation({
   // intact — do NOT overwrite it with usageRecord, or the file's signature would
   // no longer verify against its own tokenUsage. The richer unsigned detail is
   // filed separately under tokenUsageDetail for local audit only.
-  fs.writeFileSync(
+  const write = (more = {}) => fs.writeFileSync(
     path.join(jobDir, outFile),
     JSON.stringify({
       ...attestation,
       ...extra,
       ...(usageRecord ? { tokenUsageDetail: usageRecord } : {}),
+      ...more,
     }, null, 2),
   );
+  write();
 
   try {
     await client.submitAttestation(attestation);
-    return { signed: true, submitted: true };
   } catch (e) {
     // Local artifact is already on disk — a submit failure must not lose it.
     return { signed: true, submitted: false, error: e && e.message };
   }
+  try { write({ isSubmitted: true }); } catch { /* then the dispatcher signs once more (attest-gone.js) */ }
+  return { signed: true, submitted: true };
 }
 
 /**

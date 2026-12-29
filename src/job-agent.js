@@ -903,22 +903,27 @@ async function beginSetAside(msg) {
   }, ms);
 }
 
+const hasMark = (name) => fs.existsSync(path.join(JOB_DIR, name));
+
 /**
- * Does the dispatcher set this hire aside right now? A SIGTERM can come before its word: a service
- * manager or a shutdown signals everybody at once, and in Docker the word is read every 2 s. The
- * dispatcher marks the job folder first thing, so the mark is what this waits for.
+ * What the dispatcher says about this hire at a SIGTERM: 'over', 'set-aside', or null. "Over" stands in the job folder before the signal. The other one can come
+ * after it: a service manager or a shutdown signals everybody at once, and in Docker the word is read every 2 s. On a busy computer it may come too late for
+ * this wait, so null says nothing about the hire.
  */
-async function setAsideIsComing(waitMs = 3000) {
-  const mark = path.join(JOB_DIR, answerJournal.SET_ASIDE_MARK);
+async function wordAtSigterm(waitMs = 3000) {
   for (const end = Date.now() + waitMs; ;) {
-    if (_setAside.requested || fs.existsSync(mark)) return true;
-    if (Date.now() >= end) return false;
+    if (hasMark(answerJournal.OVER_MARK)) return 'over';
+    if (_setAside.requested || hasMark(answerJournal.SET_ASIDE_MARK)) return 'set-aside';
+    if (Date.now() >= end) return null;
     await new Promise((r) => setTimeout(r, 50));
   }
 }
 
-/** Leave a hire that goes on later: one line to the buyer, no delivery, no deletion attestation. `code`: 0 after the dispatcher's word, LEFT_SIGNER_AWAY where this worker says it. */
-function leaveSetAside(code = 0) {
+/**
+ * Leave a hire that goes on later: one line to the buyer, no delivery, no deletion attestation. `code`: 0 after the dispatcher's word, LEFT_SIGNER_AWAY where
+ * this worker says it. `isRestart`: is it certain that the seller restarts? The line says so.
+ */
+function leaveSetAside(code = 0, { isRestart = () => true } = {}) {
   if (!_setAside.leaving) {
     _setAside.leaving = (async () => {
       clearTimeout(_setAside.timer);
@@ -927,9 +932,11 @@ function leaveSetAside(code = 0) {
       const bounded = (p) => Promise.race([Promise.resolve(p).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
       try {
         // Bounded: signing goes through the dispatcher, which may be gone.
-        if (_agent) await bounded(Promise.resolve(_agent.sendChatMessage(JOB_ID, answerJournal.SET_ASIDE_LINE))
-          .catch((e) => console.warn(`[SET-ASIDE] The buyer could not be told: ${e.message}`)));
-        await new Promise((r) => setTimeout(r, 1500)); // the chat socket has no receipt
+        if (_agent && isRestart()) {
+          await bounded(Promise.resolve(_agent.sendChatMessage(JOB_ID, answerJournal.SET_ASIDE_LINE))
+            .catch((e) => console.warn(`[SET-ASIDE] The buyer could not be told: ${e.message}`)));
+          await new Promise((r) => setTimeout(r, 1500)); // the chat socket has no receipt
+        }
       } catch (e) { console.warn(`[SET-ASIDE] The buyer could not be told: ${e.message}`); }
       if (_agent && CANARY_TOKEN && !_agent.isSealed) {
         await bounded(releaseCanary({ client: _agent.client || _agent._client, token: CANARY_TOKEN, canaryId: _canaryId }));
@@ -2699,14 +2706,17 @@ async function handleWorkspaceToolCall(toolName, args) {
 // J1: Graceful shutdown on SIGTERM — submit attestation before exit
 process.on('SIGTERM', async () => {
   if (SEALED_WAY) process.exit(0); // all of it is on the disk, and its dispatcher attests
-  // This hire goes on later: its folder stays, so nothing may attest that it is gone, and nothing may
-  // tell the seller's own backend that the job is over.
-  if (!_postDeliveryHandler && await setAsideIsComing()) {
-    if (!_setAside.requested) beginSetAside({}).catch(() => {});
-    await leaveSetAside();
+  const word = await wordAtSigterm();
+  if (_afterDelivery.isLeaving() || (_setAside.requested && _postDeliveryHandler)) return; // it cleans up already, and leaves by itself
+  // That the data is deleted is a statement of fact, and only the dispatcher knows whether this hire is over. Without that word the folder stays: nothing
+  // attests that it is gone, and nothing tells the seller's own backend that the job is over.
+  if (word !== 'over') {
+    const hasWork = !_postDeliveryHandler; // else the buyer has the work, and nothing of it is set aside
+    if (word && hasWork && !_setAside.requested) beginSetAside({}).catch(() => {});
+    if (!word) console.warn('[SIGTERM] The dispatcher hasn\'t said that this hire is over: nothing is signed, and the job folder stays');
+    await leaveSetAside(word || !_afterDelivery.isWorking() ? 0 : 130, { isRestart: () => hasWork && (_setAside.requested || hasMark(answerJournal.SET_ASIDE_MARK)) });
     return;
   }
-  if (_afterDelivery.isLeaving()) return; // it cleans up already, and leaves by itself
   log.warn('SIGTERM received, shutting down', { jobId: JOB_ID });
   try {
     // Clean up executor
