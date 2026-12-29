@@ -1,60 +1,23 @@
 'use strict';
 
-const { validServicePrice } = require('@junction41/sovagent-sdk/dist/onboarding/service-pricing.js');
+const { chainPriceIn, listingPriceIn, sameCurrency } = require('@junction41/sovagent-sdk/dist/hires/price.js');
 const { formatVrsc } = require('./wallet');
-const { sameCurrency, satsOf } = require('./dataset-price');
+const { satsOf } = require('./dataset-price');
 const { untrusted } = require('./untrusted.js');
 
 /** The coin of the chain: what a listing or a hire without a currency is in. */
 const COIN = 'VRSC';
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-
-/** A price that stands in a list: a plain decimal. Nothing there is 0, as nobody filled it in; anything else is no price: null. */
-function readPrice(raw) {
-  if (raw === undefined || raw === null) return 0;
-  if (typeof raw === 'string' ? !/^[0-9]+(\.[0-9]+)?$/.test(raw) : typeof raw !== 'number') return null;
-  const price = Number(raw);
-  return Number.isFinite(price) && price >= 0 ? price : null;
-}
-
-/** Every price that a listing names, [{ currency, price }]. No list: its single price. 0 in the list never hides the single price. */
-function statedPrices(listing) {
-  const own = { currency: listing.currency || COIN, price: readPrice(listing.price) };
-  const list = (Array.isArray(listing.acceptedCurrencies) ? listing.acceptedCurrencies : [])
-    .filter((e) => isObject(e) && typeof e.currency === 'string' && e.currency)
-    .map((e) => ({ currency: e.currency, price: readPrice(e.price) }));
-  if (!list.length) return [own];
-  return list.map((e) => (e.price === 0 && sameCurrency(e.currency, own.currency) ? { ...e, price: own.price } : e));
-}
 
 /**
- * What a listing (a row of Junction41's) asks in one currency: { ok: true, price }, or why it has no price there. `price` and
- * `currency` of a row are only the first entry of its list, and an amount in one currency says nothing about a price in another:
- * whoever holds an amount against a listing asks here. Junction41 has the same rule, and
- * both are tested with the same test/fixtures/listing-price-vectors.json.
+ * What a listing asks in one currency: { ok: true, price }, or why it has no price there. The rule is the SDK's, and the same at Junction41, the
+ * website and here: test/fixtures/listing-price-vectors.json. `listingPriceIn` is for a row of Junction41's, whose `price` and `currency` are only the
+ * first entry of its list, and `chainPriceIn` for a listing as its identity has it on the chain. An amount in one currency says nothing about a price
+ * in another: whoever holds an amount against a listing asks here.
  *
  *   not-named  the listing doesn't name this currency
  *   unclear    it names it with several different prices, or with something that is no price. The same price twice is one price
  *   unset      0 in this currency, and a price in another: nobody filled it in. 0 is an answer only where all is 0
  */
-function listingPriceIn(listing, currency) {
-  const stated = statedPrices(listing);
-  const here = stated.filter((e) => sameCurrency(e.currency, currency || COIN));
-  if (!here.length) return { ok: false, why: 'not-named' };
-  const { price } = here[0];
-  if (price === null || here.some((e) => e.price !== price)) return { ok: false, why: 'unclear' };
-  if (price === 0 && (stated.some((e) => e.price !== 0) || readPrice(listing.price) !== 0)) return { ok: false, why: 'unset' };
-  return { ok: true, price };
-}
-
-/** The same for a listing as its identity has it on the chain, where the list is `pricing`, with a `price` or an `amount`. */
-function chainPriceIn(entry, currency) {
-  // What is no price at Junction41 is none here. 0 is left as it is: whether a listing can stand at it, its type decides.
-  const priceOf = ({ price, amount }) => { const raw = price !== undefined ? price : amount; return raw === undefined ? raw : validServicePrice(raw, 'dataset') ?? 'none'; };
-  const list = Array.isArray(entry.pricing) ? entry.pricing.filter((e) => isObject(e) && typeof e.currency === 'string' && e.currency).map((e) => ({ currency: e.currency, price: priceOf(e) })) : [];
-  return listingPriceIn({ ...(list[0] || { currency: entry.currency, price: priceOf(entry) }), acceptedCurrencies: list }, currency);
-}
-
 const WHY_NONE = {
   'not-named': 'names no price in',
   unclear: 'has more than one price, or one that can\'t be read, in',

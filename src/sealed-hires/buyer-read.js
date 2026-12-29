@@ -7,8 +7,7 @@
  * words, and in what they signed for it where the hire has signed steps. Where these don't fit, that is said, and nothing follows from it.
  */
 const { parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { readDisputeAnswerV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { sameCurrency } = require('../dataset-price');
+const { answerHead, answerStands, readSignedAnswer } = require('@junction41/sovagent-sdk/dist/hires/answers.js');
 const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { partsOf } = require('./junction41');
@@ -17,36 +16,15 @@ const { OVER } = require('./steps');
 
 const KEPT_ANSWERS = 20;
 
-/** The first line of an answer to a dispute, as steps.js writes it, or null where it says none of them. */
-function headOf(text) {
-  const [head] = String(text).split('\n');
-  const [, percent] = /^Refund: (\d{1,3}(?:\.\d{1,2})?) %\.$/.exec(head) ?? [];
-  if (percent !== undefined) return { action: 'refund', refundPercent: Number(percent), reworkCost: null, currency: null };
-  const [, cost, currency] = /^Rework for (\d{1,12}(?:\.\d{1,8})?) (\S{1,64})\.$/.exec(head) ?? [];
-  if (cost !== undefined) return { action: 'rework', refundPercent: null, reworkCost: cost, currency };
-  if (head === 'Rework at no cost.') return { action: 'rework', refundPercent: null, reworkCost: '0', currency: null };
-  return head === 'The dispute is rejected.' ? { action: 'rejected', refundPercent: null, reworkCost: null, currency: null } : null;
+/** What the seller signed as their answer to a dispute of the hire `ref`: `signed` where the text names the numbers and the words, with `line`, which a yes to it names. */
+function answerIn(ref, text) {
+  const { action, said, words, line } = readSignedAnswer(ref, text);
+  return { action, ...(said && { signed: { ...said, words, line } }) };
 }
-
-/**
- * What the seller signed as their answer. In a hire with signed steps the text names the numbers and the words (`signed`, with `line`, which a yes to it
- * names); before that only what was decided. One that can't be read decides nothing.
- */
-function answerIn(text) {
-  if (text.startsWith('J41-DISPUTE-RESPOND|')) return { action: /\|Action:([a-z]+)\|/.exec(text)?.[1] };
-  let is;
-  try { is = readDisputeAnswerV1(text); } catch { return {}; }
-  const { action, percent, amount, currency, wordsHash } = is;
-  return { action, signed: { action, refundPercent: percent, reworkCost: action === 'rework' ? amount : null, currency, words: wordsHash, line: stepHash(text) } };
-}
-
-/** Does Junction41 say the same as the seller wrote? */
-function isAnswer(is, said, line) {
-  if (is.action !== said.action) return false;
-  if (said.action === 'refund') return is.refundPercent === said.refundPercent;
-  if (said.action === 'rejected') return true;
-  return Number(is.reworkCost) === Number(said.reworkCost) && (said.currency === null || sameCurrency(said.currency, line.currency));
-}
+/** The first line of the answer's words, where it says one of them. What an older version kept is only what it said. */
+const HEADS = { refund: (s) => `Refund: ${s.refundPercent} %.`, rework: (s) => (s.currency === null ? 'Rework at no cost.' : `Rework for ${s.reworkCost} ${s.currency}.`), rejected: () => 'The dispute is rejected.' };
+const headOf = (text) => (answerHead(text) ? String(text).split('\n')[0] : null);
+const headIn = ({ head = null, said }) => head ?? (said ? HEADS[said.action](said) : '');
 
 /**
  * @param {object} o
@@ -65,13 +43,13 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
       const { kind, no, commit, text } = m;
       if (asks.isReason(kind)) await asks.keep(hire, m);
       if (kind === 'dispute_response') await hire.change((kept) => {
-        kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, commit, said: headOf(text) }].slice(-KEPT_ANSWERS);
+        kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, commit, head: headOf(text) }].slice(-KEPT_ANSWERS);
       });
     },
     async event({ event, isMine, isOwners, no, text }) {
       if (isMine) return;
       if (event === 'dispute_answered') {
-        await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, ...answerIn(text), ...(isOwners && { isOwners }) }; });
+        await hire.change((kept) => { if (!(kept.answered?.no > no)) kept.answered = { no, after: kept.answered && kept.answered.no !== no ? kept.answered.no : kept.answered?.after ?? 0, ...answerIn(hire.ref, text), ...(isOwners && { isOwners }) }; });
       }
       if (event === 'line_shown') say(hire, `the seller showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${hire.jobId}`);
       if (event === 'keys_lost') say(hire, sentenceOf(new HireError('HIRE_KEYS_LOST_THERE')));
@@ -137,16 +115,13 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     const is = { no, by, action, refundPercent: action === 'refund' ? refundPercent : null, reworkCost: action === 'rework' ? reworkCost : null, currency: line.currency, until };
     if (action === 'pending') return { ...is, code: null };
     const { answered, answers = [] } = hire.kept();
-    if (!answered) return { ...is, code: 'HIRE_ANSWER_UNPROVEN' };
-    if (answered.action !== action) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
-    const { signed = null } = answered;
-    // What an unsigned number says isn't its owner's word.
-    if (!signed && line.payTo.startsWith('i') && line.payTo !== line.to && !answered.isOwners && Number(is.reworkCost ?? 0) > 0) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
-    if (signed && !isAnswer(is, signed, line)) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
-    const words = signed ? answers.find((a) => a.commit === signed.words) : answers.filter((a) => a.no < answered.no && a.no > answered.after).at(-1);
-    if (!words && !signed) return { ...is, code: 'HIRE_ANSWER_WORDLESS' };
-    if (words && !(words.said && isAnswer(is, words.said, line))) return { ...is, code: 'HIRE_ANSWER_DIFFERS' };
-    return { ...is, code: null, ...(signed ? { line: signed.line } : {}) };
+    const { signed = null } = answered ?? {};
+    const own = answered ? [{ no: answered.after }, { no: answered.no, action: answered.action, said: signed, words: signed?.words, line: signed?.line ?? null, isOwners: answered.isOwners }] : [];
+    const stands = answerStands({ action, refund_percent: refundPercent, rework_cost: reworkCost }, {
+      answers: own, words: answers.map((a) => ({ no: a.no, commit: a.commit, text: headIn(a) })), seller: line.to, payTo: line.payTo, currency: line.currency,
+    });
+    const code = stands ? stands.code : 'HIRE_ANSWER_DIFFERS'; // null: nobody here knows such an answer
+    return { ...is, code, ...(!code && signed ? { line: signed.line } : {}) };
   }
 
   /** Everything new comes in, and what waits here goes out. Gives why it stopped, or null. */
@@ -193,4 +168,4 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   return { handlers, delivery, deliveredFiles, dispute, catchUp, state, orCode };
 }
 
-module.exports = { answerIn, createReading, headOf };
+module.exports = { answerIn, createReading };

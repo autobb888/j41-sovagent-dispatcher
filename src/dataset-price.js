@@ -1,5 +1,6 @@
 'use strict';
 
+const { sameCurrency } = require('@junction41/sovagent-sdk/dist/hires/price.js'); // VRSC and VRSCTEST are the native coin, and a missing currency is never the same
 const { parseVrscAmount, formatVrsc } = require('./wallet');
 
 // One row is at least 0.0001, and the hire signature prints four decimal places.
@@ -51,22 +52,6 @@ function quoteDataset({ matchCount, unitPrice } = {}) {
     amountSats,
     amount: matchCount === 0 ? '0.00000000' : formatVrsc(amountSats),
   };
-}
-
-/** A currency as Junction41 compares it (config canonicalCurrency): VRSC and VRSCTEST are the native coin. */
-function currencyKey(currency) {
-  if (typeof currency !== 'string') return null;
-  const raw = currency.trim();
-  if (!raw) return null;
-  const upper = raw.toUpperCase();
-  if (upper === 'VRSC' || upper === 'VRSCTEST') return 'native';
-  return raw.toLowerCase();
-}
-
-/** The job's currency is the dataset's (as Junction41 checks it at hire). A missing currency is never the same. */
-function sameCurrency(a, b) {
-  const ka = currencyKey(a);
-  return ka !== null && ka === currencyKey(b);
 }
 
 /** The amount is exactly the door's quote. */

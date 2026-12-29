@@ -9,11 +9,12 @@
  */
 const { randomUUID } = require('node:crypto');
 const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { paymentDiffers, viewDiffers } = require('@junction41/sovagent-sdk/dist/hires/view.js');
 const { declinedLine, jobAlreadyPaid } = require('../hire-pay');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
-const { askedOf, checkView, isAmount, satsOf } = require('./order-check');
+const { askedOf, satsOf } = require('./order-check');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
@@ -25,15 +26,11 @@ const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100
  */
 function checkShown(hire, job, { isToPay = false } = {}) {
   const differs = (field) => new HireError('HIRE_VIEW_DIFFERS', { field });
-  if (job?.hire?.text !== hire.line) throw differs('the order');
-  if (hire.jobId && job.id !== hire.jobId) throw differs('the hire\'s number');
+  if (hire.jobId && job?.id !== hire.jobId) throw differs('the hire\'s number');
   const line = hire.facts();
-  try { checkView(job, line, { isTaken: Boolean(partsOf(job).accept) }); } catch (e) {
-    throw e.code === 'HIRE_ORDER_VIEW' ? differs(e.field) : e;
-  }
-  if (!isToPay || jobAlreadyPaid(job)) return;
-  if (!isAmount(job.amount, line.amount)) throw differs('Amt');
-  if (!isAmount(job.payment?.feeAmount, line.fee)) throw differs('Fee');
+  const isLast = isToPay && !jobAlreadyPaid(job);
+  const other = isLast ? paymentDiffers(job ?? {}, hire.line, line) : viewDiffers(job ?? {}, hire.line, line, { isTaken: Boolean(partsOf(job).accept) });
+  if (other) throw differs(other);
 }
 
 /**
@@ -213,7 +210,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
       let no = null;
       try {
         const job = await viewOf(hire);
-        checkShown(hire, job, { isToPay: true });
+        checkShown(hire, job, { isToPay: Boolean(partsOf(job).accept) }); // before the seller has taken it there is no address yet
         if (await look(hire, job)) return job;
         if (job.declined) throw new HireError('SELLER_DECLINED', { sentence: `${declinedLine(job.declined)} Nothing is paid` });
         if (job.status !== 'requested') throw new HireError('ACCEPT_NEVER');

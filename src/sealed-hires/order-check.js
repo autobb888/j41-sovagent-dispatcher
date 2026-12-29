@@ -6,8 +6,9 @@
  * refusal of its own. Whether the buyer signed the line is checked right after this (hire-signature.js), and whether the order was
  * here before in orders-book.js.
  */
-const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { chainPriceIn } = require('../listing-price');
+const { hireAmount, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { chainPriceIn } = require('@junction41/sovagent-sdk/dist/hires/price.js');
+const { satsOf, viewDiffers } = require('@junction41/sovagent-sdk/dist/hires/view.js');
 const { feeOf } = require('../platform-fee');
 const { HireError } = require('./errors');
 const { partsOf } = require('./junction41');
@@ -19,12 +20,6 @@ const CLOCK_SLACK_S = 300;
 /** The terms on data that Junction41 has for sealed hires, and that every sovagent keeps to: nothing is kept, nothing goes further. */
 const DATA_TERMS = { retention: 'none', allowTraining: false, allowThirdParty: false, requireDeletionAttestation: true };
 
-/** An amount as it stands in a line in whole satoshis, so that nothing is compared as a float. */
-function satsOf(amount) {
-  const [whole, part = ''] = hireAmount(amount).split('.');
-  return BigInt(whole) * 100_000_000n + BigInt(part.padEnd(8, '0'));
-}
-
 /** What a listing on the chain asks in this currency, in satoshis. Null without a clear price above 0 there: it takes no hire. */
 function askedOf(entry, currency) {
   const asked = chainPriceIn(entry, currency);
@@ -32,31 +27,12 @@ function askedOf(entry, currency) {
   try { return satsOf(asked.price); } catch { return null; }
 }
 
-const is = (a, b) => a !== undefined && a !== null && String(a) === String(b);
 const isAmount = (shown, line) => { try { return hireAmount(shown) === line; } catch { return false; } };
 
-/** The time that a view gives, in seconds, or null. */
-const secondsOf = (t) => (t === null || t === undefined ? null : Math.floor(Date.parse(t) / 1000));
-
-/**
- * What Junction41 shows of the job must be what the line says. `isTaken`: later on a job costs more with each extension that
- * was paid, so then it is no less.
- */
+/** What Junction41 shows of the job must be what the line says. `isTaken`: later on a job costs more with each extension that was paid, so then it is no less. */
 function checkView(job, line, { isTaken = false } = {}) {
-  const { sealed = {}, payment = {} } = job;
-  const shows = {
-    'the hire\'s number': job.jobHash === jobRef(job.hire.text),
-    From: job.buyerVerusId === line.from,
-    To: job.sellerVerusId === line.to,
-    Amt: isAmount(job.amount, line.amount) || (isTaken && Number(job.amount) > Number(line.amount)),
-    currency: is(job.currency, line.currency),
-    Deadline: secondsOf(job.deadline) === line.deadline,
-    'SG-ToBuyer': (sealed.sovguard?.toBuyer ?? null) === line.sovguardToBuyer,
-    'SG-ToSeller': (sealed.sovguard?.toSeller ?? null) === line.sovguardToSeller,
-    PayTo: (payment.address ?? null) === null ? !isTaken : payment.address === line.payTo,
-  };
-  const wrong = Object.keys(shows).find((name) => !shows[name]);
-  if (wrong) throw new HireError('HIRE_ORDER_VIEW', { field: wrong });
+  const field = viewDiffers(job, job.hire.text, line, { isTaken });
+  if (field) throw new HireError('HIRE_ORDER_VIEW', { field });
 }
 
 /** The line and the sealed parts of a job's view, or a refusal that another look may lift. */

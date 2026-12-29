@@ -512,7 +512,7 @@ function createSeller({
         async event({ event, isMine, isOwners, no, text }) {
           const s = stateHere();
           if (event === 'dispute_answered' && (isOwners || hire.kept().ownersAnswer)) {
-            const { action, signed } = answerIn(text);
+            const { action, signed } = answerIn(hire.ref, text);
             await hire.change((kept) => { kept.ownersAnswer = isOwners ? { action, reworkCost: signed?.reworkCost ?? null } : null; });
           }
           if (event === 'rework_accepted' && !isMine) await hire.change((kept) => { kept.reworkAccepted = { no, amount: yesIn(text) }; });

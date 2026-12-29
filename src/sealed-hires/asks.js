@@ -12,7 +12,8 @@
  * the yes is signed for that text and its amount, once the text is theirs and says the same as the message.
  */
 const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { buildMoreYesV1, hireFee, readMoreV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { askRows, yesToAsk } = require('@junction41/sovagent-sdk/dist/hires/asks.js');
+const { readMoreV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { fateOf } = require('./junction41');
 const { partOf } = require('../work-payment-check');
@@ -32,15 +33,8 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
   async function rowsOf(hire) {
     const extensions = await client().getExtensions(hire.jobId);
     const budgets = (await client().request('GET', `/v1/jobs/${hire.jobId}/budget-requests`))?.data;
-    const { from, to, currency } = hire.facts();
-    return [
-      ...(Array.isArray(extensions) ? extensions : []).filter((r) => r?.kind !== 'rework').map((r) => ({
-        what: 'extension', id: r.id, by: { [from]: 'buyer', [to]: 'seller' }[r.requester] ?? null, amount: r.amount, currency, tokens: r.estimatedTokens ?? null, status: r.status, signed: r.signed ?? null, shown: r,
-      })),
-      ...(Array.isArray(budgets) ? budgets : []).map((r) => ({
-        what: 'budget', id: r?.id, by: { buyer: 'buyer', agent: 'seller' }[r?.requester] ?? null, amount: r?.amount, currency: r?.currency ?? currency, tokens: null, status: r?.status, signed: r?.signed ?? null,
-      })),
-    ].filter((r) => typeof r.id === 'string' && /^[0-9a-zA-Z-]{1,64}$/.test(r.id));
+    const all = { extensions: Array.isArray(extensions) ? extensions : [], budgets: Array.isArray(budgets) ? budgets : [] };
+    return askRows(all, hire.facts()).map((r) => (r.what === 'time' ? { ...r, what: 'extension', shown: all.extensions.find((e) => e?.id === r.id) } : r));
   }
 
   const otherOf = (hire) => (hire.role === 'buyer' ? 'seller' : 'buyer');
@@ -67,15 +61,13 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
 
   /** The signed yes to a request that has a signed text, or null. Throws where that text isn't theirs, or says something else than their message. */
   async function yesTo(hire, row, ask) {
-    const line = readLine(row.signed);
-    if (!line) return null;
+    if (!row.signed) return null;
     const { from, to, currency } = hire.facts();
-    const fits = line.ref === hire.ref && line.what === (row.what === 'extension' ? 'time' : 'budget') && same(line.amount, ask.amount) && line.currency === currency && same(line.fee, hireFee(ask.amount));
-    if (!fits) throw new HireError('HIRE_AMOUNT_DIFFERS');
+    const text = yesToAsk({ ...row, what: row.what === 'extension' ? 'time' : row.what }, { commit: ask.commit, about: ask }, { ref: hire.ref, currency }, Math.floor(now() / 1000));
+    if (!text) throw new HireError('HIRE_AMOUNT_DIFFERS');
     const isTheirs = await checkSigned({ by: hire.role === 'buyer' ? to : from, text: row.signed.text, signature: row.signed.signature });
     if (isTheirs === false) throw new HireError('HIRE_ASK_UNPROVEN');
     if (isTheirs !== true) throw new HireError('HIRE_SIGNATURE_UNCHECKED', { laterMs: 30_000 });
-    const text = buildMoreYesV1({ ref: hire.ref, line: stepHash(row.signed.text), amount: line.amount, currency, ts: Math.floor(now() / 1000) });
     return { text, signature: await sign(text) };
   }
 

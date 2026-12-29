@@ -100,7 +100,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
       ...(line && {
         serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
-        hire: { text: job.text, signature: job.signature, form: 'signmessage', amount: Number(line.amount) }, dataTerms: line.dataTerms,
+        hire: { text: job.text, signature: job.signature, form: job.form ?? 'signmessage', amount: Number(line.amount) }, dataTerms: line.dataTerms,
         payment: {
           address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
           platformFeeAddress: FEES_TO, feeAmount: Number(line.fee), platformFeeTxid: null,
@@ -353,9 +353,9 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       Object.assign(job, { dispute: { by, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, outcome: work.outcomeAfter(job, now()), rework_accepted: false, ...work.complained(now()), action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });
     },
     /** POST /v1/jobs and what the checks there leave. */
-    addJob({ ref, buyer, seller, order, text = null, signature = null, id = crypto.randomUUID(), bountyId = null }) {
+    addJob({ ref, buyer, seller, order, text = null, signature = null, form = 'signmessage', id = crypto.randomUUID(), bountyId = null }) { // `form`: signdata of a phone
       const line = text && parseHireLine(text);
-      const job = { id, ref, buyer, seller, bountyId, order, text, signature, line, at: at(), amount: line && Number(line.amount), currency: line?.currency, signedSteps: api.signedSteps, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
+      const job = { id, ref, buyer, seller, bountyId, order, text, signature, form, line, at: at(), amount: line && Number(line.amount), currency: line?.currency, signedSteps: api.signedSteps, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
       jobs.set(id, job);
       return job;
     },
