@@ -64,7 +64,7 @@ function hasSecretRead(body) {
 }
 
 function mainEntryBeforeMenu() {
-  const mainAt = DASH.indexOf('async function main()');
+  const mainAt = DASH.indexOf('async function main(');
   assert.ok(mainAt > -1, 'missing main()');
   const ttyAt = DASH.indexOf('if (!process.stdin.isTTY)', mainAt);
   const whileAt = DASH.indexOf('while (true)', mainAt);

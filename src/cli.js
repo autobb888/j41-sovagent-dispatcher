@@ -9578,9 +9578,10 @@ program
     safeInterval(() => sealedHiresOf(state).announce(), 60 * 60 * 1000, 'SealedKeys');
     const announcing = sealedHiresOf(state).announce().catch((e) => console.error(`[SealedKeys] ${e.message}`));
     // When the hires end that Junction41 can read is noted when it is heard, so it is asked for also while no order comes.
+    const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
     const hearEnd = () => readableHiresOf(state).endedAt(versionOf(new J41Client({ app: APP, apiUrl: J41_API_URL })));
     safeInterval(hearEnd, 5 * 60 * 1000, 'ReadableHires');
-    await hearEnd();
+    await hearEnd().catch((e) => console.error(`[ReadableHires] ${e.message}`));
 
     safeInterval(() => renewOffers(state), 20 * 60 * 1000, 'Offers');
 
