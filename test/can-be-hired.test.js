@@ -39,7 +39,7 @@ test('each thing in the way is named, with what to do', async () => {
   await isNot({ published: unmarked }, 'MARK_WAITS', /writes the mark in the next minutes/);
   await isNot({ published: unmarked, isRunning: false }, 'NOT_RUNNING', /start/);
   await isNot({ sovguardTrouble: async () => 'SOVGUARD_NOT_THERE' }, 'SOVGUARD_NOT_THERE', /sovguard/i);
-  for (const served of [{ binding: null }, { binding: binding({ caps: 'accept-v1' }) }, { binding: binding({ until: NOW / 1000 - 1 }) }, { binding: binding({ who: 'iSomebodyElse' }) }]) await isNot({ served }, 'KEY_WAITS', /within the hour/);
+  for (const served of [{ binding: null }, { binding: binding({ caps: 'accept-v1' }) }, { binding: binding({ until: NOW / 1000 - 1 }) }, { binding: binding({ who: 'iSomebodyElse' }) }]) await isNot({ served }, 'KEY_WAITS', /sends the key in the next minutes/);
   await isNot({ served: { binding: null }, isRunning: false }, 'NOT_RUNNING', /start/);
   await isNot({ epochs: () => [{ epoch: 2 }] }, 'HIRE_ELSEWHERE', /j41-dispatcher sealed take-over shop/);
   await isNot({ epochs: () => [], isRunning: false }, 'HIRE_ELSEWHERE', /take-over/);

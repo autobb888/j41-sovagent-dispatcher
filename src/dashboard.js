@@ -2069,7 +2069,7 @@ async function configureServicesScreen(inquirer) {
                 console.log(`\n  ❌ ${result.code}: ${result.message}\n`);
               } else {
                 console.log(`\n  ✅ Session review submitted (${result.result && (result.result.inboxId || result.result.id) || 'ok'}).\n`);
-                if (result.inboxWarning) console.log(`     ${result.inboxWarning}\n`);
+                if (result.inboxWarning) console.log(`     ${require('./buyer-review').inboxSays(result.inboxWarning)}\n`);
               }
             } finally { agent.stop(); }
           } catch (e) {
@@ -3793,7 +3793,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   }
 
   if (action === 'again') {
-    const { isYes } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message: 'Send the same orders once more? Nobody is hired twice, and you pay each after they have taken the job.', default: true }]);
+    const { isYes } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message: 'Send the same orders once more? Nobody is hired twice, and you pay each after they have taken the job.', default: false }]);
     if (!isYes) return;
     await hireWinners(winners.unheard);
   }

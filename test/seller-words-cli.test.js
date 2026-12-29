@@ -4,7 +4,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isWritten } = require('../src/key-names');
 const { homeOf, runWrites } = require('./helpers/write-run');
 const { ME } = require('./helpers/write-scenes');
 
@@ -62,18 +61,15 @@ test('settled: one call after a yes, one object for a program', async (t) => {
   assert.deepEqual([ok, code, jobId, settledAt], [true, 'SETTLED', JOB, '2026-12-26T00:00:00.000Z']);
 });
 
-test('brand: what an account belongs to can be read, and nothing is written while the names of the keys aren\'t on the chain', async (t) => {
+test('brand: what an account belongs to can be read, and nothing is written for an account that has the old names of its keys', async (t) => {
   const go = worldOf(t);
   const stand = { myBrandLinks: { data: { brand: { id: BUYER, name: 'big@', state: 'counting', since: '2026-12-01T00:00:00Z', firstBlock: 9, endsAtBlock: null, waitsFor: null, countsFromBlock: 39 }, members: [], offersToYou: [], offersByYou: [] }, nextCursor: null } };
   const links = await go(stand, 'brand', 'links', 'a');
   assert.deepEqual([links.code, links.sent], [0, []], links.said);
   assert.match(links.said, /Belongs to: big@ \(iC6b/);
   const leave = await go(stand, 'brand', 'leave', 'a', '--yes');
-  if (isWritten('brand.link')) assert.deepEqual([leave.code, leave.sent.length], [0, 1], leave.said);
-  else {
-    assert.deepEqual([leave.code, leave.sent], [1, []], leave.said);
-    assert.match(leave.said, /doesn't take links between accounts yet[^]*Nothing was signed or written/);
-  }
+  assert.deepEqual([leave.code, leave.sent], [1, []], leave.said);
+  assert.match(leave.said, /a still has the old names of Junction41's keys, and a brand needs the new ones\. Move it first: j41-dispatcher keys move a\n/);
   assert.match((await go(stand, 'brand', 'burn', 'a')).said, /Usage: brand show/);
 });
 

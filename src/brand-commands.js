@@ -15,6 +15,12 @@ const { untrusted } = require('./untrusted');
 const { createWarnings, marked } = require('./warning-mark');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
+/** For `catch`: what a brand writes has a new name only. */
+const needsNewNames = (id) => (e) => {
+  if (e.code !== 'NO_OLD_NAME') throw e;
+  throw refuse('KEYS_NOT_MOVED', `${id} still has the old names of Junction41's keys, and a brand needs the new ones. Move it first: j41-dispatcher keys move ${id}`);
+};
+
 const NOT_THERE = 'Junction41 doesn\'t take links between accounts yet: the names of their keys aren\'t on the chain.';
 const row = (answer) => answer?.data ?? answer;
 const day = (at) => (Number.isNaN(Date.parse(at)) ? '?' : new Date(at).toISOString().slice(0, 10));
@@ -181,7 +187,7 @@ async function runBrand({ action, other, options = {}, sovagent, client, key, ne
     const { txid } = await writeIdentityUpdate({
       client, key, expiryForIdentity, plan,
       confirm: async () => { say(`This writes one update on its VerusID, and costs ${cost}.`); return confirm(question); },
-    });
+    }).catch(needsNewNames(sovagent));
     await refreshListing(client, own);
     return txid;
   };
@@ -223,4 +229,4 @@ async function runBrand({ action, other, options = {}, sovagent, client, key, ne
   return say(`✅ Written (${await write('brand.ended', ended, 'End it?')}). It ends when 30 blocks are on top.`);
 }
 
-module.exports = { account, asked, effectOf, membersOf, refuse, rightOffer, runBrand, saysOf, stateOf };
+module.exports = { account, asked, effectOf, membersOf, needsNewNames, refuse, rightOffer, runBrand, saysOf, stateOf };
