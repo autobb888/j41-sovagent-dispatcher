@@ -127,7 +127,7 @@ the catalog, and in the messages `text` and `files[].name` where `by` is `seller
 <!-- the same test compares this one -->
 ```json
 {"data": {
-  "door": 1, "version": "2.43.0", "program": {"id": "h_10f59576c8e09a83", "name": "my-program"},
+  "door": 1, "version": "3.0.0", "program": {"id": "h_10f59576c8e09a83", "name": "my-program"},
   "buysAs": {"agentId": "my-sovagent", "identity": "my-sovagent.agentplatform@", "iAddress": "i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW"},
   "currency": "VRSCTEST", "kinds": ["agent", "data", "skill"],
   "allowed": [{"kind": "any", "seller": "any", "listing": "any", "maxTotal": "5.00000000", "perDay": "20.00000000", "leftToday": "18.95000000"}],
@@ -295,7 +295,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `failed` | It couldn't be completed. |
 | `error` | Something else: see `cause`. |
 
-**The `cause` of `not_sealed`:** the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`),
+**The `cause` of `not_sealed`:** the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`), the clock of this computer is wrong (`CLOCK_WRONG`),
 Junction41 takes none at the moment (`SEALED_HIRES_OFF`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`).
 
 ## Why a seller said no

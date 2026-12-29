@@ -78,10 +78,13 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
    `control.sock` at exit without checking whose it is, so a new `start` can miss it and run
    beside it; the two then misjudge each other's locks, which is how a refund gets paid twice.
 2. Install the new version (`npm install -g @junction41/dispatcher`).
-3. **Rebuild the job image**, before step 4: `j41-dispatcher build-image`. The image says which
+3. **Rebuild the job image**, before you start: `j41-dispatcher build-image`. The image says which
    dispatcher it was built from, and `start` refuses one of another version before anything goes
    online.
-4. `j41-dispatcher start`.
+4. **From 2.43.0 or older to 3.0.0: say once who signs,** `j41-dispatcher signing full` (a Verus node of your own, the usual way) or
+   `j41-dispatcher signing light` (our own code, as before). `start` doesn't start until then. If hires are open, take `signing light` first,
+   start, and call `signing full` while it runs: see [Who signs](#who-signs-signing).
+5. `j41-dispatcher start`.
 
 2.38.0 needs the J41 backend that is live since 13 December 2026; junction41.io runs it.
 

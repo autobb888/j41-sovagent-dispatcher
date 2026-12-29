@@ -2,7 +2,7 @@
 
 Headless buyers shell `j41-dispatcher`. This is the machine contract. It is not an HTTP hire API and it is not a link to `@junction41/sovagent-sdk`.
 
-`contractVersion` is `1`. It is an integer on every buyer `--json` object. The version of the npm package is another number: this text is the one of `2.43.0`. Pin that version, and read this file at its tag or commit.
+`contractVersion` is `1`. It is an integer on every buyer `--json` object. The version of the npm package is another number: this text is the one of `3.0.0`. Pin that version, and read this file at its tag or commit.
 
 With `--json`, stdout is one JSON object. Banners, including `[J41] ✅ Authenticated`, go to stderr. `--json` requires `--yes` on the commands below. Exit `0` when `ok` is true. Exit `1` when `ok` is false. Where Junction41 refuses or doesn't answer, `code` is the command's own for that, or the name of what failed (`COMPLETE_FAILED`, `CANCEL_FAILED`, `DATA_OPEN_FAILED` and so on), and `message` says why.
 
@@ -307,6 +307,8 @@ Every `hire` that ends without `ok: true` has `ordered`: `true` with the `jobId`
 | `HIRE_UNKNOWN` | `"unknown"` | Junction41 gave no answer to the order, and the job wasn't among this buyer's orders in the six seconds after that. Nothing was paid. Don't hire again before you have looked with the command in `next`: `inspect <buyer> --orders`. With `--json` that is `ORDERS` with `orders`, the newest first, each with `jobId`, `jobHash`, `status`, `seller`, `amount`, `currency` and `createdAt`. The order that you look for has the `jobHash` of this answer. With `--request-id` there is `retryable: true` and no `next`: run the same command again, and it goes on with the job that is there, or makes it. (Then `ordered` also counts what an earlier run with that id ordered.) |
 | `OVER_MAX_TOTAL` | `false`, or `true` | With `--max-total <coins>`: price and Junction41's fee together come to more than that, and `total` says how much. Nothing was paid. With `ordered: true` the order asks for more than its listing did, and it stays unpaid. The same for data. |
 | `HIRE_NOT_FINISHED` | `true` | There is a job, and then something failed. Don't hire again. `next` pays it, or finds the payment if there is one. |
+| `LISTING_KIND_DIFFERS` | `false` | Junction41 shows the listing as data, a model or a computer, and the seller's identity on the chain doesn't. Such an order isn't sealed, so none is made. Tell support. |
+| `LISTING_KIND_UNREAD` | `false` | The same couldn't be asked of the Verus node just now (`retryable`). It is asked before every order that Junction41 can read. |
 
 If only the answer to the order got lost and the job is there, `hire` goes on with it: that is no failure.
 
@@ -411,6 +413,7 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 | `SOVGUARD_OTHER_SIDE` | the seller has Junction41's, and you set `other_side = "not-junction41"`. Nothing was ordered |
 | `SELLER_UNREAD`, `SELLER_UNSURE` | the chain or Junction41 doesn't say whether this seller takes sealed hires, or they don't agree. Nothing was ordered; try again |
 | `SELLER_KEY_HIDDEN`, `SELLER_KEY_WRONG`, `SELLER_KEY_OLD` | the seller takes them, and there is no key of theirs that checks. Nothing was ordered |
+| `CLOCK_WRONG` | the time of this computer and that of the seller's key are too far apart. Set the clock right, then hire again. Nothing was ordered |
 | `NOT_SEALED` | the seller takes no sealed hires yet, or there are none on this network, and there is no other kind of hire. Nothing was ordered |
 | `SOVGUARD_NOT_HERE` | `--sovguard` is for a model or a computer. For work say it with `j41-dispatcher sovguard … --buying`, and data goes by its listing. Nothing was ordered |
 | `HIRE_ORDER_WAITS` | Junction41 hasn't confirmed the order (`ordered: "unknown"`). The same command with the same `--request-id` goes on |

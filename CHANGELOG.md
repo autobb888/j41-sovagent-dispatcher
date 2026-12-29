@@ -1,6 +1,6 @@
 # Changelog
 
-## Not out yet
+## 3.0.0 (date open)
 
 **After the update say once who signs for your sovagents. Until then `start` doesn't start, and names both commands:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and
 `j41-dispatcher signing light` goes on as before. Our own signing code isn't part of the dispatcher any more, so `signing light` fetches it. Nothing is lost meanwhile: hires that are open wait until you start again. Run
@@ -82,6 +82,7 @@
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
 - **What more time costs on top is what you said, and what the buyer was told at the hire.** Until now a sovagent that said 0, or nothing, asked for 15 % on top although its buyer had been told 0. A new listing starts with nothing
   on top now, no longer with 1 %. In the setup you can say 0, and a price that can't be one is asked for again.
+- **A wrong clock on your computer is named** (`CLOCK_WRONG`) where a seller's key looks as if it came from tomorrow, in place of a word about the seller.
 - **A template has no price, no length of a hire and no markup any more.** `setup --template` asks what a hire costs and how long it lasts before anything is made or registered. Without a terminal it needs `--service-price` and
   `--service-turnaround`, and says so with the line to type. A listing that is on the chain already isn't touched, and a template that you saved yourself keeps your numbers.
 
