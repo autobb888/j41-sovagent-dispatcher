@@ -94,6 +94,7 @@ test('kill -9 directly after the hires are on disk: the next start continues the
   s.st.modelHold = 'held';
   s.buyerSays(A, 'held');
   await until('the model to be asked', () => s.st.prompts.some((p) => p.asked === 'held'));
+  const toldAt = performance.now();
   d.child.kill('SIGTERM');
   await until('the hire on disk', () => parked(s).length, 5000);
   d.child.kill('SIGKILL');
@@ -106,7 +107,8 @@ test('kill -9 directly after the hires are on disk: the next start continues the
   const d2 = await s.start();
   await until('the new worker to ask the model', () => s.st.prompts.filter((p) => p.asked === 'held').length === 2);
   assert.ok(!s.workers().includes(old[0]), 'the old worker is gone: two would both answer');
-  assert.match(d2.out, /stopped the worker from before the stop/);
+  // After 20 seconds the old one leaves by itself (SET_ASIDE_FINISH_MS): on a busy computer the new start can come later than that.
+  assert.ok(/stopped the worker from before the stop/.test(d2.out) || performance.now() - toldAt > 20_000, d2.out);
   s.st.modelHold = null;
   await answered(s, A, 'and this one');
   assert.strictEqual(answersTo(s, A, 'held'), 1);
