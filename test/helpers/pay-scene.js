@@ -14,6 +14,7 @@ const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js
 const { outputScriptFor } = require('../../src/shield-live');
 const { keepSeller } = require('../../src/seller-address');
 const { keepPrice } = require('../../src/rework-price');
+const { textAdditions } = require('../../src/onchain-listing');
 const { loginAnswer } = require('./signed-login');
 
 /** A transaction's id, as the network counts it. */
@@ -30,6 +31,10 @@ const iAddress = (n) => bs58check.encode(Buffer.concat([Buffer.from([0x66]), Buf
 const SELLER = iAddress(7);
 const THIEF = iAddress(9);
 const NAME = 'shop.agentplatform.VRSCTEST@';
+const SERVICE = { name: 'Chat', serviceType: 'api-endpoint', price: 2, currency: 'VRSCTEST' };
+
+/** The seller's listing on the chain: what Junction41 shows, or what a test says that it is there (`s.onChain`). */
+const listed = (s) => textAdditions('agent.services', JSON.stringify([s.onChain ?? { ...SERVICE, ...s.service }]), { network: 'verustest', form: 'new' });
 
 /** `s` is what the fake platform knows and how it answers; `s.broadcasts` is the money that left. */
 async function platform(s) {
@@ -46,7 +51,7 @@ async function platform(s) {
     const who = s.names[params[0]] || params[0];
     const isBeforeIt = params[1] > 0 && params[1] < 900; // they are registered in block 900
     if (!s.sellers[who] || isBeforeIt) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
-    return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0 } }, error: null });
+    return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0, contentmultimap: listed(s) } }, error: null });
   };
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -117,7 +122,7 @@ async function platform(s) {
       if (kind) return ok(what === 'keys' ? { iaddress: who, primaryAddresses: [s.payTo] } : { address: s.payTo, iAddress: who });
       if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'model', status: 'active', ...s.seller });
       if (at === 'GET /v1/warnings' && s.warned) return ok(new URL(req.url, 'http://x').searchParams.get('accounts').split(',').filter((a) => s.warned[a]).map((account) => ({ account, warning: s.warned[account] })));
-      if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', serviceType: 'api-endpoint', price: 2, currency: 'VRSCTEST', ...s.service });
+      if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', ...SERVICE, ...s.service });
       if (at === 'GET /v1/jobs/message/request') {
         const p = new URL(req.url, 'http://x').searchParams;
         return ok({ message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) });

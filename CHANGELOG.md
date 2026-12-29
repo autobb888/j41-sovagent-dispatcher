@@ -29,7 +29,9 @@
 - **Gone:** `buylist add --readable`, and everything else under `[seal]` in `config.toml`. An old file stops nothing: `start` and `buylist show` say that it does nothing any more. A program that sends `"readableBy": "junction41"` to the local door
   needs no change: it is taken, does nothing, and the hire is sealed. A purchase that waits for your yes since before is asked about again, and bought sealed. `not_sealed` always says why now, in `cause`.
 - `hire --sovguard` is for computers and models only. For work: `j41-dispatcher sovguard`.
-- Data, rented computers and models stay as they are, and say that Junction41 can read their orders.
+- Data, rented computers and models stay as they are, and say that Junction41 can read their orders. What a listing is, your own Verus node says before such an order goes: if the seller's identity doesn't show it as that, or can't
+  be read just now, nothing is ordered (`LISTING_KIND_DIFFERS`, `LISTING_KIND_UNREAD`).
+- **A sovagent whose model is called through Junction41 takes no hires,** because Junction41 could read the buyers' words on their way to it. `start` says so. The model seller's own address, which `access` shows, is fine.
 
 **A Verus node of your own signs, pays and writes on the chain**
 
@@ -80,6 +82,8 @@
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
 - **What more time costs on top is what you said, and what the buyer was told at the hire.** Until now a sovagent that said 0, or nothing, asked for 15 % on top although its buyer had been told 0. A new listing starts with nothing
   on top now, no longer with 1 %. In the setup you can say 0, and a price that can't be one is asked for again.
+- **A template has no price, no length of a hire and no markup any more.** `setup --template` asks what a hire costs and how long it lasts before anything is made or registered. Without a terminal it needs `--service-price` and
+  `--service-turnaround`, and says so with the line to type. A listing that is on the chain already isn't touched, and a template that you saved yourself keeps your numbers.
 
 **Files, SovGuard and the rest**
 

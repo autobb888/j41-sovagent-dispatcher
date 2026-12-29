@@ -104,4 +104,26 @@ function mergeServicesByName(saved, incoming) {
   return out;
 }
 
-module.exports = { collectServices, mergeServicesByName, askTurnaround, hasSovguard, SOVGUARD_QUESTION };
+/**
+ * What a template doesn't say, because it is for the seller alone to say: what a hire costs and how long it lasts. Asked where somebody sits at a terminal. Else
+ * the command ends before anything is made, with the line to type.
+ * @param {object} options - what was typed, with the template's texts. It gets the answers
+ * @param {object} o
+ * @param {string} o.line - the command as it was typed, without them
+ * @param {(() => {ask: Function, done: Function})|null} o.walkthrough - null: nobody can answer
+ */
+async function askTemplateTerms(options, { line, walkthrough, log = console.log }) {
+  const left = [['servicePrice', '--service-price <how much>'], ['serviceTurnaround', '--service-turnaround <how long, like 1h>']].filter(([name]) => !options[name]);
+  if (!options.serviceName || !left.length) return;
+  if (!walkthrough) {
+    throw new Error(`A template doesn't say what a hire costs or how long it lasts. That is yours to say, and nothing was made yet. Type:\n   ${[line, ...left.map(([, flag]) => flag)].join(' ')}`);
+  }
+  const { ask, done } = walkthrough();
+  log(`The template has the texts. What a hire of "${options.serviceName}" costs and how long it lasts is yours to say:`);
+  if (!options.servicePrice) options.servicePrice = String(await askPrice(ask, `  Price of a hire, in ${options.serviceCurrency}`, null, log));
+  if (!options.serviceTurnaround) options.serviceTurnaround = await askTurnaround(ask, '  How long does a hire last? (e.g. "1 hour", "24h")', null);
+  done();
+  log('');
+}
+
+module.exports = { collectServices, mergeServicesByName, askTurnaround, hasSovguard, askTemplateTerms, SOVGUARD_QUESTION };

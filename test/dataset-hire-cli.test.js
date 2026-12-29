@@ -18,6 +18,7 @@ const { spawn } = require('node:child_process');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { loginAnswer } = require('./helpers/signed-login');
+const { textAdditions } = require('../src/onchain-listing');
 
 const SELLER = 'iGo1denSe11erAAAAAAAAAAAAAAAAAAAA';
 const SPY = path.join(__dirname, 'fixtures', 'sign-spy.js');
@@ -63,8 +64,12 @@ const fakeDoor = (answer) => listen((req, res) => {
   send(res, 404, { error: 'not found' });
 });
 
-const ON_CHAIN = { identityaddress: SELLER, primaryaddresses: ['RKey'], minimumsignatures: 1, flags: 0 };
-const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res, raw) => {
+const TYPES = { agent: 'agent', model: 'api-endpoint', compute: 'gpu-rental', data: 'dataset' };
+const onChainAs = (kind) => ({ identityaddress: SELLER, primaryaddresses: ['RKey'], minimumsignatures: 1, flags: 0,
+  contentmultimap: textAdditions('agent.services', JSON.stringify([{ name: 'Orchard', serviceType: TYPES[kind], price: 1, currency: 'VRSCTEST' }]), { network: 'verustest', form: 'new' }) });
+/** `onChain`: what the seller sells by the chain, where that is something else than Junction41 says. */
+const fakeJ41 = (doorUrl, kind = 'data', onChain = kind) => listen((req, res, raw) => {
+  const ON_CHAIN = onChainAs(onChain);
   const u = new URL(req.url, 'http://127.0.0.1');
   // The Verus node that this computer asks.
   if (u.pathname === '/chain') {
@@ -88,7 +93,7 @@ const fakeJ41 = (doorUrl, kind = 'data') => listen((req, res, raw) => {
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/services/svc-1') {
-    send(res, 200, { data: { id: 'svc-1', serviceType: { agent: 'agent', model: 'api-endpoint', compute: 'gpu-rental' }[kind], price: 1, currency: 'VRSCTEST' } });
+    send(res, 200, { data: { id: 'svc-1', name: 'Orchard', serviceType: TYPES[kind], price: 1, currency: 'VRSCTEST' } });
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/services/svc-orchard') {
@@ -143,9 +148,9 @@ function runHire(args, { home, apiUrl, signLog, answer }) {
 
 const signedLines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-async function hireAgainst(answer, args) {
+async function hireAgainst(answer, args, { kind, onChain } = {}) {
   const door = await fakeDoor(answer);
-  const j41 = await fakeJ41(door.url);
+  const j41 = await fakeJ41(door.url, kind, onChain);
   const home = homeWithBuyer();
   const signLog = path.join(home, 'signed.log');
   try {
@@ -196,6 +201,15 @@ test('--sovguard on data: nothing signed, nothing posted, and it says why', asyn
   assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'SOVGUARD_NOT_HERE', false]);
   assert.match(run.out.message, /^Data .*listing.*Nothing was ordered/);
   assertNothingSignedOrPosted(run);
+});
+
+test('Junction41 calls work data, a model or a computer: nothing is signed or sent, and the buyer\'s words stay here', async () => {
+  for (const [kind, args] of [['data', HIRE_ARGS], ['model', ['--service', 'svc-1', '--amount', '1']], ['compute', ['--service', 'svc-1', '--amount', '1']]]) {
+    const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, [...args, '--description', 'my secret plan'], { kind, onChain: 'agent' });
+    assert.deepEqual([run.r.status, run.out.code, run.out.ordered, run.doorHits.length], [1, 'LISTING_KIND_DIFFERS', false, 0], kind);
+    assertNothingSignedOrPosted(run);
+    assert.doesNotMatch(JSON.stringify(run.j41Hits), /secret/);
+  }
 });
 
 test('a 429 with Retry-After 60: one ask, the wait is said, no hire line signed, nothing posted', async () => {

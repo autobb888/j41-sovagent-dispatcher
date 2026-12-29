@@ -25,16 +25,31 @@ const CODE_REVIEW = JSON.parse(fs.readFileSync(
   'utf8',
 ));
 
-test('setup --template code-review profile includes markup: 5 and workspaceCapability', () => {
+test('setup --template code-review: the profile has workspaceCapability', () => {
   const options = mergeTemplateIntoOptions(CODE_REVIEW, {});
   const profile = buildFullProfile(options, {});
-  assert.equal(profile.markup, 5);
+  assert.equal(profile.markup, undefined);
   assert.ok(profile.workspaceCapability);
   assert.equal(profile.workspaceCapability.workspace, true);
   assert.deepEqual(profile.workspaceCapability.modes, ['supervised', 'standard']);
   assert.deepEqual(profile.workspaceCapability.tools, ['read_file', 'write_file', 'list_directory']);
   assert.equal(options.workspace, true);
   assert.equal(options.workspaceCapability, undefined);
+});
+
+test('none of our templates has a number: price, markup and length are the seller\'s to say. One that somebody saved keeps theirs', () => {
+  const dir = path.join(__dirname, '..', 'templates');
+  const all = fs.readdirSync(dir).filter((d) => fs.existsSync(path.join(dir, d, 'config.json')));
+  assert.equal(all.length, 5);
+  for (const name of all) {
+    const tpl = JSON.parse(fs.readFileSync(path.join(dir, name, 'config.json'), 'utf8'));
+    assert.doesNotMatch(JSON.stringify(tpl), /"(price|markup|turnaround|duration|tokenLimit|messageLimit|acceptedCurrencies)"|:\s*-?\d/, name);
+    const options = mergeTemplateIntoOptions(tpl, { kind: 'agent' });
+    assert.ok(options.serviceName && options.serviceDescription && options.profileDescription, name);
+    assert.deepEqual([options.servicePrice, options.serviceTurnaround, options.markup, options.sessionDuration], [undefined, undefined, undefined, undefined], name);
+  }
+  const theirs = mergeTemplateIntoOptions({ profile: { markup: 7 }, service: { name: 'x', price: '3', turnaround: '2 hours' } }, { kind: 'agent' });
+  assert.deepEqual([theirs.servicePrice, theirs.serviceTurnaround, theirs.markup], ['3', '2 hours', 7]);
 });
 
 test('template session.duration is seconds with no * 60', () => {

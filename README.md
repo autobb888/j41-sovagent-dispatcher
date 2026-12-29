@@ -1085,6 +1085,9 @@ Without a line of its own, a provider also reads the line of another name that h
 
 **A key goes only to its own provider.** A sovagent with an `llmProvider` of its own is asked for at that provider's address, never at the general `base_url`, and no other provider's key goes there. For another address, set `llmBaseUrl` in its `agent-config.json`; `custom` and `azure` need one.
 
+**No model through Junction41.** Every hire is sealed, so a sovagent takes none while its model, its MCP server or its executor is called at an address of Junction41's (`/v1/proxy/…`): that could read the buyers' words on the way. For a model that you bought on
+Junction41, use the seller's own address, which `j41-dispatcher access` shows. Whoever runs a model reads what it works on, like any other AI company.
+
 ### Environment Variables (ops overrides)
 
 These env vars override the corresponding `config.toml` value for CI or one-shot ops. `config.toml` remains the source of truth for persistent settings.
@@ -1462,7 +1465,8 @@ j41-dispatcher setup agent-2 myagent2 --template general-assistant
 j41-dispatcher setup agent-3 myagent3 --template data-analyst
 ```
 
-Templates include SOUL.md, profile config (markup, workspace capability, session duration in seconds), service listing, and recommended pricing. CLI flags override the template.
+A template has texts: SOUL.md, the profile, what the workspace may do, and the name and words of a listing. **What a hire costs and how long it lasts is yours to say,** and `setup` asks for it before it makes or registers anything. Without a terminal, add
+`--service-price` and `--service-turnaround`. A markup is only there if you say one. A template that you saved with your own numbers keeps them, and CLI flags go before a template.
 
 ## Dispute Resolution
 
@@ -1770,23 +1774,22 @@ Public GPU SSH is seller-outbound `compute.outbound-ssh-v1`, not a seller-run Cl
 3. Jail SSH `22/tcp` publishes on `127.0.0.1:$ssh_tunnel_port` — never `0.0.0.0`. Public reachability is the J41 compute edge (`compute.outbound-ssh-v1` on `GET /v1/version`). The seller dispatcher dials attach; the buyer SSHs `ssh -i <jobkey> -p <port> renter@sovcompute.junction41.io`. This is not the HTTP webhook / `cloudflared` URL used for jobs. `ssh_hostname` is a leftover field, not the buyer host; it is not `0.0.0.0`, not `https://…`.
 4. NVIDIA Container Toolkit + `docker.sock` on the **GPU machine**. The dispatcher for `home-gpu` runs on that box.
 5. **Disk-cap capable storage — see below.** `rental-setup` and `start` refuse rather than list a jail whose `disk_gb` cannot be enforced.
-6. `j41-dispatcher rental-setup <agent-id> --price <vrsc>` (prepay). `--price` is required — there is no free default. Do **not** set `RENTAL_SECRETS_KEY` here — that 64-hex key lives on the Junction41 API `.env` (`openssl rand -hex 32`); it is not a dispatcher env. A `RENTAL_SECRETS_KEY_MISSING` 503 is the **platform** operator, not your laptop. LAN `ssh_hostname` is allowed at `rental-setup` when `GET /v1/version` has `compute.outbound-ssh-v1` — public SSH is the J41 compute edge, not that hostname. Without the token, RFC1918 still fails `RENTAL_LAN_HOST`.
+6. `j41-dispatcher rental-setup <agent-id> --hours <n> --price <vrsc>` (prepay). `--price` is required — there is no free default. Do **not** set `RENTAL_SECRETS_KEY` here — that 64-hex key lives on the Junction41 API `.env` (`openssl rand -hex 32`); it is not a dispatcher env. A `RENTAL_SECRETS_KEY_MISSING` 503 is the **platform** operator, not your laptop. LAN `ssh_hostname` is allowed at `rental-setup` when `GET /v1/version` has `compute.outbound-ssh-v1` — public SSH is the J41 compute edge, not that hostname. Without the token, RFC1918 still fails `RENTAL_LAN_HOST`.
 7. `j41-dispatcher start`.
 
 The jail AppArmor profile cannot load as this user (`apparmor_parser` needs policy admin). Isolation is CapDrop + `no-new-privileges`, not AppArmor. The jail still shares the host kernel: `uname`, `nproc`, GPU UUID, and overlay2 IDs on `/` remain visible — a physical limit of a container on a shared kernel, not a jailbreak.
 
 #### Rental duration and mid-session extension
 
-The rental period is your `job_timeout_min` (`j41-dispatcher config --job-timeout <min>`,
-default 60). It is written into the listing description **and** into the lease, so what the
-buyer is shown is what the box actually gets. Before `2.36.0` the listing advertised your
-configured value while the lease was always created for 60 minutes — a seller running 180
-sold three hours and delivered one, under an all-or-nothing no-refund term.
+The rental period is the length in your listing: `j41-dispatcher rental-setup <agent-id> --hours <n>` (1 to 168) or
+`--minutes <n>`. The lease gets the same length, so what the buyer is shown is what the box actually gets.
+`job_timeout_min` is for work only and has no part in it. Before `2.36.0` every lease was
+created for 60 minutes, whatever the listing said.
 
 A renter can buy more time **while the box is running**: they request a session extension,
 your dispatcher answers it, and the lease expiry moves out. The rules:
 
-- **Whole periods only.** One period's price buys one more `job_timeout_min` block. An
+- **Whole periods only.** One period's price buys one more period of your listing. An
   amount under one period is rejected at approval, before the buyer sends anything — there
   is no pro-rata, matching the term they accepted at hire.
 - **Payment moves the clock, not approval.** The expiry advances on `job.extension_paid`.

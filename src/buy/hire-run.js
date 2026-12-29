@@ -132,6 +132,10 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (runBy && (datasetHire || (sellerKind || 'agent') !== 'agent' || (serviceType || 'agent') !== 'agent')) {
       fail('HOSTED_NOT_HERE', 'Somebody runs this sovagent for its owner. This program only orders work from such a one, no data, computer or model. Nothing was ordered.');
     }
+    const isThisKind = async (name) => {
+      const other = await tools.whyNotThisKind({ seller: typed.who ?? listed, name, serviceType });
+      if (other) fail(other.code, other.message, { retryable: Boolean(other.retryable) });
+    };
     // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
     // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
     let datasetPlan = null;
@@ -154,6 +158,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         service = { id: sold, serviceType: 'dataset', price: pricing.amount, currency: pricing.currency };
       }
       serviceType = 'dataset';
+      await isThisKind(null);
     }
     // What the listing asks in the currency of this hire. Its `price` is only the first of its prices. (Data has its own way.)
     const { listingPriceIn, noPriceText } = require('../listing-price');
@@ -290,6 +295,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       isReadableAgain = Boolean(await orderReadable(null));
       if (!isReadableAgain) otherOrder(at); // it never got there, so nothing is ordered now
     }
+    if (!isWork && !datasetHire && !isReadableAgain) await isThisKind(nameOnChain(service));
     let sealedBuyer = null;
     let sealedPlan = null;
     const planSealed = (id) => sealedBuyer.buyer.plan({

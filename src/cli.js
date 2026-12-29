@@ -175,7 +175,7 @@ const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
 const { readNetworkMode, containerDns } = require('./container-network.js');
-const { whyNotInContainer, validateExecutorUrl } = require('./container-reach.js');
+const { whyNotInContainer, whyNotSealed, validateExecutorUrl } = require('./container-reach.js');
 const { checkContainerEgress, blockedEgressLines, subnetOf, ufwIsOn } = require('./egress-check.js');
 const { defaultExecutors, expiryForIdentity } = require('./broker-executors.js');
 const { isShieldedHire } = require('./shielded-hire-skip');
@@ -234,7 +234,7 @@ const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
 const { askLine, askYes, walkthrough } = require('./ask');
-const { collectServices, mergeServicesByName, askTurnaround, hasSovguard, SOVGUARD_QUESTION } = require('./profile-services');
+const { collectServices, mergeServicesByName, askTurnaround, hasSovguard, askTemplateTerms, SOVGUARD_QUESTION } = require('./profile-services');
 const crypto = require('crypto');
 
 /** Feature flag: route in-container signing through the host-side broker
@@ -3693,7 +3693,7 @@ const buyTools = () => ({
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, isMainnet: IS_MAINNET, network: J41_NETWORK, coin: NATIVE_COIN,
   unlock: ensureKeystoreUnlockedIfEncrypted, ensureDirs, loadAgentKeys, sessionOf, openBuyer, note: inEveryBuyerJson,
   sealedAreOn, sealedBuyerOf, sealedBuy, needKeys, orderOpenHere, isBoughtHere, keyCheckerFor, openDataOrder,
-  jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy, walletStamps, payeeFor, ownNode, warnings: accountWarnings(),
+  jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy, walletStamps, payeeFor, ownNode, warnings: accountWarnings(), whyNotThisKind: (o) => require('./buy/kind-on-chain').whyNotThisKind(o),
   signedBy: (keys, agent, o) => newHireChecks(ownChain, () => agent.client, () => {}).signedBy(keys, o),
 });
 
@@ -6482,6 +6482,12 @@ program
       mergeTemplateIntoOptions(tpl, options);
       // Copy SOUL.md if template has one and agent doesn't yet
       options._templateSoulPath = path.join(tplDir, 'SOUL.md');
+      const kind = options.kind === 'agent' ? '' : ` --kind ${options.kind}`;
+      if (!options.interactive) { // that asks for all of it
+        await askTemplateTerms(options, {
+          line: `j41-dispatcher setup ${agentId} ${identityName}${kind} --template ${options.template}`, walkthrough: process.stdin.isTTY ? () => walkthrough('nothing was made. Run setup again.') : null,
+        }).catch((e) => { console.error(`❌ ${e.message}`); process.exit(1); });
+      }
     }
 
     await settleSigning(options);
@@ -20868,11 +20874,11 @@ function withExecutorEnv(env, agentInfo) {
   return all;
 }
 
-/** Why a job container couldn't serve this sovagent's hires, or null. */
+/** Why no worker of this sovagent could serve its hires with what it works with, or null. */
 function whyNoContainer(agentInfo) {
-  if (RUNTIME !== 'docker' || sellsCatalog(agentInfo.kind)) return null;
-  const env = buildContainerEnv({ id: 'check' }, agentInfo, loadAgentConfig(agentInfo.id), '', '', '');
-  return whyNotInContainer(withExecutorEnv(env, agentInfo));
+  if (sellsCatalog(agentInfo.kind)) return null;
+  const env = withExecutorEnv(buildContainerEnv({ id: 'check' }, agentInfo, loadAgentConfig(agentInfo.id), '', '', ''), agentInfo);
+  return whyNotSealed(env) || (RUNTIME === 'docker' ? whyNotInContainer(env) : null);
 }
 
 function getDispatcherBwrapConfig() {

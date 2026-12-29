@@ -1,6 +1,7 @@
 'use strict';
 // What a worker can't use from inside its container although it works on this computer: a model or a tool server
-// at localhost, which is the container itself there, and a program that isn't in the image.
+// at localhost, which is the container itself there, and a program that isn't in the image. And what no worker of a
+// sealed hire may use: a model or a program that is called through Junction41, which could read the words on their way.
 
 /** The address if it is this computer's own, without anything secret; else null. */
 function loopback(url) {
@@ -12,9 +13,30 @@ function loopback(url) {
   return own ? u.origin : null;
 }
 
+const kindOf = (env) => String(env.J41_EXECUTOR || 'local-llm').toLowerCase();
+
+/** The address if Junction41 passes on what is sent there: at its own host, or at the address that it has for each seller of a model. Else null. */
+function throughJunction41(url, apiUrl) {
+  const at = (text) => { try { return new URL(text); } catch { return null; } };
+  const u = at(url);
+  return u && (u.host === at(apiUrl)?.host || /^\/v1\/proxy\//.test(u.pathname)) ? u.origin : null;
+}
+
+/** @param {object} env - what the worker would get. @returns {string|null} why no hire can be served with it, because Junction41 could read it, for the seller */
+function whyNotSealed(env) {
+  const kind = kindOf(env);
+  const used = [['model', env.J41_LLM_BASE_URL], ['MCP server', env.J41_MCP_COMMAND ? '' : env.J41_MCP_URL], ['executor', env.J41_EXECUTOR_URL]]
+    .filter(([what]) => (what === 'executor') === !['local-llm', 'mcp'].includes(kind) && (what !== 'MCP server' || kind === 'mcp'));
+  for (const [what, url] of used) {
+    const own = throughJunction41(url, env.J41_API_URL);
+    if (own) return `its ${what} is called through Junction41 (${own}), which could read the buyers' words on the way, and every hire is sealed. Give it the address of whoever runs it. For a model that you bought, \`j41-dispatcher access\` shows it.`;
+  }
+  return null;
+}
+
 /** @param {object} env - what the worker would get. @returns {string|null} why hires can't be served, for the seller */
 function whyNotInContainer(env) {
-  const kind = String(env.J41_EXECUTOR || 'local-llm').toLowerCase();
+  const kind = kindOf(env);
   const at = (what, url) => {
     const own = loopback(url);
     return own && `its ${what} (${own}) is on this computer itself. That isn't possible yet: a job container can't reach it. Give it an https address.`;
@@ -62,4 +84,4 @@ function validateExecutorUrl(url, varName) {
   }
 }
 
-module.exports = { whyNotInContainer, loopback, validateExecutorUrl };
+module.exports = { whyNotInContainer, whyNotSealed, loopback, validateExecutorUrl };

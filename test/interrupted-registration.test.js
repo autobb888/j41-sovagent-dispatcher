@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const { onboardingRig: rig, until, own, I } = require('./helpers/onboarding-j41.js');
 
 const OTHER = 'RXL3YXG2ceaB6C5hfJcN4fvmLH2C34knhA';
-const SETUP = ['setup', 'agent-1', 'newbie', '--template', 'code-review', '--yes'];
+const SETUP = ['setup', 'agent-1', 'newbie', '--template', 'code-review', '--service-price', '0.5', '--service-turnaround', '1 hour', '--yes'];
 
 test('setup interrupted while it waits: the same command goes on with the identity that is its own', async (t) => {
   const { j41, facts, start } = await rig(t);

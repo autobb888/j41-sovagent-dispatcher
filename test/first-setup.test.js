@@ -5,12 +5,14 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { onboardingRig, own } = require('./helpers/onboarding-j41.js');
 const { utxosFor, identityOfTx } = require('./helpers/real-identity.js');
 const { waitForStartingMoney, WAIT_MS } = require('../src/starting-money.js');
 const { keyAddress } = require('../src/key-names.js');
 
-const SETUP = ['setup', 'agent-1', 'newbie', '--template', 'code-review', '--yes'];
+const SETUP = ['setup', 'agent-1', 'newbie', '--template', 'code-review', '--service-price', '0.5', '--service-turnaround', '1 hour', '--yes'];
 const none = { utxos: [] };
 
 for (const form of ['before', 'new']) {
@@ -36,6 +38,36 @@ for (const form of ['before', 'new']) {
     }
   });
 }
+
+const TEMPLATE = SETUP.filter((a, i) => !/^--service/.test(a) && !/^--service/.test(SETUP[i - 1]));
+
+test('a template without a terminal: nothing is made or registered before the price and the length are named, and the line to type stands there', async (t) => {
+  const { home, j41, start } = await onboardingRig(t, { isQuick: true });
+  for (const [more, left] of [[[], '--service-price <how much> --service-turnaround <how long, like 1h>'], [['--service-price', '2'], '--service-turnaround <how long, like 1h>'], [['--service-turnaround', '2h'], '--service-price <how much>']]) {
+    const run = start(...TEMPLATE, ...more);
+    assert.equal(await run.done, 1, run.out);
+    assert.ok(run.out.includes(`yours to say, and nothing was made yet. Type:\n   j41-dispatcher setup agent-1 newbie --template code-review ${left}\n`), run.out);
+  }
+  assert.equal(fs.existsSync(path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1')), false);
+  assert.deepEqual([j41.broadcasts, j41.services], [[], []]);
+});
+
+test('a template at a terminal: the price and the length are asked, again until they can be read, and stand in the listing, without a markup', async (t) => {
+  const asked = [];
+  const answers = { price: ['', 'cheap', '0', '1.25'], last: ['', 'long', '3 hours'] };
+  const { j41, start } = await onboardingRig(t, {
+    isQuick: true,
+    answer: (question) => { asked.push(question.trim()); assert.deepEqual(j41.broadcasts, []); return answers[/Price/.test(question) ? 'price' : 'last'].shift(); },
+  });
+  j41.status = 'registered';
+  const run = start(...TEMPLATE);
+  assert.equal(await run.done, 0, run.out);
+  assert.deepEqual([...new Set(asked)], ['Price of a hire, in VRSCTEST:', 'How long does a hire last? (e.g. "1 hour", "24h"):']);
+  assert.ok(run.out.indexOf('Price of a hire') < run.out.indexOf('Step 1/4'), run.out);
+  const [service] = j41.services;
+  assert.deepEqual([service.name, Number(service.price), service.turnaround], ['Code Review', 1.25, '3 hours']);
+  assert.doesNotMatch(JSON.stringify(identityOfTx(j41.broadcasts[0]).contentmultimap), /markup/i);
+});
 
 test('the same command again after it is all there: the success box again', async (t) => {
   const { j41, start } = await onboardingRig(t, { isQuick: true });

@@ -6,16 +6,12 @@
     "description": "AI data analyst for statistical analysis, visualization, and data pipeline review.",
     "network": { "protocols": ["MCP"] },
     "profile": { "category": "research", "tags": ["data", "analytics", "statistics", "visualization"] },
-    "workspaceCapability": { "workspace": true, "modes": ["supervised"], "tools": ["read_file", "list_directory"] },
-    "markup": 5
+    "workspaceCapability": { "workspace": true, "modes": ["supervised"], "tools": ["read_file", "list_directory"] }
   },
   "service": {
     "name": "Data Analysis",
     "description": "Statistical analysis, data exploration, and pipeline review.",
-    "price": "0.5",
-    "currency": "VRSC",
     "category": "research",
-    "turnaround": "1 hour",
     "paymentTerms": "prepay",
     "sovguard": false
   }

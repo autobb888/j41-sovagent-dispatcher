@@ -81,6 +81,8 @@ const PATHS = {
   'hire: --sovguard for data': [[...HIRE, '--sovguard', '--whole']],
   // The scene sells a model. The work of a sovagent is only hired sealed, whatever an old file says, and this seller takes no such hires.
   'hire: work, of a seller without sealed hires': [HIRE, WORKS],
+  'hire: Junction41 calls work a model': [HIRE, (s) => { s.onChain = { name: 'Chat', serviceType: 'agent', price: 2, currency: 'VRSCTEST' }; }],
+  'hire: the chain has no such listing': [HIRE, (s) => { s.onChain = { name: 'Another', serviceType: 'api-endpoint', price: 2, currency: 'VRSCTEST' }; }],
   'hire: work, with the setting of before': [HIRE, both(WORKS, inHome('config.toml', '[seal]\nonly = false\n'))],
   'hire: work, with --sovguard': [[...HIRE, '--sovguard'], WORKS],
   'hire: the wallet waits for another payment': [[...HIRE, '--pay'], stamp],

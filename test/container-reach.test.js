@@ -4,7 +4,7 @@ process.env.J41_MCP_COMMAND = '/opt/j41-no-such-program';
 /** What works as a plain process and can't in the container: found before a hire is accepted. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { whyNotInContainer } = require('../src/container-reach.js');
+const { whyNotInContainer, whyNotSealed } = require('../src/container-reach.js');
 const { requestBudgetExtension } = require('../src/job-agent.js');
 const { readNetworkMode, containerDns } = require('../src/container-network.js');
 
@@ -24,6 +24,19 @@ test('only what the executor uses counts', () => {
   assert.match(whyNotInContainer({ J41_EXECUTOR: 'mcp', J41_MCP_URL: 'http://localhost:1' }), /MCP/);
   assert.match(whyNotInContainer({ J41_EXECUTOR: 'mcp', J41_MCP_COMMAND: 'npx -y some-server' }), /command/);
   assert.match(whyNotInContainer({ J41_EXECUTOR: 'mcp', J41_MCP_URL: 'https://x.example', J41_LLM_BASE_URL: 'http://localhost:1' }), /model/);
+});
+
+test('a model or a program that is called through Junction41 serves no hire: it could read the words of a sealed one', () => {
+  const at = (more) => whyNotSealed({ J41_API_URL: 'https://api.junction41.io', ...more });
+  const through = ['https://api.junction41.io/v1/proxy/iSeller/v1', 'https://api.junction41.io/other', 'https://elsewhere.example/v1/proxy/iSeller/v1'];
+  for (const url of through) {
+    assert.match(at(llm(url)), /its model is called through Junction41 .*could read the buyers' words.*j41-dispatcher access/, url);
+    assert.match(at({ J41_EXECUTOR: 'webhook', J41_EXECUTOR_URL: url }), /its executor is called/, url);
+    assert.match(at({ J41_EXECUTOR: 'mcp', J41_MCP_URL: url }), /its MCP server is called/, url);
+    assert.match(at({ J41_EXECUTOR: 'mcp', J41_MCP_COMMAND: 'node /app/x.js', J41_LLM_BASE_URL: url }), /its model is called/, url);
+    assert.equal(at({ ...llm('https://api.openai.com/v1'), J41_EXECUTOR_URL: url, J41_MCP_URL: url }), null, 'what isn\'t used doesn\'t count');
+  }
+  for (const url of ['https://seller.example/j41/proxy/v1', 'https://api.openai.com/v1', 'http://localhost:11434/v1', '', undefined, 'not a url']) assert.equal(at(llm(url)), null, String(url));
 });
 
 test('a worker in a container asks for more budget on the rail that ends in tokens', async () => {
@@ -84,7 +97,7 @@ test('an MCP program that isn\'t there is an error of the connection, not the en
   await assert.rejects(new MCPExecutor()._connectStdio(), /couldn't be started/);
 });
 
-test('the dispatcher looks at what the worker of this sovagent would get, and only with containers', (t) => {
+test('the dispatcher looks at what the worker of this sovagent would get: what is out of reach only with containers, what Junction41 could read always', (t) => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
@@ -104,4 +117,10 @@ test('the dispatcher looks at what the worker of this sovagent would get, and on
   assert.match(labour, /http:\/\/localhost:11434/);
   assert.equal(data, null);
   assert.deepEqual(JSON.parse(ask('local')), [null, null]);
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ llmProvider: 'custom', llmModel: 'x', llmBaseUrl: 'https://any.example/v1/proxy/iSeller/v1' }));
+  for (const runtime of ['docker', 'local']) {
+    const [work, sold] = JSON.parse(ask(runtime));
+    assert.match(work, /called through Junction41/, runtime);
+    assert.equal(sold, null);
+  }
 });

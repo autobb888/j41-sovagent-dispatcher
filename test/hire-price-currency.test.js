@@ -15,7 +15,7 @@ const vrsc = (price, currency = 'VRSC') => ({ currency, price });
 /** Junction41 with this listing, whose `price` is its first one. */
 const listed = (s, list, { serviceType = 'api-endpoint', kind = 'model' } = {}) => {
   s.answers = ({ at, send }) => {
-    if (at === 'GET /v1/services/svc-1') { send(200, { data: { id: 'svc-1', serviceType, markupPct: 0, ...list[0], acceptedCurrencies: list } }); return true; }
+    if (at === 'GET /v1/services/svc-1') { send(200, { data: { id: 'svc-1', name: 'Chat', serviceType, markupPct: 0, ...list[0], acceptedCurrencies: list } }); return true; }
     if (/^GET \/v1\/agents\/[^/]+$/.test(at)) { send(200, { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind, status: 'active' } }); return true; }
     return false;
   };

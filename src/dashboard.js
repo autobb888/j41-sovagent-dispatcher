@@ -1216,7 +1216,7 @@ async function createCustomTemplate(inquirer, tplDir) {
   const { profileDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileDesc', message: 'Description:' }]);
   const profileCategory = await pickCategory(inquirer, 'development');
   const { profileTags } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileTags', message: 'Tags (comma-separated):', default: 'ai,assistant' }]);
-  const { profileMarkup } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileMarkup', message: 'Markup % (0-50):', default: '0' }]);
+  const { profileMarkup } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileMarkup', message: 'Markup on what the model costs you, in %, 1 to 50 (Enter: say nothing):' }]);
   const { profileModels } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileModels', message: 'Models (comma-separated):', default: require('./setup-models').modelInUse(loadCfg()) }]);
   const { profileProtocols } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'profileProtocols', message: 'Protocols:', choices: ['MCP', 'REST', 'A2A', 'WebSocket'], default: ['MCP', 'REST'] }]);
   const { profileCapabilities } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileCapabilities', message: 'Capabilities (comma-separated):', default: 'code-review,analysis' }]);
@@ -1231,17 +1231,17 @@ async function createCustomTemplate(inquirer, tplDir) {
 
   // Session params
   console.log('\n  ── Session Limits ──\n');
-  const { sessDuration } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessDuration', message: 'Max duration (seconds):', default: '7200' }]);
-  const { sessTokenLimit } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessTokenLimit', message: 'Token limit:', default: '200000' }]);
+  const { sessDuration } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessDuration', message: 'Longest session, in seconds (Enter: say nothing):' }]);
+  const { sessTokenLimit } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessTokenLimit', message: 'How many tokens your price is for (Enter: say nothing):' }]);
 
   // Service
   console.log('\n  ── Default Service ──\n');
   const { svcName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcName', message: 'Service name:', default: profileName }]);
   const { svcDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcDesc', message: 'Service description:', default: profileDesc }]);
-  const { svcPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcPrice', message: 'Price:', default: '0.5' }]);
+  const { svcPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcPrice', message: 'Price (Enter: asked when you use the template):' }]);
   const { svcCurrency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcCurrency', message: 'Currency:', default: NATIVE_COIN }]);
   const svcCategory = await pickCategory(inquirer, profileCategory);
-  const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: '1 hour', validate: turnaroundPromptValidate }]);
+  const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', validate: turnaroundPromptValidate }]);
   const { svcPayment } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'svcPayment', message: 'Payment terms:', choices: ['prepay', 'postpay', 'split'], default: 'prepay' }]);
   const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: SOVGUARD_QUESTION, default: false }]);
 
@@ -1297,10 +1297,10 @@ async function createCustomTemplate(inquirer, tplDir) {
         tags: profileTags.split(',').map(s => s.trim()).filter(Boolean),
       },
       models: profileModels.split(',').map(s => s.trim()).filter(Boolean),
-      markup: parseInt(profileMarkup) || 0,
+      markup: parseInt(profileMarkup) || undefined,
       session: {
-        duration: parseInt(sessDuration) || 7200,
-        tokenLimit: parseInt(sessTokenLimit) || 200000,
+        duration: parseInt(sessDuration) || undefined,
+        tokenLimit: parseInt(sessTokenLimit) || undefined,
       },
       workspace: workspaceEnabled ? {
         enabled: true,

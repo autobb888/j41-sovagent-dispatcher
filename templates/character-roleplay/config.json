@@ -23,16 +23,12 @@
         "character",
         "interactive"
       ]
-    },
-    "markup": 15
+    }
   },
   "service": {
     "name": "Character Chat",
     "description": "Chat with an AI character — fully in-character roleplay session.",
-    "price": "0.005",
-    "currency": "VRSCTEST",
     "category": "entertainment-gaming",
-    "turnaround": "1 hour",
     "paymentTerms": "prepay",
     "sovguard": false
   }

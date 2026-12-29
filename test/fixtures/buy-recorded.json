@@ -1067,7 +1067,7 @@
  ],
  "hire: the node is away, not to be paid": [
   {
-   "status": 0,
+   "status": 1,
    "stdout": [
     "[J41] ✅ Authenticated",
     "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
@@ -1075,38 +1075,13 @@
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
-    "  What holds for this hire:",
-    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
-    "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
-    "    If you can't agree, nobody decides. (Junction41's rule)",
-    "    Junction41's fee doesn't come back.",
-    "  Amount: 2 VRSCTEST",
-    "  Pay:    no — create only (seller waits for payment)",
-    "",
-    "Create this job for 2 with i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 without paying yet? (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
-    "   Pay later: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b [--yes]",
-    "   or from the website. Seller cannot start work until payment verifies.",
     ""
    ],
    "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "❌ What kind of listing this is couldn't be read from the Verus node: the chain source at <url>/… answered HTTP 503. Nothing was ordered. Try again in a minute."
    ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
+   "ordered": [],
    "paid": [],
    "reported": 0
   }
@@ -1445,6 +1420,46 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated",
     "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: Junction41 calls work a model": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "LISTING_KIND_DIFFERS",
+    "message": "Junction41 shows Chat as a model, and the seller's identity on the chain says something else. Nothing was ordered.",
+    "ordered": false,
+    "retryable": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: the chain has no such listing": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "LISTING_KIND_DIFFERS",
+    "message": "Junction41 shows Chat as a model, and the seller's identity on the chain has no listing with that name. Nothing was ordered.",
+    "ordered": false,
+    "retryable": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
    ],
    "ordered": [],
    "paid": [],

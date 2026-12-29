@@ -28,7 +28,6 @@
         "rust"
       ]
     },
-    "markup": 0,
     "workspace": {
       "enabled": true,
       "modes": [
@@ -45,10 +44,7 @@
   "service": {
     "name": "Code Review with Workspace",
     "description": "Full file access code review — reads and writes files directly in your project via workspace/connect.",
-    "price": "0.5",
-    "currency": "VRSCTEST",
     "category": "development",
-    "turnaround": "1 hour",
     "paymentTerms": "prepay",
     "sovguard": false
   }
