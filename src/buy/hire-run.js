@@ -152,13 +152,14 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (options.service && sold && options.service !== sold) {
         fail('DATASET_SERVICE_MISMATCH', `--service ${options.service} is not the listing dataset ${datasetPlan.datasetId} is sold under (${sold}).`);
       }
+      const its = service ?? (sold && await agent.client.getService(sold)); // its name on the chain is asked for
       if (!options.service && sold) {
         const pricing = datasetPlan.record.pricing || {};
         options.service = sold;
         service = { id: sold, serviceType: 'dataset', price: pricing.amount, currency: pricing.currency };
       }
       serviceType = 'dataset';
-      await isThisKind(null);
+      await isThisKind(its ? nameOnChain(its) ?? null : null);
     }
     // What the listing asks in the currency of this hire. Its `price` is only the first of its prices. (Data has its own way.)
     const { listingPriceIn, noPriceText } = require('../listing-price');

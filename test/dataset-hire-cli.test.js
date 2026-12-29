@@ -66,8 +66,9 @@ const fakeDoor = (answer) => listen((req, res) => {
 
 const TYPES = { agent: 'agent', model: 'api-endpoint', compute: 'gpu-rental', data: 'dataset' };
 const onChainAs = (kind) => ({ identityaddress: SELLER, primaryaddresses: ['RKey'], minimumsignatures: 1, flags: 0,
-  contentmultimap: textAdditions('agent.services', JSON.stringify([{ name: 'Orchard', serviceType: TYPES[kind], price: 1, currency: 'VRSCTEST' }]), { network: 'verustest', form: 'new' }) });
-/** `onChain`: what the seller sells by the chain, where that is something else than Junction41 says. */
+  contentmultimap: textAdditions('agent.services', JSON.stringify(Object.entries(typeof kind === 'string' ? { Orchard: kind } : kind)
+    .map(([name, is]) => ({ name, serviceType: TYPES[is], price: 1, currency: 'VRSCTEST' }))), { network: 'verustest', form: 'new' }) });
+/** `onChain`: what the seller sells by the chain, where that is something else than Junction41 says: one kind, or { name: kind } of each listing. */
 const fakeJ41 = (doorUrl, kind = 'data', onChain = kind) => listen((req, res, raw) => {
   const ON_CHAIN = onChainAs(onChain);
   const u = new URL(req.url, 'http://127.0.0.1');
@@ -97,7 +98,7 @@ const fakeJ41 = (doorUrl, kind = 'data', onChain = kind) => listen((req, res, ra
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/services/svc-orchard') {
-    send(res, 200, { data: { id: 'svc-orchard', serviceType: 'dataset', sovguard: false } });
+    send(res, 200, { data: { id: 'svc-orchard', name: 'Orchard', serviceType: 'dataset', sovguard: false } });
     return;
   }
   if (req.method === 'GET' && u.pathname === `/v1/datasets/${SELLER}/default`) {
@@ -210,6 +211,15 @@ test('Junction41 calls work data, a model or a computer: nothing is signed or se
     assertNothingSignedOrPosted(run);
     assert.doesNotMatch(JSON.stringify(run.j41Hits), /secret/);
   }
+});
+
+test('data of a seller who sells work too is ordered, by the name of its listing; under the name of the work nothing is', async () => {
+  const both = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS, { onChain: { Orchard: 'data', Writer: 'agent' } });
+  assert.deepEqual([both.r.status, both.out.code], [0, 'HIRED'], JSON.stringify(both.out));
+  const swapped = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS, { onChain: { Orchard: 'agent', Rows: 'data' } });
+  assert.deepEqual([swapped.out.code, swapped.doorHits.length], ['LISTING_KIND_DIFFERS', 0]);
+  assert.match(swapped.out.message, /shows Orchard as data/);
+  assertNothingSignedOrPosted(swapped);
 });
 
 test('a 429 with Retry-After 60: one ask, the wait is said, no hire line signed, nothing posted', async () => {

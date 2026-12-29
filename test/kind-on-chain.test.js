@@ -7,9 +7,10 @@ const { textAdditions } = require('../src/onchain-listing');
 
 const SELLER = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq';
 const listing = (name, serviceType) => ({ name, serviceType, price: 1, currency: 'VRSCTEST' });
-const chainOf = (services, more = {}) => ({
+const said = (name, value) => textAdditions(name, JSON.stringify(value), { network: 'verustest', form: 'new' });
+const chainOf = (services, { sells, ...more } = {}) => ({
   describe: () => ({ state: 'configured' }),
-  getIdentityNow: async () => ({ identity: { identityaddress: SELLER, contentmultimap: services.length ? textAdditions('agent.services', JSON.stringify(services), { network: 'verustest', form: 'new' }) : {} } }),
+  getIdentityNow: async () => ({ identity: { identityaddress: SELLER, contentmultimap: { ...(services.length && said('agent.services', services)), ...(sells && said('terms.policy', { kind: sells })) } } }),
   ...more,
 });
 const ask = async (chain, name, serviceType) => (await whyNotThisKind({ seller: SELLER, name, serviceType, chain }))?.code ?? null;
@@ -18,6 +19,23 @@ test('one listing by its name: of that type, of another one, or not there', asyn
   const chain = chainOf([listing('Chat', 'api-endpoint'), listing('Writer', 'agent')]);
   assert.deepEqual([await ask(chain, 'Chat', 'api-endpoint'), await ask(chain, 'Writer', 'api-endpoint'), await ask(chain, 'Other', 'api-endpoint'), await ask(chainOf([]), 'Chat', 'api-endpoint')],
     [null, 'LISTING_KIND_DIFFERS', 'LISTING_KIND_DIFFERS', 'LISTING_KIND_DIFFERS']);
+});
+
+test('data by the name of its listing: what else the seller sells doesn\'t matter, and a listing of work is never bought as data', async () => {
+  const chain = chainOf([listing('Rows', 'dataset'), listing('Writer', 'agent')]);
+  assert.deepEqual([await ask(chain, 'Rows', 'dataset'), await ask(chain, 'Writer', 'dataset'), await ask(chain, 'Other', 'dataset')], [null, 'LISTING_KIND_DIFFERS', 'LISTING_KIND_DIFFERS']);
+  const twice = chainOf([listing('Rows', 'dataset'), listing('Rows', 'agent')]);
+  assert.equal(await ask(twice, 'Rows', 'dataset'), 'LISTING_KIND_DIFFERS', 'two of that name, and one is work');
+});
+
+test('a listing that says no type is what the seller\'s identity says that they sell, and work where it says nothing', async () => {
+  const [bare, work] = [listing('Rows'), listing('Writer', 'agent')];
+  const asked = [['data', 'dataset'], ['skill', 'dataset'], ['model', 'api-endpoint'], ['compute', 'gpu-rental'], ['agent', 'dataset'], ['model', 'dataset'], ['constructor', 'dataset'], [undefined, 'dataset']];
+  const got = [];
+  for (const [sells, type] of asked) got.push(await ask(chainOf([bare, work], { sells }), 'Rows', type));
+  assert.deepEqual(got, [null, null, null, null, ...Array(4).fill('LISTING_KIND_DIFFERS')]);
+  assert.equal(await ask(chainOf([bare, work], { sells: 'data' }), 'Writer', 'dataset'), 'LISTING_KIND_DIFFERS', 'its own word counts before that');
+  assert.equal(await ask(chainOf([{ ...bare, serviceType: 'nonsense' }], { sells: 'data' }), 'Rows', 'dataset'), 'LISTING_KIND_DIFFERS');
 });
 
 test('data, whose listing nobody named: who sells work beside it could be asked for that, so every listing counts', async () => {

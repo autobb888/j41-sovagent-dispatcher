@@ -110,7 +110,7 @@ async function skillShop(t, folder, { price = '0.5', needs = {}, ...over } = {})
   const shop = { world, skills, seller, sold: null };
   const put = (id, from, more = {}) => {
     const is = skills.sell(id, from, { seller, needs, ...(price && { free: false, freeAt: null, wholePrice: { amount: price, currency: 'VRSCTEST' } }), ...over, ...more });
-    world.j41.shelf.set(`${seller}/${id}`, { view: is.page, size: async () => ({ rows: is.page.rows, bytes: is.page.bytes }) });
+    world.j41.shelf.set(`${seller}/${id}`, { view: is.page, listedAs: 'Skills', size: async () => ({ rows: is.page.rows, bytes: is.page.bytes }) });
     shop.sold = is.zip;
     world.identities.add({ iAddress: seller, address: world.agent.address }, { contentmultimap: skills.onChain.get(seller).contentmultimap });
     return is;

@@ -391,7 +391,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
     ['GET', /^\/v1\/services\/([^/?]+)$/, 'listing', (id) => {
       const its = [...j41.shelf.values()].filter((on) => on.view.serviceId === id);
-      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: 'data', hireable: false, hireBlockedReason: j41.blocked, sovguard: its.some((on) => on.hasSovguard), ...(j41.reads.length ? { reads: j41.reads } : {}) } };
+      return { data: { id, verusId: its[0]?.view.seller, serviceType: 'dataset', name: its[0]?.listedAs ?? 'data', hireable: false, hireBlockedReason: j41.blocked, sovguard: its.some((on) => on.hasSovguard), ...(j41.reads.length ? { reads: j41.reads } : {}) } };
     }],
     ['GET', /^\/v1\/services\/([^/?]+)\/order$/, 'facts', (id) => ({ data: listingFacts([...j41.shelf.values()].find((on) => on.view.serviceId === id).view.seller) })],
     ['POST', /^\/v1\/jobs$/, 'order', order],
