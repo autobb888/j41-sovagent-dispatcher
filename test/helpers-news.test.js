@@ -209,6 +209,38 @@ test('the hire is over: what isn\'t paid is taken back, a helper\'s files go, an
   assert.deepEqual([x.door.book.get(one.id).files, fs.existsSync(x.door.book.filesOf(one.id))], [[], false]);
 });
 
+test('the hire is over while a helper works for it: that one is asked to stop, once, and nobody is hired for it any more', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  x.job = { status: 'in_progress' };
+  x.main.status = 'completed';
+  await x.s.program.poll();
+  await x.until(() => x.hire.kept().areHelpersClosed);
+  assert.deepEqual(x.did.map(([what]) => what), ['end']);
+  x.main.status = 'in_progress'; // whatever Junction41 says of it later
+  assert.deepEqual(await x.host.look({ forHire: { sovagent: 'writer', ref: x.hire.ref }, seller: HELPER }, { offer: {} }), { cause: 'HELPERS_HIRE_OVER' });
+});
+
+test('one that its worker asked to stop already isn\'t asked again; one that can\'t be asked holds the end up for half an hour at most', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  x.job = { status: 'in_progress' };
+  for (let i = 0; i < 2; i++) assert.equal((await x.asks({ what: 'finish', no: 1, rating: null, text: null })).code, null);
+  assert.deepEqual(x.did.map(([what]) => what), ['end']);
+
+  await x.engage({ listing: 'svc-2' });
+  await x.works();
+  x.door.program.end = async () => { throw Object.assign(new Error('away'), { code: 'junction41_away', status: 503 }); };
+  const { close } = x.host.of('writer');
+  await assert.rejects(close(x.hire), (e) => e.laterMs > 0);
+  assert.ok(!x.hire.kept().areHelpersClosed);
+  x.later = 31 * 60_000;
+  await close(x.hire);
+  assert.ok(x.hire.kept().areHelpersClosed);
+});
+
 test('a helper that can\'t be asked about now doesn\'t hold up the hire, and is asked about again', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();

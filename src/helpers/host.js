@@ -107,7 +107,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (!own) return { cause: 'HELPERS_OFF' };
     const { parts, wallet } = own;
     const hire = parts.sealed.open(ref);
-    if (!hire || hire.role !== 'seller') return { cause: 'HELPERS_HIRE_OVER' };
+    if (!hire || hire.role !== 'seller' || hire.kept().areHelpersClosed) return { cause: 'HELPERS_HIRE_OVER' };
     const limits = await limitsOf(parts, hire);
     if (!limits) return { cause: 'HELPERS_OFF' };
     const job = await parts.sealed.junction41().job(hire.jobId);
@@ -291,6 +291,18 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     };
   }
 
+  /** It is done with, as far as that goes now: what was delivered is accepted, one that works is asked to stop, once, and what isn't paid is taken back. */
+  async function letGo(hire, note, p) {
+    if (!calls.isOpen(p)) return p;
+    if (p.state === 'delivered') return calls.accept(p);
+    if (calls.isUnpaid(p)) return calls.cancel(p);
+    if (!note.isStopped) {
+      await calls.stop(p);
+      await hire.change((kept) => { kept.helpers[note.no - 1].isStopped = true; });
+    }
+    return p;
+  }
+
   const asksOf = (sovagent) => ({
     find: (hire, o) => asAnswer(hire, o.id, () => find(sovagent, hire, o)),
     hire: (hire, o) => asAnswer(hire, o.id, () => engage(sovagent, hire, o)),
@@ -303,7 +315,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     /** Done with it. With a rating it is reviewed too, once it is accepted; whether that goes out is the owner's to say, as for every program. */
     finish: (hire, { id, no, rating = null, text = null }) => asAnswer(hire, id, async () => {
       const { note, p } = helperOf(hire, no);
-      const is = calls.isOpen(p) ? await calls.finish(p) : p;
+      const is = await letGo(hire, note, p);
       if (rating !== null && is.state === 'completed') await calls.review(is, { rating, ...(text ? { text } : {}) });
       return shown(note, calls.get(p.id));
     }),
@@ -348,10 +360,19 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (isLater) setTimer(() => hiresOf(sovagent)?.seller.heard(hire.jobId), AGAIN_MS).unref?.();
   }
 
-  /** The hire is over: what its helpers have of it that can go goes, before it is signed that nothing of it is left with a worker. */
+  /**
+   * The hire is over, and nobody reads any more what its helpers bring: their files go, one that works is asked to stop, and what isn't paid is taken back.
+   * All before it is signed that nothing of the hire is left with a worker. What was delivered stays as it is: it counts as accepted when its time is over.
+   */
   async function close(hire) {
     if (!notesOf(hire).length || hire.kept().areHelpersClosed) return;
-    for (const p of purchasesOf(hire)) await calls.close(p);
+    for (const p of purchasesOf(hire)) calls.closeFiles(p);
+    for (const note of notesOf(hire)) {
+      const p = calls.get(note.purchase);
+      if (!p || p.state === 'delivered') continue;
+      const { isDone } = await asAnswer(hire, `close-${note.no}`, async () => { await letGo(hire, note, p); });
+      if (!isDone) throw notNow('HELPERS_CLOSE');
+    }
     await hire.change((kept) => { kept.areHelpersClosed = true; delete kept.helperFiles; });
   }
 

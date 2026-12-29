@@ -109,12 +109,14 @@ test('a listing that was switched off meanwhile still says its sums', async (t) 
 
 test('a hire that isn\'t worked on hires nobody', async (t) => {
   const x = await createHelpersScene(t);
-  for (const status of ['paused', 'disputed', 'delivered', 'completed']) {
+  for (const status of ['paused', 'disputed', 'delivered']) {
     x.main.status = status;
     await isNo(x, 'HELPERS_HIRE_OVER', {}, status);
   }
   x.main.status = 'in_progress';
   assert.equal((await x.engage()).code, null);
+  x.main.status = 'completed';
+  await isNo(x, 'HELPERS_HIRE_OVER', { listing: 'svc-2' }, 'over');
 });
 
 test('a helper has to be done before the hire ends, by its own length', async (t) => {

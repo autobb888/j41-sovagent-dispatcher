@@ -29,16 +29,16 @@ function createDoorCalls(door) {
     say: (p, key, text) => door().program.say(p, createHash('sha256').update(key).digest('hex').slice(0, 32), text),
     /** No to what the seller asks for on top. */
     decline: (p, askId) => door().program.answer(p, askId, false),
-    /** It is done with, as far as it goes now: what was delivered is accepted, a seller who works stops and delivers what there is, and what isn't paid is taken back. */
-    finish: (p) => (p.state === 'delivered' ? door().program.accept(p) : p.paid.length ? door().program.end(p, 'I don\'t need more of it. Please deliver what you have.') : door().program.cancel(p)),
+    accept: (p) => door().program.accept(p),
+    /** What isn't paid is taken back. */
+    cancel: (p) => door().program.cancel(p),
+    /** Its seller works on it: they are asked to stop, and to deliver what there is. */
+    stop: (p) => door().program.end(p, 'I don\'t need more of it. Please deliver what you have.'),
     review: (p, review) => door().program.review(p, review),
     files: (p) => p.files.map(({ no, name, size, sha256 }) => ({ no, name, size, sha256 })),
     openFile: (p, no) => door().files.open(p, no),
-    /** The hire that it was bought for is over: what isn't paid is taken back, its files go, and none comes any more. */
-    async close({ id }) {
-      door().closeFiles(id);
-      if (isUnpaid(get(id))) await door().program.cancel(get(id)).catch((e) => { if (e.code !== 'wrong_state') throw e; }); // paid in this moment: it goes on, without its files
-    },
+    /** The hire that it was bought for is over: its files go, and none comes any more. */
+    closeFiles: ({ id }) => door().closeFiles(id),
   };
 }
 
