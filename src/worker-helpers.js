@@ -43,7 +43,7 @@ const plain = (amount) => (amount.includes('.') ? amount.replace(/0+$/, '').repl
 class WorkerHelpers {
   /**
    * @param {object} o
-   * @param {{currency: string, round: number, mayHire?: boolean}} o.hire
+   * @param {{currency: string, buyer: string, round: number, mayHire?: boolean}} o.hire
    * @param {(ask: object, waitMs?: number) => Promise<{code: string|null, result: object}|null>} o.ask - of the dispatcher. Null: it can't say yet
    * @param {() => boolean} o.isAsking - is it still open whether somebody is hired?
    * @param {(stored: string, no: number) => Promise<string>} o.handOn - puts a file of a helper to what is delivered, and gives the name that it has there
@@ -125,6 +125,7 @@ class WorkerHelpers {
   /** For what the model is told before each run: the rules, and whom it has. Empty where there is nothing of it. */
   standing() {
     const lines = this.mayHire ? ['', '--- Helpers ---', ...RULES] : this.all.size ? ['', '--- Helpers ---'] : [];
+    if (this.isAsking()) lines.push('Somebody whom you asked for isn\'t hired yet. Ask for nobody else for the same part.');
     if (this.all.size) lines.push('Whom you hired for this job:', ...[...this.all.values()].map((h) => `- ${this.#who(h.no)}${h.total ? `, ${this.#sum(h.total)}` : ''}: ${this.#how(h)}`));
     return lines.join('\n');
   }
@@ -140,7 +141,7 @@ class WorkerHelpers {
    * can look like their end.
    */
   tell(key, step, shown) {
-    const mark = `[${short(`${this.secret} ${key}`)}]`;
+    const mark = `=== ${short(`${this.secret} ${key}`)} ===`; // in brackets, the checker of texts takes the frame itself for an attack
     const between = (text) => `${mark}\n${text}\n${mark}`;
     const end = `Go on with your work for the buyer with that. If there is nothing that the buyer has to know now, answer only: ${QUIET}`;
     const who = this.#who(step.no);
@@ -164,11 +165,14 @@ class WorkerHelpers {
     turn.counts.set(name, n);
     return `${what}-${turn.key}-${short(name)}-${n}`;
   }
+  /** The model knows its buyer by the VerusID alone. */
+  #namesBuyer(args) { return JSON.stringify(args ?? {}).toLowerCase().includes(this.hire.buyer.toLowerCase()); }
   has(name) { return ['find_helper', 'hire_helper', 'tell_helper', 'finish_helper', 'deliver_helper_file'].includes(name); }
 
   /** What the model hears of a tool that it used. It never throws. */
   async use(name, args, turn) {
     if (!this.tools(turn).some((t) => t.function.name === name)) return 'You can\'t use that now. Go on with your part.';
+    if (this.#namesBuyer(args)) return 'Leave out who the buyer is: nobody else is to know that. Write it anew.';
     try {
       const is = await this[name === 'find_helper' ? 'find' : name === 'hire_helper' ? 'engage' : name === 'tell_helper' ? 'write' : name === 'finish_helper' ? 'finish' : 'deliver'](args ?? {}, turn);
       return is;
@@ -179,7 +183,7 @@ class WorkerHelpers {
   }
 
   async find({ words: said, category }, turn) {
-    const wish = { category: this.categories.includes(category) ? category : null, words: String(said ?? '').slice(0, 250) };
+    const wish = { category: this.categories.includes(category) ? category : null, words: String(said ?? '').slice(0, 250).toWellFormed() };
     const is = await this.ask({ what: 'find_helper', id: this.#id(turn, 'find', wish.category, wish.words), ...wish });
     if (!is) return 'The listings can\'t be read now. Go on with your part, and do this one yourself if it can\'t wait.';
     if (is.code) return is.result.says ?? NOT_NOW;
@@ -213,7 +217,7 @@ class WorkerHelpers {
 
   async finish({ helper, stars, review }, turn) {
     const rating = Number.isInteger(stars) && stars >= 1 && stars <= 5 ? stars : null;
-    const text = rating !== null && typeof review === 'string' && review.trim() ? review.toWellFormed().trim().slice(0, 1000) : null;
+    const text = rating !== null && typeof review === 'string' && review.trim() ? review.trim().slice(0, 1000).toWellFormed() : null;
     return this.#done(await this.ask({ what: 'finish_helper', id: this.#id(turn, 'finish', Number(helper)), no: this.#no(helper), rating, text }), 'You are done with it.');
   }
 
