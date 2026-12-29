@@ -101,6 +101,9 @@ test('without an option it shows who pays, and the sums of each listing as the c
     '  To change that: j41-dispatcher offer set maple <offer> --helpers-per-hire <sum> --helpers-per-day <sum>',
   ]);
   assert.deepEqual([x.open, x.closed], [2, 2]);
+  setWallet(x.dir, 'gone');
+  assert.match((await x.run()).said[0], /^gone was named to pay the helpers of maple, and isn't here any more as a VerusID that only buys\. So it hires none\./);
+  setWallet(x.dir, 'till');
   x.refuse = 'Junction41 can\'t be reached.';
   const alone = await x.run();
   assert.deepEqual([alone.said, alone.wrong], [['till pays the helpers of maple. Its listings:'], x.refuse], 'who pays stands on this computer, so it is said anyway');

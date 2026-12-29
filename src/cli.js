@@ -7165,7 +7165,7 @@ offerCmd.action(async (action, sovagent, id, options) => {
       readFile: (name) => fs.readFileSync(name, 'utf8'),
       confirm: (question) => askYes(`\n${question} (y/N) `, { undone: 'nothing was written' }),
       ended: (name) => forgetService(path.join(AGENTS_DIR, sovagent), name),
-      owed: (names) => owedPackLines(sovagent, names), wallet: require('./helpers/setting').walletOf(path.join(AGENTS_DIR, sovagent)),
+      owed: (names) => owedPackLines(sovagent, names), wallet: require('./helpers/setting').purseOf(path.join(AGENTS_DIR, sovagent)),
     });
   } catch (e) {
     console.error(`❌ ${e.message}`);
@@ -17758,7 +17758,7 @@ function helpersOf(state) {
   if (!state.helpers) {
     const { createHelpers } = require('./helpers/host');
     const { createDoorCalls } = require('./helpers/door-calls');
-    const { walletOf } = require('./helpers/setting');
+    const { purseOf } = require('./helpers/setting');
     const { purchaseOf } = require('./door/routes');
     const { KIND_OF_SERVICE } = require('./access-contract-buyer');
     const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
@@ -17768,7 +17768,7 @@ function helpersOf(state) {
     const anybody = () => new J41Client({ app: APP, apiUrl: J41_API_URL });
     state.helpers = createHelpers({
       hiresOf: (id) => { const agentInfo = own(id); return agentInfo && sealedHiresOf(state).of(agentInfo); },
-      walletOf: (id) => { const wallet = own(walletOf(path.join(AGENTS_DIR, id))); return isBuyer(wallet) ? wallet : null; },
+      walletOf: (id) => { const wallet = own(purseOf(path.join(AGENTS_DIR, id))); return isBuyer(wallet) ? wallet : null; },
       calls: createDoorCalls(() => state._frontDoor?.door ?? null), inBlock: (agentInfo, job, hire) => paymentLookOf(state).inBlock(agentInfo, job, hire),
       chain: () => chainSourceOf(state), warnings: accountWarnings(), common: [platformIAddressOf(network)].filter(Boolean),
       // Without signing in: the lists are public, and which sovagent looks for help is nobody's to know.

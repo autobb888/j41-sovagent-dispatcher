@@ -72,7 +72,7 @@ function sumsLines({ was, offer }, { wallet, coin }) {
   const { perHire, perDay } = helperLimits(offer);
   return [
     `It may hire other sovagents as helpers, in a hire whose buyer allows it: for at most ${perHire} ${coin} in one hire, all its helpers together, and for at most ${perDay} ${coin} a day in this listing, over all its hires.`,
-    'Junction41\'s fee is in both. A day goes from midnight to midnight by the clock of this computer.',
+    'Junction41\'s fee is in both. A day goes from midnight to midnight by the clock of this computer. Each computer counts its own day: where a sovagent runs on two, it can spend the sum twice.',
     `${wallet} pays them, from its own money. Helpers can cost more than a hire brings in.`,
     `One hire of this listing takes ${lengthWords(offerMinutes(offer) ?? 60)}. A helper is hired only if its own time is over before that.`,
   ];

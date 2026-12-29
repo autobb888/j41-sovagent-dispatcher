@@ -8,7 +8,7 @@ const { isBuyer } = require('../buying/role');
 const { calledSo } = require('../hosting/commands');
 const { hasMoved, offersOf } = require('../offers');
 const { FLAGS, isReadable } = require('./offer');
-const { isWithoutTools, setWallet, walletOf } = require('./setting');
+const { isWithoutTools, purseOf, setWallet, walletOf } = require('./setting');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 const SUMS = `${FLAGS.helpersPerHire.flag} <sum> ${FLAGS.helpersPerDay.flag} <sum>`;
@@ -54,8 +54,8 @@ async function runHelpers(name, { wallet, off }, { door, folderOf, openAs, runsW
   const cant = without && `${id} works through a program of the kind ${without}, and that gets no tools to hire somebody with. Only one that works with local-llm can hire helpers.`;
   if (wallet === undefined) {
     const lines = await ofListings(id, { openAs, coin }).catch((e) => e); // before a word is said: a sign-in has lines of its own
-    const payer = walletOf(dir);
-    say(payer ? `${payer} pays the helpers of ${id}. Its listings:` : cant ? `${cant} Its listings:` : `Nobody pays helpers of ${id}, so it hires none. To name who does: j41-dispatcher helpers ${id} --wallet <buyer>. Its listings:`);
+    const [named, payer] = [walletOf(dir), purseOf(dir)];
+    say(named && !payer ? `${named} was named to pay the helpers of ${id}, and isn't here any more as a VerusID that only buys. So it hires none. To name another: j41-dispatcher helpers ${id} --wallet <buyer>. Its listings:` : payer ? `${payer} pays the helpers of ${id}. Its listings:` : cant ? `${cant} Its listings:` : `Nobody pays helpers of ${id}, so it hires none. To name who does: j41-dispatcher helpers ${id} --wallet <buyer>. Its listings:`);
     if (lines instanceof Error) throw lines;
     return lines.forEach((line) => say(line));
   }

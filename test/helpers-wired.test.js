@@ -13,6 +13,7 @@ require('../src/warning-mark').warningsAt = () => noted;
 const { platformIAddressOf } = require('@junction41/sovagent-sdk/dist/identity/platform-identity.js');
 const { doorPartsOf, helpersOf } = require('../src/cli.js');
 const { setWallet } = require('../src/helpers/setting');
+const { testKey } = require('./helpers/real-identity');
 const { createHelpersScene, CAROL, HELPER, WALLET, WRITER } = require('./helpers/helpers-scene');
 
 after(() => fs.rmSync(HOME, { recursive: true, force: true }));
@@ -23,13 +24,14 @@ const folderOf = (id) => path.join(HOME, '.j41', 'dispatcher', 'agents', id);
 async function running(t) {
   const y = { looked: [], nodeAsked: [], payment: { ok: true } };
   for (const id of ['writer', 'wallet']) { fs.rmSync(folderOf(id), { recursive: true, force: true }); fs.mkdirSync(folderOf(id), { recursive: true }); }
+  fs.writeFileSync(path.join(folderOf('wallet'), 'keys.json'), JSON.stringify({ ...testKey(), iAddress: WALLET, role: 'buyer' }));
   const x = await createHelpersScene(t, { host: (scene, parts) => {
     y.state = {
       agents: [{ id: 'writer', iAddress: WRITER, key: {} }, { id: 'wallet', iAddress: WALLET, key: {}, role: 'buyer' }], agentSessions: new Map(),
       _testAgentSession: { client: { getServices: async () => { throw new Error('a sovagent of here asked for the list'); } } },
       sealedHires: { of: (agentInfo) => (agentInfo.id === 'writer' ? parts() : null) }, _frontDoor: { get door() { return scene.door; } },
       paymentLook: { inBlock: async (...a) => { y.looked.push(a); return y.payment; } },
-      chainSource: { getIdentityNow: async (i) => { y.nodeAsked.push(i); return { iAddress: i, identity: scene.identities[i] }; } },
+      chainSource: { getIdentityNow: async (i) => { y.nodeAsked.push(i); return { iAddress: i, name: scene.names[i] ?? null, identity: scene.identities[i] }; } },
     };
     return helpersOf(y.state);
   } });
