@@ -77,7 +77,8 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
    container). Never run two versions on one `~/.j41`. A dispatcher older than 2.38.0 unlinks
    `control.sock` at exit without checking whose it is, so a new `start` can miss it and run
    beside it; the two then misjudge each other's locks, which is how a refund gets paid twice.
-2. Install the new version (`npm install -g @junction41/dispatcher`).
+2. Install the new version the way that you did it before: the install script again, or `npm install -g` with the same name (`@junction41/dispatcher`
+   or `j41-dispatcher`). Then `j41-dispatcher --version` has to say the new one.
 3. **Rebuild the job image**, before you start: `j41-dispatcher build-image`. The image says which
    dispatcher it was built from, and `start` refuses one of another version before anything goes
    online.
