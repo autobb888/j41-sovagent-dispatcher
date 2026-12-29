@@ -662,6 +662,31 @@ test('a renewal that was cut off goes on, and one that Junction41 doesn\'t add u
   assert.equal(third.offers().translate.price[0].amount, '9');
 });
 
+test('a history that ends before what stands there now: nothing is made of it, for a renewal nor for a move that was cut off', async (t) => {
+  const withOutputs = (chain, last) => {
+    const { getIdentityHistory } = chain.client;
+    chain.client.getIdentityHistory = async (o) => {
+      const { data: { history } } = await getIdentityHistory(o);
+      return { data: { history: history.map((e, i) => ({ ...e, output: { txid: i === history.length - 1 ? chain.output.txid : String(i).padStart(64, '0'), voutnum: 0 } })).slice(0, last) } };
+    };
+    return chain;
+  };
+  const long = withOutputs(longChain(203), -1);
+  const m = machine(t, long);
+  await assert.rejects(renew({ agent: m.agent, client: long.client, deps: m.deps }), /its newest update isn't among those that can be read yet\. Try again in a few minutes/);
+  assert.equal(await machine(t, long).run(), false);
+  const chain = chainOf();
+  await machine(t, chain).run();
+  const n = machine(t, withOutputs(chain, -1));
+  assert.equal(await n.run(), false);
+  assert.match(n.said.at(-1), /whether all of it is there can't be said \(its newest update isn't among those that can be read yet/);
+  assert.deepEqual([long.sent.length, chain.sent.length], [0, 1]);
+
+  const whole = withOutputs(longChain(203));
+  const w = machine(t, whole);
+  assert.equal(await renew({ agent: w.agent, client: whole.client, deps: w.deps }), true, w.text());
+});
+
 // ── two of them at once ──────────────────────────────────────────────────────
 
 const txidOf = (hex) => Transaction.fromHex(hex, networks.verustest).getId();

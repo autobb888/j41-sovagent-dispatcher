@@ -6,6 +6,8 @@
  */
 const { APP, READS } = require('../app-id');
 const { isBuyer, paysFromItself } = require('../buying/role');
+const { addressOfName } = require('../verus-primitives');
+const { historyThroughNode } = require('./history');
 const { sendThroughNode } = require('./send');
 
 /**
@@ -13,7 +15,7 @@ const { sendThroughNode } = require('./send');
  * @param {{apiUrl: string, identityName?: string, iAddress?: string, network?: string}} options `apiUrl` is needed. The names go before what
  *   the handle says, also when they are undefined: one that was registered just now isn't in it yet. The network is the
  *   handle's, so the one that the dispatcher is set to, for the texts that it signs too. Without a handle it is `network`. Where our own node
- *   signs, whatever this session sends goes there first.
+ *   signs, whatever this session sends goes there first, and the updates of its own VerusID come from there.
  * @returns {import('@junction41/sovagent-sdk').J41Agent}
  */
 function newAgent(key, options) {
@@ -23,6 +25,9 @@ function newAgent(key, options) {
   if (node) {
     const broadcast = agent.client.broadcast.bind(agent.client);
     agent.client.broadcast = (rawhex) => sendThroughNode({ node, broadcast, rawhex });
+    const theirs = agent.client.getIdentityHistory.bind(agent.client);
+    const own = 'iAddress' in options ? options.iAddress : key.iAddress ?? addressOfName(key.identity, key.network);
+    agent.client.getIdentityHistory = (o = {}, ...more) => (o.identity || !own ? theirs(o, ...more) : historyThroughNode({ node, who: own, ...o }));
   }
   return isBuyer(key) ? paysFromItself(agent, 'iAddress' in options ? options.iAddress : key.iAddress) : agent;
 }

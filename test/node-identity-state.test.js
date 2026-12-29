@@ -93,6 +93,31 @@ test('the right bytes at another place are not the state either', async () => {
   assert.ok(!call.methods().includes('updateidentity'));
 });
 
+test('our node knows this VerusID only from Junction41\'s next block on: that is a delay', async () => {
+  const { call, written } = write({}, { answers: { getidentity: () => { throw Object.assign(new Error('Identity not found'), { code: 'NODE_SAID_NO', rpcCode: -5, wasSent: true }); } } });
+  await assert.rejects(written, { code: 'NODE_IDENTITY_BEHIND', isSignerAway: true });
+  assert.deepEqual(call.methods(), ['getblockcount', 'getidentity']);
+});
+
+test('an earlier write of ours isn\'t in a block yet: the next one waits, and nothing is at fault', async () => {
+  const waiting = 'ab'.repeat(32);
+  const fromIt = (method, a) => { if (method === 'decoderawtransaction') for (const i of a.vin) if (i.txid === identityData.prevOutput.txid) i.txid = waiting; };
+  const run = (isWaiting) => {
+    const heights = [];
+    const call = replay(w.calls, { anyQuestion: true, change: fromIt });
+    const ask = async (method, p) => { const a = await call(method, p); if (method === 'getidentity') { heights.push(p[1]); if (p[1] === -1 && isWaiting) a.txid = waiting; } return a; };
+    return { heights, call, written: writeThroughNode({ call: ask, address: w.address, from: w.from, params: { ...w.params, identityData: structuredClone(identityData) } }) };
+  };
+  const { heights, call, written } = run(true);
+  await assert.rejects(written, (e) => {
+    assert.deepEqual([e.code, e.retryable, classifyInboxFailure(e)], ['NODE_WRITE_WAITS', true, 'contention'], String(e));
+    assert.match(e.message, /An earlier write of this VerusID isn't in a block yet.*Nothing was written\. Try again in a few minutes\./);
+    return true;
+  });
+  assert.deepEqual([heights, call.methods().includes('signrawtransaction')], [[undefined, -1], false]);
+  await assert.rejects(run(false).written, { code: 'IDENTITY_WRITE_REFUSED', message: /it starts from another state/ }, 'nothing waits, so the node did something else than it was asked for');
+});
+
 test('what Junction41 reads out of the output has to be what stands in it: the listings are planned from that', async () => {
   const { identity } = identityData;
   const cmm = identity.contentmultimap;

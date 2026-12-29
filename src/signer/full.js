@@ -90,9 +90,11 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
       if (e.code === 'NODE_SAID_NO' && (await ask('validateaddress', [signerIAddress]))?.ismine !== true) throw noKey();
       throw e;
     }
-    if (said?.signaturestatus === 'partial') throw away('NODE_HALF_SIGNED', `${identity || id} needs more than one signature, and this computer has one key of it.`);
+    // Its answer doesn't say that a signature is missing. No node that comes back changes that, so nobody tries it again by itself.
+    const needs = (await ask('getidentity', [signerIAddress]))?.identity?.minimumsignatures;
+    if (needs > 1) throw refuse('NODE_HALF_SIGNED', `${identity || id} needs ${needs} signatures, and this computer has one key of it. Nothing was signed.`);
     const is = verifySigndataOffline({ datahashHex, signature: String(said?.signature), signatureHeight: said?.signatureheight, signerIAddress, primaryAddresses: [told(address, 'address')], minimumSignatures: 1, network });
-    if (!is.verified) throw wrongAnswer(id);
+    if (!is.verified || needs !== 1) throw wrongAnswer(id);
     return said.signature;
   }
 

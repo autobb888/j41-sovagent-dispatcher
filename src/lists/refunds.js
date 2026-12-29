@@ -24,10 +24,10 @@ function readMarker(dir, key) {
   }
 }
 
-/** The transaction that a marker is about: the one that its send named, or the one that was signed when the program was cut off. Null where nobody can say. */
+/** The transaction that a marker is about: the one that its send named, or the one that was signed for it. Null where nobody can say. */
 function txidIn(m) {
   if (TXID.test(m?.txid ?? '')) return m.txid;
-  if (!m?.rawhex || (m.failedAt && m.running !== true)) return null; // a send that failed without naming it was refused, and a person looks into it
+  if (!m?.rawhex) return null;
   try { return require('../signer/ask-node').idOf(m.rawhex); } catch { return null; }
 }
 
@@ -57,9 +57,10 @@ const run = (what) => `j41-dispatcher refunds ${what}`;
 const said = (v, most = 300) => untrusted(v ?? '', most);
 
 /** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
-function stepOf(state, key, { reason, txid, txids, isByHand, isKept, owner } = {}) {
+function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isOver, owner } = {}) {
   switch (state) {
-    case 'blocked': return TXID.test(txid ?? '')
+    case 'blocked': return isOver ? { isYours: true, text: `It was signed as ${txid}, and that one can't be mined any more, so it isn't sent again. Unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`), or: run(`report ${key} <txid>`) }
+      : TXID.test(txid ?? '')
       ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. ${isKept ? 'The same transaction is sent again by itself until it does, and then it is noted.' : 'It is noted by itself once it does.'}`, do: run(`report ${key} <txid>`) }
       : { isYours: true, text: 'It may have been sent, and nobody can say. Look at that address on the chain. If the money arrived, report it; if it didn\'t, unblock it, and it is sent again.', do: run(`report ${key} <txid>`), or: run(`unblock ${key}`) };
     case 'pending_approval': return { isYours: true, text: `It waits for your yes.${reason ? ` ${said(reason)}` : ''}`, do: run(`approve ${key}`), or: run(`reject ${key}`) };
@@ -106,7 +107,7 @@ function collect({ dir, all = false }) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
     items.push(itemOf(e.jobId, marker ? 'blocked' : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
       jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: txidIn(marker) ?? e.refundTxid,
-    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker), isKept: Boolean(marker?.rawhex), txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker), isKept: Boolean(marker?.rawhex), isOver: Boolean(marker?.isOver), txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
   }
   for (const key of markersWithout(dir, isBlocked)) {
     const m = markerOf(key) ?? {};

@@ -91,20 +91,47 @@ test('cut off after it was signed: the same transaction goes out, and no second 
   assert.deepEqual([r.signed, r.sentAgain, r.isRefunded(), r.marker()], [0, [RAW], true, null], r.said);
 });
 
-test('refused for good before anybody had it: a person looks into it, as before', async (t) => {
-  const r = refund(t, 'job-no', async () => { throw refusedForGood(); }, [async () => assert.fail('sent again')]);
-  await r.round();
-  await r.round();
-  assert.deepEqual([r.signed, r.sentAgain, r.isOwed(), r.marker().txid], [1, [], true, undefined], r.said);
-  assert.match(r.said, /refunds unblock job-no/);
+test('it was signed and then refused, whatever the words are: no second one is signed, and the same one decides it', async (t) => {
+  for (const [jobId, error] of [['job-no', refusedForGood()], ['job-funds', new Error('Insufficient funds')], ['job-odd', new Error('it broke')]]) {
+    const r = refund(t, jobId, async () => { throw error; }, [async () => { throw refusedForGood(); }, async () => ({ txid: TXID })]);
+    await r.round();
+    assert.deepEqual([r.signed, r.sentAgain, r.isOwed(), r.marker().running], [1, [], true, false], r.said);
+    await r.round();
+    assert.deepEqual([r.signed, r.sentAgain, r.isOwed()], [1, [RAW], true], r.said);
+    assert.match(r.said, new RegExp(`Its txid would be ${TXID}`));
+    assert.doesNotMatch(r.said, /refunds unblock/, 'nobody is sent to look at the chain for what the signed bytes say');
+    await r.round();
+    assert.deepEqual([r.signed, r.isRefunded(), r.marker()], [1, true, null], r.said);
+  }
 });
 
-test('it was signed: words about too little money don\'t make it free to be paid by another one', async (t) => {
-  const r = refund(t, 'job-funds', async () => { throw new Error('Insufficient funds'); }, [async () => assert.fail('sent again')]);
+test('no block can take it any more: it isn\'t sent again, and the log and the list name the command that goes on', async (t) => {
+  let height = LAST + 9;
+  let isKnown = false;
+  const r = refund(t, 'job-late', async () => { throw alone(); }, [async () => { throw refusedForGood(); }], {
+    getChainInfo: async () => ({ blockHeight: height }), getTxStatus: async (txid) => (isKnown ? { txid, confirmations: 1 } : unknown()),
+  });
+  const { getTransaction } = r.state.chainSource;
+  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, getTransaction: async (txid) => (txid === TXID ? null : getTransaction(txid)) };
+  const listed = () => require('../src/lists/refunds').collect({ dir: DIR }).items.find((i) => i.key === 'job-late');
   await r.round();
   await r.round();
-  assert.deepEqual([r.signed, r.isOwed(), r.marker().running], [1, true, false], r.said);
-  assert.match(r.said, /refunds unblock job-funds/);
+  assert.deepEqual([r.sentAgain.length, r.marker().isOver], [1, undefined], r.said);
+  assert.match(listed().text, /sent again by itself/);
+  height = LAST + 10;
+  for (let round = 0; round < 3; round++) {
+    await r.round();
+    assert.deepEqual([r.signed, r.sentAgain.length, r.isOwed(), r.isRefunded(), r.marker().isOver], [1, 1, true, false, true], r.said);
+    assert.match(r.said, /it can't be mined any more, so the buyer has nothing of it\. It isn't sent again\./);
+    assert.match(r.said, /Send the refund anew: j41-dispatcher refunds unblock job-late/);
+    assert.doesNotMatch(r.said, /sent again at each round|records it by itself/);
+  }
+  const { text, do: command, isYours } = listed();
+  assert.match(text, /can't be mined any more, so it isn't sent again\. Unblock it, and the refund is sent anew\./);
+  assert.deepEqual([command, isYours], ['j41-dispatcher refunds unblock job-late', true]);
+  isKnown = true; // both were wrong about it
+  await r.round();
+  assert.deepEqual([r.sentAgain.length, r.isRefunded(), r.marker()], [1, true, null], r.said);
 });
 
 test('it can be unblocked once it can\'t be mined any more and nobody knows it, and not before', async (t) => {

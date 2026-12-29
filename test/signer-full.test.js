@@ -26,6 +26,8 @@ const HASH = '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881';
 const REAL = { address: 'RRiBc5H9A6bwFHJJ5w1L2RYJ9hvVUWCAd9', publicKey: '03a5202474148a83c7cd4d58c64db6306d864c514e38a370b8665937b4dbb47af5', iAddress: 'i8SWA4t4ePfoF1mZkjBvjrAeJq5KzPjAv8', identity: 'plan1228t9dh.agentplatform@' };
 const REAL_TEXT = 'H+KCBDNAjQsnFEvn/1g5FtVO+gS5scRus27kDx+ed9LtEqHIuJX0w7/1HbLlzKPzo/rslAxgxQvTiWjTYIRXnaI=';
 const REAL_HASH = { signature: 'AgUGBwAAAUEg7Uxy8+xPRkWtHuLlMP5DtX2CAoCakLS47JbKjpSYNotyiqFcBjQ6XSaP6fwTdFUi+3yovtaKixykbWFiEislJw==', signatureheight: 1798 };
+/** What `getidentity` says of a VerusID that one key signs for. */
+const ONE_KEY = { identity: { minimumsignatures: 1 } };
 const golden = localKeyHolder(g.goldenWif(), 'verustest');
 const GOLDEN = { address: golden.address, publicKey: golden.publicKey, iAddress: 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg', identity: 'golden.agentplatform@' };
 const SOMEBODY = 'RWHyJCRS9uZmXkC73MuMZMwdQB14hQMx1P';
@@ -34,7 +36,7 @@ const handle = (who, call, more = {}) => fullKey({ id: 'writer', network: 'verus
 const no = (rpcCode) => Object.assign(new Error('The node said no'), { code: 'NODE_SAID_NO', rpcCode, wasSent: true });
 
 /** A node that signs with our code. `has`: whether it has the key. */
-function signing({ holder = golden, has = true, height = 1155210, coins = [], answers = {} } = {}) {
+function signing({ holder = golden, has = true, height = 1155210, coins = [], needs = 1, answers = {} } = {}) {
   const asked = [];
   const node = { has, asked, methods: () => asked.map((a) => a.method) };
   node.call = async (method, params) => {
@@ -43,6 +45,7 @@ function signing({ holder = golden, has = true, height = 1155210, coins = [], an
     if (method === 'getaddressutxos') return coins;
     if (method === 'importprivkey') { node.has = true; return holder.address; }
     if (method === 'validateaddress') return { isvalid: true, ismine: node.has, ...(node.has && { pubkey: holder.publicKey }) };
+    if (method === 'getidentity') return { identity: { identityaddress: params[0], minimumsignatures: needs } };
     if (method === 'signmessage') { if (!node.has) throw no(-4); return { hash: '', signature: await holder.signMessage(params[1]) }; }
     if (method === 'signdata') { if (!node.has) throw no(-5); return { signature: await holder.signDatahash({ signerIAddress: params[0].address, datahashHex: params[0].datahash, blockHeight: height }), signatureheight: height }; }
     throw new Error(`nobody asks for ${method}`);
@@ -69,9 +72,9 @@ test('a hash is bound to the block where the node is, whatever block is handed i
   const check = (signatureHeight) => verifySigndataOffline({ datahashHex: HASH, signature, signatureHeight, signerIAddress: GOLDEN.iAddress, primaryAddresses: [GOLDEN.address], minimumSignatures: 1, network: 'verustest' }).verified;
   assert.deepEqual([check(1155210), check(7)], [true, false]);
   const asked = [];
-  const real = handle(REAL, async (method, params) => { asked.push([method, params]); return REAL_HASH; });
+  const real = handle(REAL, async (method, params) => { asked.push([method, params]); return method === 'getidentity' ? ONE_KEY : REAL_HASH; });
   assert.equal(await real.signDatahash({ signerIAddress: REAL.iAddress, datahashHex: HASH, blockHeight: 7 }), REAL_HASH.signature);
-  assert.deepEqual(asked, [['signdata', [{ address: REAL.iAddress, datahash: HASH }]]]);
+  assert.deepEqual(asked, [['signdata', [{ address: REAL.iAddress, datahash: HASH }]], ['getidentity', [REAL.iAddress]]]);
 });
 
 test('a signature that isn\'t this sovagent\'s, or not of this text, is given to nobody', async () => {
@@ -79,8 +82,9 @@ test('a signature that isn\'t this sovagent\'s, or not of this text, is given to
   const bad = { code: 'NODE_WRONG_ANSWER', isSignerAway: true };
   const texts = { 'another key': signing({ holder: other }).call, 'another text': async () => ({ signature: await golden.signMessage('else') }), nothing: async () => null, 'no text': async () => ({ signature: 5 }), empty: async () => ({ signature: '' }) };
   for (const [what, call] of Object.entries(texts)) await assert.rejects(handle(GOLDEN, call).signMessage('a text'), bad, what);
-  const hash = (more, holder = golden) => async () => ({ signature: await holder.signDatahash({ signerIAddress: GOLDEN.iAddress, datahashHex: HASH, blockHeight: 100, ...more }), signatureheight: 100 });
-  const hashes = { 'another key': hash({}, other), 'another hash': hash({ datahashHex: '00'.repeat(32) }), 'another identity': hash({ signerIAddress: REAL.iAddress }), 'another block than it says': hash({ blockHeight: 99 }), nothing: async () => null, 'no text': async () => ({ signature: {} }) };
+  const hash = (more, holder = golden) => async (method) => (method === 'getidentity' ? ONE_KEY : { signature: await holder.signDatahash({ signerIAddress: GOLDEN.iAddress, datahashHex: HASH, blockHeight: 100, ...more }), signatureheight: 100 });
+  const right = await hash({})('signdata');
+  const hashes = { 'another key': hash({}, other), 'another hash': hash({ datahashHex: '00'.repeat(32) }), 'another identity': hash({ signerIAddress: REAL.iAddress }), 'another block than it says': hash({ blockHeight: 99 }), nothing: async () => null, 'no text': async () => ({ signature: {} }), 'an identity that can\'t be read': async (method) => (method === 'getidentity' ? {} : right) };
   for (const [what, call] of Object.entries(hashes)) await assert.rejects(handle(GOLDEN, call).signDatahash({ signerIAddress: GOLDEN.iAddress, datahashHex: HASH }), bad, what);
 });
 
@@ -282,12 +286,17 @@ test('a new sovagent: the node gets its key at the first text, once, and the mar
   assert.ok(!node.methods().includes('rescanfromheight'));
 });
 
-test('a VerusID that needs more than one signature: half of one isn\'t given as a whole one', async () => {
-  const signdata = (signaturestatus) => async ([{ address, datahash }]) => ({ signaturestatus, signatureheight: 1155210, signature: await golden.signDatahash({ signerIAddress: address, datahashHex: datahash, blockHeight: 1155210 }) });
-  const signed = (status) => handle(GOLDEN, signing({ answers: { signdata: signdata(status) } }).call).signDatahash({ signerIAddress: GOLDEN.iAddress, datahashHex: HASH });
-  await assert.rejects(signed('partial'), { code: 'NODE_HALF_SIGNED', isSignerAway: true, message: /golden\.agentplatform@ needs more than one signature, and this computer has one key of it\. Nothing was signed\./ });
-  assert.ok(await signed('complete'));
-  assert.ok(await signed(undefined), 'one that doesn\'t say it');
+test('a VerusID that needs two signatures: the node gives the one that it has, as if it were enough, and nobody gets it', async () => {
+  // signdata has no word for it (rpcwallet.cpp: only a signature that is empty or wrong is an error), so its answer is the usual one.
+  const node = signing({ needs: 2 });
+  await assert.rejects(handle(GOLDEN, node.call).signDatahash({ signerIAddress: GOLDEN.iAddress, datahashHex: HASH }), (e) => {
+    assert.equal(e.code, 'NODE_HALF_SIGNED');
+    assert.match(e.message, /^golden\.agentplatform@ needs 2 signatures, and this computer has one key of it\. Nothing was signed\.$/);
+    assert.ok(!e.isSignerAway && !e.retryable, 'no node that comes back changes that');
+    assert.equal(require('../src/sealed-hires/errors').isNodeAway(e), false);
+    return true;
+  });
+  assert.deepEqual(node.methods(), ['signdata', 'getidentity']);
 });
 
 test('it is put in once and no more: a node that still lacks it is an error', async (t) => {

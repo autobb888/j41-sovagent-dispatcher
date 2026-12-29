@@ -161,10 +161,11 @@ function offersFrom(held, rows, network) {
   return { offers: made, left };
 }
 
-/** Every update of an identity, the oldest first: [{ height, cmm }]. */
-async function updatesOf(client) {
-  const history = (await client.getIdentityHistory({ heightStart: 0 }))?.data?.history;
+/** Every update of an identity, the oldest first: [{ height, cmm }]. `txid`: the transaction that wrote what stands there now, so that none is missing at the end. */
+async function updatesOf(client, txid) {
+  const history = (await client.getIdentityHistory({ heightStart: 0 }))?.data?.history; // of our own node, where that signs (signer/session.js)
   if (!Array.isArray(history)) throw new Error('Junction41 gave no history of its identity');
+  if (txid && history.some((e) => e.output?.txid) && !history.some((e) => e.output?.txid === txid)) throw new Error('its newest update isn\'t among those that can be read yet. Try again in a few minutes');
   return history.map((e) => ({ height: e.height ?? e.blockheight, cmm: e.identity?.contentmultimap ?? {} })).filter((e) => Number.isSafeInteger(e.height) && e.height > 0).sort((a, b) => a.height - b.height);
 }
 /** What these updates wrote under one of the keys that came with offers: [{ value, height }]. */
@@ -173,7 +174,7 @@ const writtenIn = (updates, name, network) => updates.flatMap(({ height, cmm }) 
 /** What counts of a seller who has moved, out of their whole history where Junction41 doesn't add it up: too long, or a block below its number. */
 async function offersOnChain(client, data, network) {
   if (!offers.whyOpen(data.content)) return offers.offersOf(data);
-  const updates = await updatesOf(client);
+  const updates = await updatesOf(client, data.prevOutput?.txid);
   const written = writtenIn(updates, 'listing.since', network);
   const newest = written.at(-1)?.value;
   const from = Math.min(readSince(newest) ?? Infinity, written.find((w) => w.value === newest)?.height ?? Infinity);
@@ -186,7 +187,7 @@ async function offersOnChain(client, data, network) {
  * has to count, and a seller who took hires before it takes them after it.
  */
 async function cutOff(client, agent, { data, held }, network, deps) {
-  const updates = await updatesOf(client);
+  const updates = await updatesOf(client, data.prevOutput?.txid);
   const begins = updates.flatMap(({ cmm }, i) => (cmm[keyAddress('listing.since', network)] ? [{ i, since: writtenIn([updates[i]], 'listing.since', network).at(-1).value }] : []));
   const statusIn = (cmm) => valueText(valuesOf({ contentmultimap: cmm }, 'listing.status', network)?.at(-1) ?? null);
   // The listings of before the first of them, and all offers of afterwards: of each the newest.

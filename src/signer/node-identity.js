@@ -12,6 +12,8 @@ const { IDENTITY_EXPIRY_DELTA, asHex, assertIsPrimary, coinsForFee, decodeIdenti
 const { labelOf } = require('../key-names');
 const { AWAY, asking, inCoins, isOrdinary, isSameOthers, noKey, parentsOf, readOutput, readTransaction, sumOf } = require('./ask-node');
 
+const WITH_WAITING = -1; // the height: what no block has yet counts too
+const NOT_FOUND = -5; // "Identity not found"
 /** Change that is this small goes to the fee. */
 const TOO_SMALL = 1000;
 
@@ -74,7 +76,7 @@ const countingIn = (content) => content && [content.since, (content.values ?? []
  * @returns {Promise<object>} the transaction that wrote it, as the node has it
  */
 async function holdState({ ask, who, identityData: { prevOutput, identity, content }, network }) {
-  const is = await ask('getidentity', [who]);
+  const is = await ask('getidentity', [who]).catch((e) => { if (e.code === 'NODE_SAID_NO' && e.rpcCode === NOT_FOUND) return null; throw e; });
   const tx = is?.txid === prevOutput.txid && is.vout === prevOutput.vout ? await ask('getrawtransaction', [is.txid, 1]) : null;
   const hex = tx?.vout?.find((o) => o.n === is.vout)?.scriptPubKey?.hex;
   if (!hex) throw refuse('NODE_IDENTITY_BEHIND', 'Your Verus node and Junction41 don\'t show the same state of this VerusID yet. Nothing was written. Try again in a few minutes.', AWAY);
@@ -82,7 +84,7 @@ async function holdState({ ask, who, identityData: { prevOutput, identity, conte
   const { name, contentmultimap } = ours.toJson();
   if (hex !== prevOutput.scriptHex) throw differs(name, partsOf(prevOutput.scriptHex, ours));
   if (!isReadOutRight(identity.contentmultimap, contentmultimap, { asNode: is.identity?.contentmultimap, network })) throw differs(name, [PARTS.contentmultimap]);
-  if (content && content.refused !== 'history_too_long') { // then none of them counts, and only a person's own move goes on
+  if (content && content.refused !== 'history_too_long') { // then none of them counts, and only a move or a renewal goes on, out of the node's own history (history.js)
     const own = await rpcChainSource({ network, rpc: { call: ask } }).getContentNow(who);
     if (!isSame(countingIn(content), countingIn(own))) throw differs(name, ['its offers']);
   }
@@ -117,6 +119,10 @@ async function writeThroughNode({ call, params, address, from, said = () => {} }
   const hex = await ask('updateidentity', [next, true, false, inCoins(plan.fee), from]);
 
   const tx = await readTransaction(ask, hex, wrong);
+  // It starts from what it knows last, and that may be a write of ours that no block has yet.
+  if (!tx.vin.some((i) => i.txid === prevOutput.txid && i.vout === prevOutput.vout) && (await ask('getidentity', [who, WITH_WAITING]))?.txid !== prevOutput.txid) {
+    throw refuse('NODE_WRITE_WAITS', 'An earlier write of this VerusID isn\'t in a block yet, and the next one has to start from it. Nothing was written. Try again in a few minutes.', { retryable: true });
+  }
   // Without coins it doesn't say no either, and nobody would pay the fee. `isFundingFailure` (inbox-deadletter.js) goes by these words.
   if (tx.vin.length === 1) throw new Error(`Insufficient funds: your Verus node sees no coins at ${from} that can pay the fee of ${inCoins(plan.fee)}. Nothing was written.`);
   const parents = await parentsOf(ask, tx.vin, { [before.txid]: before });

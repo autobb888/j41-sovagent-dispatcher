@@ -192,6 +192,8 @@ function classifyInboxFailure(err) {
   if (err?.isSignerAway === true) return 'transient';
   // Junction41 gave another state of the VerusID than the chain has (src/signer/node-identity.js): no item is at fault. Each try is said in the log.
   if (err?.code === 'NODE_IDENTITY_DIFFERS') return 'transient';
+  // An earlier write of ours isn't in a block yet, or this one is with our own node and nobody else says that it has it (src/signer/send.js).
+  if (['NODE_WRITE_WAITS', 'NODE_ALONE'].includes(err?.code)) return 'contention';
 
   // Funding is checked FIRST, ahead of the TX_REJECTED branch, so that this
   // function and isFundingFailure() can never disagree. They did: an error whose
