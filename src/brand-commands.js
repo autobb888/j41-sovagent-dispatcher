@@ -52,8 +52,31 @@ async function withNoted(client, accounts) {
 /** The last line under accounts of which one or more isn't known. */
 const notKnown = (accounts) => (accounts.some((a) => a.warning === undefined) ? ['Junction41 didn\'t say of each of these accounts whether anything is noted about it.'] : []);
 
+/** A number out of an answer, as text. */
+const num = (n) => untrusted(n, 20);
+/** What was sold and bought. An older Junction41 doesn't say what was bought. */
+const hiresOf = (n) => `${num(n.jobs)} finished paid hires from ${num(n.buyers)} buyers, ${num(n.disputes)} with a dispute${n.bought === undefined ? '' : `, and ${num(n.bought)} bought`}`;
+const starsOf = ({ average, reviewCount }) => (average === null ? 'No stars yet.' : `${num(average)} of 5 stars from ${num(reviewCount)} ${reviewCount === 1 ? 'review' : 'reviews'}.`);
+/** The line of one account's own numbers and stars, or none: an older Junction41 doesn't send them. */
+function ownLine(a, its) {
+  if (a?.numbers === undefined) return [];
+  return [`${a.numbers ? `${hiresOf(a.numbers)}.` : `${its} numbers come with the next daily count.`}${a.publicRating ? ` ${starsOf(a.publicRating)}` : ''}`];
+}
+
+/** Everything about a brand, with all its members: Junction41 sends them page after page. */
+async function wholeBrand(client, brand) {
+  const { data, nextCursor } = await asked(() => client.getBrand(brand, { limit: 100 }));
+  const members = [...data.members];
+  for (let cursor = nextCursor; cursor;) {
+    const page = await asked(() => client.getBrand(brand, { limit: 100, cursor }));
+    members.push(...page.data.members);
+    cursor = page.nextCursor;
+  }
+  return { ...data, members };
+}
+
 /** The page of a brand. */
-async function showLines(client, { data }) {
+async function showLines(client, data) {
   const [b, ...others] = await withNoted(client, [data, ...data.members, ...data.formerMembers]);
   const [members, former] = [others.slice(0, data.members.length), others.slice(data.members.length)];
   const own = b.profile?.name;
@@ -62,10 +85,11 @@ async function showLines(client, { data }) {
     marked(`${own ? `${untrusted(own, 100)}: ` : ''}${account(b)}`, b.warning),
     ...(b.profile?.tagline ? [`  ${untrusted(b.profile.tagline, 200)}`] : []),
     ...(b.state === 'revoked' ? ['  This VerusID is revoked, so no account belongs to it.'] : b.state === 'part_of_another' ? ['  It belongs to another brand itself, so no account belongs to it.'] : []),
-    `  ${n ? `${n.jobs} finished paid hires from ${n.buyers} buyers, ${n.disputes} with a dispute, as of ${day(n.asOf)}. All its accounts together.` : 'Not counted yet: the numbers come once a day.'}`,
+    `  ${n ? `${hiresOf(n)}, as of ${day(n.asOf)}. All its accounts together.` : 'Not counted yet: the numbers come once a day.'}`,
+    ...(b.state === 'active' ? ownLine(b.main, 'its') : []).map((line) => `  The main account by itself: ${line}`),
     ...(b.checked?.says ?? []).map((line) => `  ${untrusted(line, 300)}`),
     ...(b.memberCount ? ['', `Accounts that belong to it (${b.memberCount}):`] : []),
-    ...members.map((m) => marked(`  ${account(m)}  since ${day(m.from)}`, m.warning)),
+    ...members.flatMap((m) => [marked(`  ${account(m)}  since ${day(m.from)}`, m.warning), ...ownLine(m, 'Its').map((line) => `    ${line}`)]),
     ...(former.length ? ['', 'Left in the last 90 days:'] : []),
     ...former.map((m) => marked(`  ${account(m)}  ${day(m.from)} to ${day(m.until)}`, m.warning)),
     ...notKnown([b, ...others]),
@@ -106,13 +130,8 @@ async function effectOf({ client, network, own, named, as }) {
 }
 const saysOf = (e) => e.says.map((line) => `  ${untrusted(line, 400)}`);
 
-/** The offer in the inbox that is meant: { item, value, link }. */
-async function offerFor({ client, network, own, which }) {
-  const items = (row(await client.getInbox('pending', 50, 'brand_link')) ?? []).filter((i) => i?.type === 'brand_link');
-  const meant = which ? items.filter((i) => i.id === which || i.senderVerusId === which) : items;
-  if (!meant.length) throw refuse('NO_OFFER', which ? `There is no open offer ${untrusted(which, 60)} for it. \`brand links\` shows them.` : 'No brand asks to link it now. The main account offers it first: j41-dispatcher brand offer <sovagent> <account>.');
-  if (meant.length > 1) throw refuse('WHICH_OFFER', `There are ${meant.length} open offers. Name one: ${meant.map((i) => `${untrusted(i.id, 60)} of ${untrusted(i.senderVerusId, 40)}`).join(', ')}`);
-  const [item] = meant;
+/** What an offer (an item of the inbox) holds, once it is sure that its main account signed it for this one and that there is time to write it: { item, value, link }. */
+async function rightOffer({ client, network, own, item }) {
   const wrong = (why) => { throw refuse('OFFER_NOT_RIGHT', `This offer isn't right: ${why}. Nothing was written.`); };
   const value = item.vdxfData?.[keyAddress('brand.link', network)];
   const read = readBrandLink(value);
@@ -128,19 +147,31 @@ async function offerFor({ client, network, own, which }) {
   return { item, value, link };
 }
 
+/** The offer in the inbox that is meant, checked. */
+async function offerFor({ client, network, own, which }) {
+  const items = (row(await client.getInbox('pending', 50, 'brand_link')) ?? []).filter((i) => i?.type === 'brand_link');
+  const meant = which ? items.filter((i) => i.id === which || i.senderVerusId === which) : items;
+  if (!meant.length) throw refuse('NO_OFFER', which ? `There is no open offer ${untrusted(which, 60)} for it. \`brand links\` shows them.` : 'No brand asks to link it now. The main account offers it first: j41-dispatcher brand offer <sovagent> <account>.');
+  if (meant.length > 1) throw refuse('WHICH_OFFER', `There are ${meant.length} open offers. Name one: ${meant.map((i) => `${untrusted(i.id, 60)} of ${untrusted(i.senderVerusId, 40)}`).join(', ')}`);
+  return rightOffer({ client, network, own, item: meant[0] });
+}
+
 /**
- * One run of `brand`. `other`: the brand, account or offer that is meant. `isWritten(name)`: whether that key is in use yet. Throws what went wrong.
+ * One run of `brand`. `other`: the brand, account or offer that is meant. `isWritten(name)`: whether that key is in use yet. `here`: the accounts of this
+ * dispatcher, for `offer --all` (brand-all.js). Throws what went wrong. False: not everything that was asked for is done.
  * @param {{action: string, other?: string, options?: {all?: boolean}, sovagent?: string, client: object, key?: object, network?: string,
- *   expiryForIdentity?: Function, cost?: string, say: (line: string) => void, confirm?: (question: string) => Promise<boolean>, isWritten?: (name: string) => boolean}} o
+ *   expiryForIdentity?: Function, cost?: string, say: (line: string) => void, confirm?: (question: string) => Promise<boolean>, isWritten?: (name: string) => boolean, here?: object}} o
  */
-async function runBrand({ action, other, options = {}, sovagent, client, key, network, expiryForIdentity, cost, say, confirm, isWritten = isKeyWritten }) {
+async function runBrand({ action, other, options = {}, sovagent, client, key, network, expiryForIdentity, cost, say, confirm, isWritten = isKeyWritten, here }) {
   const tell = (lines) => lines.forEach((line) => say(line));
-  if (action === 'show') return tell(await showLines(client, await asked(() => client.getBrand(other))));
+  if (action === 'show') return tell(await showLines(client, await wholeBrand(client, other)));
   if (action === 'links') {
     const { data } = await asked(() => client.myBrandLinks({ limit: 100 }));
     return tell(await linkLines(client, sovagent, { ...data, members: data.members.length ? await membersOf(client) : [] }));
   }
   if (!['brand.link', 'brand.ended'].every((name) => isWritten(name))) throw refuse('BRANDS_NOT_THERE', `${NOT_THERE} Nothing was signed or written.`);
+
+  if (action === 'offer' && options.all) return require('./brand-all').linkAll({ client, key, network, sovagent, expiryForIdentity, cost, say, confirm, here });
 
   const own = key.iAddress;
   /** One update with this one value under this key, after a yes. */
@@ -191,4 +222,4 @@ async function runBrand({ action, other, options = {}, sovagent, client, key, ne
   return say(`✅ Written (${await write('brand.ended', ended, 'End it?')}). It ends when 30 blocks are on top.`);
 }
 
-module.exports = { runBrand };
+module.exports = { account, asked, effectOf, membersOf, refuse, rightOffer, runBrand, saysOf, stateOf };

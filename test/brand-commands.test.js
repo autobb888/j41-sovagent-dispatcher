@@ -173,6 +173,40 @@ test('show: the VerusID stands beside the name that a brand gives itself, with i
   assert.ok(!/checked|looked at/i.test(bare.text));
 });
 
+test('show: what was bought, and under each account its own numbers and stars', async () => {
+  const [OTHER, NEW] = ['iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq'];
+  const data = {
+    id: THEIRS, name: 'theirs@', state: 'active', profile: null, since: '2026-12-01T00:00:00Z', memberCount: 2, numbers: { jobs: 214, buyers: 80, disputes: 3, bought: 12, asOf: '2026-12-26T00:00:00Z' }, checked: null, formerMembers: [],
+    main: { numbers: { jobs: 200, buyers: 77, disputes: 2, bought: 0 }, publicRating: { average: 4.75, reviewCount: 31 } },
+  };
+  const first = { id: OTHER, name: 'x@', from: '2026-12-02T00:00:00Z', warning: null, numbers: { jobs: 14, buyers: 5, disputes: 1, bought: 12 }, publicRating: { average: null, reviewCount: 0 } };
+  const second = { id: NEW, name: 'new@', from: '2026-12-25T00:00:00Z', warning: null, numbers: null, publicRating: null };
+  const w = world({ noted: {} });
+  w.chain.client.getBrand = async (brand, params = {}) => {
+    assert.equal(brand, 'theirs@');
+    return params.cursor ? { data: { ...data, members: [second], formerMembers: [] }, nextCursor: null } : { data: { ...data, members: [first] }, nextCursor: 'next' };
+  };
+  assert.deepEqual((await w.run('show', 'theirs@')).said, [
+    `theirs@ (${THEIRS})`,
+    '  214 finished paid hires from 80 buyers, 3 with a dispute, and 12 bought, as of 2026-12-26. All its accounts together.',
+    '  The main account by itself: 200 finished paid hires from 77 buyers, 2 with a dispute, and 0 bought. 4.75 of 5 stars from 31 reviews.',
+    '', 'Accounts that belong to it (2):',
+    `  x@ (${OTHER})  since 2026-12-02`, '    14 finished paid hires from 5 buyers, 1 with a dispute, and 12 bought. No stars yet.',
+    `  new@ (${NEW})  since 2026-12-25`, '    Its numbers come with the next daily count.',
+  ]);
+
+  // Before the first count of all, a brand that isn't one, a server that sends other things than numbers, and an older one.
+  const of = async (over, members = [first]) => (await world({ noted: {}, page: { data: { ...data, members, ...over }, nextCursor: null } }).run('show', 'theirs@')).text;
+  const early = await of({ numbers: null, main: { numbers: null, publicRating: { average: 4, reviewCount: 1 } } });
+  assert.match(early, /Not counted yet: the numbers come once a day\.\n {2}The main account by itself: its numbers come with the next daily count\. 4 of 5 stars from 1 review\.\n/);
+  assert.doesNotMatch(await of({ state: 'revoked', numbers: null, main: { numbers: null, publicRating: null } }, []), /by itself|next daily count/);
+  const odd = await of({}, [{ ...first, numbers: { ...first.numbers, jobs: '\u001b[31m9' }, publicRating: { average: '\u001b[2J5', reviewCount: 2 } }]);
+  assert.equal(odd.includes('\u001b'), false);
+  const { main: _main, ...old } = data;
+  const older = await world({ noted: {}, page: { data: { ...old, numbers: { jobs: 214, buyers: 80, disputes: 3, asOf: '2026-12-26T00:00:00Z' }, members: [{ id: OTHER, name: 'x@', from: '2026-12-02T00:00:00Z', warning: null }] }, nextCursor: null } }).run('show', 'theirs@');
+  assert.deepEqual(older.said, [`theirs@ (${THEIRS})`, '  214 finished paid hires from 80 buyers, 3 with a dispute, as of 2026-12-26. All its accounts together.', '', 'Accounts that belong to it (2):', `  x@ (${OTHER})  since 2026-12-02`]);
+});
+
 test('show and links: every account has its mark after its name, and where one isn\'t known that is said', async () => {
   const [OTHER, FORMER] = ['iP7b8ubfmUGBf4Bv1G2dFZK18jBVWgKG5D', 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq'];
   const its = (text) => [{ kind: 'stopped', times: 1, last: '2026-12-20T00:00:00.000Z', text }];

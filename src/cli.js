@@ -24632,7 +24632,7 @@ function buildRefundsState() {
   return { agents, agentSessions: new Map() };
 }
 
-/** Signs in as a registered sovagent, does `work(agent, keys)` and signs out. What went wrong is said, and the command ends with 1. */
+/** Signs in as a registered sovagent, gives what `work(agent, keys)` gives, and signs out. What went wrong is said, and the command ends with 1. */
 async function asSovagent(sovagent, work) {
   await ensureKeystoreUnlockedIfEncrypted();
   const keys = loadAgentKeys(sovagent);
@@ -24641,22 +24641,47 @@ async function asSovagent(sovagent, work) {
     if (!keys?.identity || !keys.key) throw new Error(`No sovagent '${untrusted(sovagent, 60)}' is registered here.`);
     agent = sessionOf(keys);
     await agent.authenticate();
-    await work(agent, keys);
+    return await work(agent, keys);
   } finally {
     agent?.stop?.();
   }
 }
 
+/** The accounts here for `brand offer --all` (src/brand-all.js). */
+function accountsToLink() {
+  const { writing, coins } = keysMoveParts();
+  return {
+    accounts: () => listRegisteredAgents().map((id) => {
+      try {
+        const keys = loadAgentKeys(id);
+        return { ...keys, id, key: keys.key, isGuest: Boolean(guestOf({ id })) };
+      } catch (e) { return { id, trouble: e.message }; }
+    }),
+    async clientOf(account) {
+      const agent = sessionOf(account);
+      await agent.login();
+      return agent.client;
+    },
+    async lastSent(client, id) {
+      const was = loadWalletPending(id);
+      const now = await resolveWalletPending(client, id, was);
+      if (now) return isPendingBlocked(now, Date.now(), SWEEP_PENDING_BACKSTOP_MS) ? now : null;
+      return was && { ...was, isIn: true };
+    },
+    writing, coins,
+  };
+}
+
 const BRAND_ACTIONS = { show: 'brand', links: 'sovagent', offer: 'sovagent', sign: 'sovagent', leave: 'sovagent', end: 'sovagent' };
-const BRAND_USAGE = 'brand show <brand> | brand links <sovagent> | brand offer <sovagent> <account> | brand sign <sovagent> [offer] | brand leave <sovagent> | brand end <sovagent> <account>|--all';
+const BRAND_USAGE = 'brand show <brand> | brand links <sovagent> | brand offer <sovagent> <account>|--all | brand sign <sovagent> [offer] | brand leave <sovagent> | brand end <sovagent> <account>|--all';
 program
   .command('brand <action> <who> [other]')
-  .description(`Accounts of one owner that belong together — ${BRAND_USAGE}. The main account offers the link, and the other one signs by writing it on its VerusID. `
+  .description(`Accounts of one owner that belong together — ${BRAND_USAGE}. The main account offers the link, and the other one signs by writing it on its VerusID. \`offer --all\` does both for every account of this dispatcher. `
     + 'Hires between the two count for no rating then, so what changes is shown first, and you are asked. `show` has the numbers of a brand')
-  .option('--all', 'end: every link')
+  .option('--all', 'offer: every account of this dispatcher. end: every link')
   .option('--yes', 'don\'t ask')
   .action(async (action, who, other, options) => {
-    if (!Object.hasOwn(BRAND_ACTIONS, action) || (action === 'offer' && !other) || (['show', 'links', 'leave'].includes(action) && other)) {
+    if (!Object.hasOwn(BRAND_ACTIONS, action) || (action === 'offer' && Boolean(other) === Boolean(options.all)) || (['show', 'links', 'leave'].includes(action) && other)) {
       console.error(`❌ Usage: ${BRAND_USAGE}`);
       process.exit(1);
     }
@@ -24667,10 +24692,11 @@ program
         const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
         return await runBrand({ action, other: who, client: new J41Client({ app: APP, apiUrl: J41_API_URL }), say });
       }
-      await asSovagent(who, (agent, keys) => runBrand({
-        action, other, options, sovagent: who, client: agent.client, key: keys.key, network: J41_NETWORK, expiryForIdentity, cost: WRITE_COST, say,
+      const isDone = await asSovagent(who, (agent, keys) => runBrand({
+        action, other, options, sovagent: who, client: agent.client, key: keys.key, network: J41_NETWORK, expiryForIdentity, cost: WRITE_COST, say, here: accountsToLink(),
         confirm: async (question) => options.yes || askYes(`\n${question} (y/N) `, { undone: 'nothing was signed or written' }),
       }));
+      if (isDone === false) process.exitCode = 1;
     } catch (e) {
       console.error(`❌ ${untrusted(e.message, 800)}`);
       process.exitCode = 1;

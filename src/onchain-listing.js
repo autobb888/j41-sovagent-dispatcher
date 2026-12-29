@@ -769,9 +769,10 @@ function serviceStatusOf(s) {
  * Read the identity, plan from exactly that read, and broadcast one identity update built from it (merge, never
  * clear). `plan(identityData)` returns a planner result; a refusal throws its code before any UTXO is read, and a
  * plan with nothing to write broadcasts nothing. A plan can name a smaller one (`ifTooLong`) for an identity that has no
- * room for it. Returns { written, txid, planned }, `planned` being the one that was written.
+ * room for it. `beforeSend(rawhex)` gets what is signed and checked, right before it goes out: an error after that is one of the sending. Returns
+ * { written, txid, planned }, `planned` being the one that was written.
  */
-async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confirm = null }) {
+async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confirm = null, beforeSend = null }) {
   const raw = await client.getIdentityRaw();
   const identityData = (raw && raw.data) || raw;
   let planned = plan(identityData);
@@ -807,6 +808,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   // unless everything this write does not own (the private address, primaries, authorities, flags, timelock, every
   // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
   verifyIdentityWrite({ identityData, iAddress: key.iAddress, txHex: rawhex, vdxfAdditions: additionsNow(), network: key.network });
+  await beforeSend?.(rawhex);
   const txResult = await client.broadcast(rawhex);
   const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
   return { written: true, txid, planned };
