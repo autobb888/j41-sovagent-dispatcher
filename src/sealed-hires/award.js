@@ -87,6 +87,11 @@ function createAward({ orders, client, me }) {
     return made;
   }
 
+  /** Of this bounty the applications whose order was signed here, and of which Junction41 hasn't said yet that they are hired. */
+  const unheardOf = (bounty) => (bounty.applications ?? []).map((a) => a.id).filter((applicantId) => {
+    try { const hire = orders.madeAs(idOf(bounty, applicantId)); return Boolean(hire) && !hire.jobId; } catch { return false; } // its keys aren't here: the same order can't go again
+  });
+
   /**
    * @param {object} o
    * @param {string} o.bountyId
@@ -95,7 +100,7 @@ function createAward({ orders, client, me }) {
    * @returns {Promise<{hired: object[], left: object[], open: object[]}|null>} `hired`: { applicant, jobId, isAgain? }; `left`: { applicant, code, message };
    *   `open`: Junction41 didn't say what became of them. Null: nobody agreed, and nothing was signed
    */
-  return async function award({ bountyId, applicantIds, agree }) {
+  async function award({ bountyId, applicantIds, agree }) {
     const chosen = [...new Set(applicantIds)];
     const bounty = await client().getBounty(bountyId);
     if (!bounty.line) throw new HireError('BOUNTY_HAS_NO_LINE'); // an order names the bounty by the hash of its line
@@ -138,7 +143,9 @@ function createAward({ orders, client, me }) {
     if (!await agree({ plans, left }) || !plans.length) return all.hired.length || all.open.length ? all : null;
     take(await send(bounty, await signAll(plans)));
     return all;
-  };
+  }
+
+  return { award, unheardOf };
 }
 
 module.exports = { createAward };

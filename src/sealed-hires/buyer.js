@@ -94,7 +94,7 @@ function createBuyer(o) {
     me,
     sealed,
     ...orders,
-    award: createAward({ orders, client, me }),
+    ...createAward({ orders, client, me }),
     ...reading,
     ...does,
     openDispute: open,

@@ -119,7 +119,7 @@ test('apply-bounty writes down the bounty and the listing before the application
 });
 
 test('the note stays when Junction41 says no, or its answer is lost: an application may be there all the same', () => {
-  for (const applyThrows of [{ message: 'You have already applied to this bounty', code: 'ALREADY_APPLIED', statusCode: 409 }, { message: 'fetch failed' }]) {
+  for (const applyThrows of [{ message: 'Bounty is no longer accepting applications', code: 'BOUNTY_CLOSED', statusCode: 400 }, { message: 'fetch failed' }]) {
     const { r, notes } = applyBounty(['b-7'], { services: [A], session: { verusId: 'iS' }, applyThrows });
     assert.equal(r.status, 1);
     assert.match(r.stderr, new RegExp(applyThrows.message));
@@ -133,5 +133,25 @@ test('nothing is sent or written for a bounty that can\'t be awarded, or that sa
     assert.equal(r.status, 1);
     assert.match(r.stderr, says);
     assert.deepEqual([notes, applies], [[], []]);
+  }
+});
+
+test('Junction41 has the application already: it is noted here, an award is taken now, and that is no failure', () => {
+  const no = (code, statusCode = 409) => ({ code, statusCode, message: `no: ${code}` });
+  const had = (more = {}) => ({ ...BOUNTY, applications: [{ id: 'x', applicant_verus_id: 'iOther', service_id: 'svc-z' }, { id: 'y', applicant_verus_id: 'iS', service_id: 'svc-a', ...more }] });
+  const go = (applyThrows, bounty = had()) => applyBounty(['b-7'], { services: [A], session: { verusId: 'iS' }, bounty, applyThrows });
+  for (const [e, bounty] of [[no('ALREADY_APPLIED')], [no('ALREADY_SELECTED'), had({ selected: true })], [no('BOUNTY_CLOSED', 400), had({ selected: true })]]) {
+    const { r, notes } = go(e, bounty);
+    assert.deepEqual([r.status, r.stderr], [0, ''], e.code);
+    assert.match(r.stdout, /✅ Noted here\. Junction41 had this application already, and an award of this bounty is taken now\./);
+    assert.deepEqual(notes.map((n) => [n.bountyId, n.listings.map((l) => l.serviceId)]), [['b-7', ['svc-a']]]);
+  }
+  const other = go(no('ALREADY_SELECTED'), had({ service_id: 'svc-b', selected: true }));
+  assert.equal(other.r.status, 1);
+  assert.match(other.r.stderr, /with another listing\. For that one: j41-dispatcher apply-bounty seller1 b-7 --service svc-b/);
+  for (const [e, bounty] of [[no('BOUNTY_CLOSED', 400)], [no('BOUNTY_CLOSED', 400), BOUNTY], [no('SELF_AWARD', 403)]]) {
+    const { r } = go(e, bounty);
+    assert.equal(r.status, 1, 'it isn\'t among the winners, so it didn\'t work');
+    assert.match(r.stderr, new RegExp(`❌ no: ${e.code}`));
   }
 });

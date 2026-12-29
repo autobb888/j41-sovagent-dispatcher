@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const { parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { bountyHash } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
 const { toApplyFor } = require('../src/bounty-notes');
-const { awardWinners, costLine, tooLongLine } = require('../src/bounty-award');
+const { awardWinners, costLine, tooLongLine, winnerChoices } = require('../src/bounty-award');
 const { createBuyerScene, SELLER, BUYER } = require('./helpers/sealed-buyer-scene');
 
 const OTHER = 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV';
@@ -64,11 +64,16 @@ for (const [name, stage] of [['the award never got there', 'before'], ['its answ
   test(`${name}: the same award again sends the same bytes, and there is one hire`, async (t) => {
     const s = await withBounty(t);
     s.j41.lie.answer = ({ path: p, stage: at }) => (p.endsWith('/select') && at === stage ? 'cut' : null);
-    await assert.rejects(s.award(), { code: 'AWARD_WAITS' });
+    const offered = () => { const { choices, unheard } = winnerChoices({ bounty: s.bounty, buyer: () => s.me }); return [choices.map((c) => c.value), unheard]; };
+    assert.deepEqual(offered(), [['select'], []]);
+    await assert.rejects(s.award(), { code: 'AWARD_WAITS', message: /Open the bounty in the menu again and ask what became of it/ });
     assert.equal(orders(s).length, 1);
     s.j41.lie.answer = null;
     s.me = s.makeBuyer(); // another run of the program
-    const jobs = await s.award();
+    assert.equal(s.bounty.applications[0].selected, stage === 'after');
+    assert.deepEqual(offered(), [stage === 'after' ? ['again'] : ['again', 'select'], ['one']], 'the menu has the way that the sentence names');
+    const jobs = await s.award({ applicantIds: winnerChoices({ bounty: s.bounty, buyer: () => s.me }).unheard });
+    assert.deepEqual(offered()[1], [], 'now it is known');
     assert.deepEqual([jobs, s.j41.jobs.size, orders(s).length], [[...s.j41.jobs.keys()], 1, 1]);
     assert.equal(new Set(selects(s).map((b) => JSON.stringify(b))).size, 1);
     assert.equal(s.buyer.byJob(jobs[0]).facts().to, SELLER);
@@ -217,6 +222,11 @@ test('the second of two can\'t be signed: the first doesn\'t go either, and noth
   s.me = s.makeBuyer({ sign: async (text) => { n += 1; if (n === 2) throw Object.assign(new Error('no'), { code: 'ELOCKED' }); return signedBy(BUYER, text); } });
   await assert.rejects(s.award({ applicantIds: ['one', 'three'] }), { code: 'ELOCKED' });
   assert.deepEqual([n, orders(s), selects(s)], [2, [], []]);
+});
+
+test('without sealed hires here the poster can still choose, and hears the reason then', () => {
+  const { choices, unheard } = winnerChoices({ bounty: { status: 'open', applications: [{ id: 'one', selected: false }] }, buyer: () => { throw new Error('not on mainnet yet'); } });
+  assert.deepEqual([choices.map((c) => c.value), unheard], [['select'], []]);
 });
 
 test('what a bounty costs is each winner\'s price and Junction41\'s part, to the last digit', () => {

@@ -29,6 +29,23 @@ function costLine({ amount, currency, winners }) {
     : `Each winner is paid ${amount} ${currency}, and Junction41 gets ${fee} ${currency} for each: ${all} ${currency} for ${winners} winners.`;
 }
 
+/**
+ * What the poster of this bounty can do about its winners, as choices of a menu. `buyer()`: the poster, as a buyer of sealed hires. Who was hired already isn't chosen
+ * again. But where the answer to an award was lost, Junction41 may show them as chosen and nobody here has their job: then the same orders can go once more.
+ */
+function winnerChoices({ bounty, buyer }) {
+  const waiting = (bounty.applications ?? []).filter((app) => !app.selected);
+  let unheard = [];
+  try { unheard = buyer().unheardOf(bounty); } catch { /* no sealed hires here: whoever chooses somebody hears why */ }
+  return {
+    waiting, unheard,
+    choices: [
+      ...(unheard.length ? [{ name: '  Ask what became of your award', value: 'again' }] : []),
+      ...(waiting.length && bounty.status === 'open' ? [{ name: '  Select winners', value: 'select' }] : []),
+    ],
+  };
+}
+
 /** Its title and its words go into the sealed order of each winner. '' where they fit, else what to say before it is posted. */
 function tooLongLine({ title, description }) {
   const has = bountyWords(title, description || title).length;
@@ -61,11 +78,11 @@ async function awardWinners({ buyer, agentId, bountyId, applicantIds, say, ask }
   });
   if (!is) return null;
   is.left.filter((one) => !named.has(one)).forEach(name);
-  for (const { applicant } of is.open) say(`  Junction41 didn't say what became of ${untrusted(applicant, 80)}. Award the same ones again to see it: nobody is hired twice.`);
+  for (const { applicant } of is.open) say(`  Junction41 didn't say what became of ${untrusted(applicant, 80)}. Open the bounty again and ask what became of the award: nobody is hired twice.`);
   for (const { applicant, jobId, isAgain } of is.hired) {
     say(`  ✅ ${untrusted(applicant, 80)}: job ${untrusted(jobId, 80)}${isAgain ? ', from the award before' : ''}. Pay once they have taken it: j41-dispatcher pay ${agentId} ${untrusted(jobId, 80)}`);
   }
   return is.hired.length ? is.hired.map(({ jobId }) => jobId) : null;
 }
 
-module.exports = { awardWinners, costLine, tooLongLine };
+module.exports = { awardWinners, costLine, tooLongLine, winnerChoices };

@@ -80,4 +80,16 @@ function buildBountyApplyMessage(bountyId, serviceId, applicantVerusId, timestam
   return `J41-BOUNTY-APPLY|Bounty:${bountyId}|Service:${serviceId}|Applicant:${applicantVerusId}|Ts:${timestamp}|I apply to claim this bounty with this listing.`;
 }
 
-module.exports = { resolveApplyListing, activeAgentListings, applicantsText, bountyLines, posterLines, withWarnings, buildBountyApplyMessage };
+/**
+ * Junction41 refused this application. Null where that says that there is none; else it has one of this sovagent already, and what counts now is the note of
+ * it here (bounty-notes.js): { isNoted } where that is of the same listing, or { listing } where Junction41 has another one.
+ * @param {{code?: string}} e @param {{applications?: object[]}} bounty @param {string} me - who applies @param {string} serviceId - with which listing
+ */
+function alreadyApplied(e, bounty, me, serviceId) {
+  const mine = bounty?.applications?.find((a) => (a.applicant_verus_id ?? a.applicantVerusId) === me);
+  if (!['ALREADY_APPLIED', 'ALREADY_SELECTED'].includes(e?.code) && !(e?.code === 'BOUNTY_CLOSED' && mine?.selected)) return null; // an award ends the bounty
+  const listing = mine?.service_id ?? mine?.serviceId;
+  return listing && listing !== serviceId ? { listing } : { isNoted: true };
+}
+
+module.exports = { alreadyApplied, resolveApplyListing, activeAgentListings, applicantsText, bountyLines, posterLines, withWarnings, buildBountyApplyMessage };

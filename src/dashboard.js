@@ -3721,12 +3721,16 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   console.log('\n  ═══ Bounty Detail ═══\n');
 
   let bounty;
+  let winners = null; // for its poster
   try {
     const agent = await createAgent(agentKeys);
     try {
       bounty = await agent.client.getBounty(bountyId);
       if (bounty.data) bounty = bounty.data;
       [bounty] = await withWarnings([bounty], accountWarnings());
+      if (agentKeys.iAddress && (bounty.poster_verus_id || bounty.posterVerusId) === agentKeys.iAddress) {
+        winners = require('./bounty-award.js').winnerChoices({ bounty, buyer: () => sealedBuyerFor(agentKeys.id, agent) });
+      }
     } finally { agent.stop(); }
   } catch (e) {
     console.log(`  Error: ${e.message}\n`);
@@ -3760,15 +3764,8 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   console.log('');
 
   // Build action menu based on context
-  const posterAddr = bounty.poster_verus_id || bounty.posterVerusId;
-  const isPoster = agentKeys.iAddress && posterAddr === agentKeys.iAddress;
-
-  const actionChoices = [];
-  const waiting = applications.filter((app) => !app.selected); // who was chosen before is hired already
-  if (isPoster && waiting.length > 0 && bounty.status === 'open') {
-    actionChoices.push({ name: '  Select winners', value: 'select' });
-  }
-  if (isPoster && (bounty.status === 'open' || bounty.status === 'active')) {
+  const actionChoices = [...(winners?.choices ?? [])];
+  if (winners && (bounty.status === 'open' || bounty.status === 'active')) {
     actionChoices.push({ name: '  Cancel bounty', value: 'cancel' });
   }
   actionChoices.push(new inquirer.Separator());
@@ -3777,7 +3774,32 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   const { action } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 10, name: 'action', message: 'Options:', choices: actionChoices }]);
   if (action === '__back') return;
 
+  /** Hires these applicants, or asks what became of the award of before, and says what came of it. */
+  async function hireWinners(applicantIds) {
+    try {
+      const agent = await createAgent(agentKeys);
+      try {
+        const jobs = await require('./bounty-award.js').awardWinners({
+          buyer: sealedBuyerFor(agentKeys.id, agent), agentId: agentKeys.id, bountyId, applicantIds, say: (line) => console.log(line),
+          ask: async (message) => (await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message, default: false }])).isYes,
+        });
+        if (!jobs) console.log('\n  Nobody was hired.');
+      } finally { agent.stop(); }
+    } catch (e) {
+      console.log(`\n  ❌ Failed: ${e.message}`);
+    }
+    console.log('');
+    await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
+  }
+
+  if (action === 'again') {
+    const { isYes } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message: 'Send the same orders once more? Nobody is hired twice, and you pay each after they have taken the job.', default: true }]);
+    if (!isYes) return;
+    await hireWinners(winners.unheard);
+  }
+
   if (action === 'select') {
+    const { waiting } = winners;
     for (const line of notSaidOf(waiting, (app) => untrusted(app.applicant_verus_id || app.applicantVerusId, 80))) console.log(`  ${line}`);
     // Checkbox to select winners
     const appChoices = waiting.map(app => ({
@@ -3796,20 +3818,7 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Hire ${selectedIds.length === 1 ? 'this one' : `these ${selectedIds.length}`}? You pay each after they have taken the job.`, default: false }]);
     if (!confirm) return;
 
-    try {
-      const agent = await createAgent(agentKeys);
-      try {
-        const jobs = await require('./bounty-award.js').awardWinners({
-          buyer: sealedBuyerFor(agentKeys.id, agent), agentId: agentKeys.id, bountyId, applicantIds: selectedIds, say: (line) => console.log(line),
-          ask: async (message) => (await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message, default: false }])).isYes,
-        });
-        if (!jobs) console.log('\n  Nobody was hired.');
-      } finally { agent.stop(); }
-    } catch (e) {
-      console.log(`\n  ❌ Failed: ${e.message}`);
-    }
-    console.log('');
-    await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
+    await hireWinners(selectedIds);
   }
 
   if (action === 'cancel') {

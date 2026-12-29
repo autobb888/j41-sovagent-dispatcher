@@ -3818,7 +3818,7 @@ function orderOpenHere(buyerAgentId, agent, jobId, partsOf = buyerParts) {
   const open = sealed.list().find((h) => h.role === 'buyer' && !h.jobId);
   if (!open) return null;
   const isAward = Boolean(sealed.open(open.ref)?.facts().bountyHash);
-  const again = isAward ? 'It is for a winner of a bounty of yours: award it to the same ones again in the dashboard' : 'Give the same hire command again, with its --request-id if it had one';
+  const again = isAward ? 'It is for a winner of a bounty of yours: open that bounty in the menu again and ask what became of the award' : 'Give the same hire command again, with its --request-id if it had one';
   return `An order that Junction41 can't read went out from here ${new Date(open.at).toISOString()}, and its number never came back. This job could be it, so nothing was paid. ${again}, and pay after that. If you don't want that order any more, take its folder away: ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires', open.ref)}`;
 }
 /** For the dashboard, where a bounty is awarded. */
@@ -9871,7 +9871,8 @@ program
     // One without a model that its job containers can use isn't ready (said above). It can still sell what needs none.
     const live = sellersOf(readyAgents).filter((a) => state.modelGone.get(a.id)?.isPart !== false);
     console.log(`Ready agents: ${live.length}\n`);
-    if (loadDispatcherConfig().seal) console.log('  [seal] in config.toml does nothing any more, because every hire of work is sealed now. You can take it out.\n');
+    if (takesOnlySealed()) console.log('  [seal] only = true in config.toml: no order of work that Junction41 can read is taken here. Hires that are open go on.\n');
+    else if (loadDispatcherConfig().seal) console.log('  [seal] in config.toml does nothing any more, because every hire of work is sealed now. You can take it out.\n');
 
     // What a newcomer needs between "started" and their first job: proof the
     // fleet is actually listed, the name a buyer would search for, and an
@@ -17613,9 +17614,12 @@ async function sealedHireRules(state, agentInfo, job, line) {
 const readableHiresOf = (state) => { state.readableHires ??= require('./readable-hires').createReadableHires({ dir: DISPATCHER_DIR }); return state.readableHires; };
 const versionOf = (client) => () => client.request('GET', '/v1/version');
 
-/** True for work whose order Junction41 can read and that came after the end of those: it is held, and nothing is begun for it. One from before is taken still. */
+/** `[seal] only = true`: this seller takes no work that Junction41 can read, whatever Junction41 says of it. */
+const takesOnlySealed = () => loadDispatcherConfig().seal?.only === true;
+
+/** True for work whose order Junction41 can read and that came after the end of those: it is held, and nothing is begun for it. One from before is taken still, unless this seller takes none. */
 async function heldAsReadable(state, agentInfo, job, client) {
-  if (!(await readableHiresOf(state).isTooLate(job, versionOf(client)))) return false;
+  if (!takesOnlySealed() && !(await readableHiresOf(state).isTooLate(job, versionOf(client)))) return false;
   const code = 'SEALED_ONLY';
   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code, message: require('./sealed-hires/errors').SENTENCES[code] }, job, paid: jobPaymentReady(job) });
   return true;
@@ -23112,7 +23116,7 @@ program
       process.exit(1);
     }
 
-    const { resolveApplyListing, buildBountyApplyMessage } = require('./bounty-apply.js');
+    const { alreadyApplied, resolveApplyListing, buildBountyApplyMessage } = require('./bounty-apply.js');
     const agent = sessionOf(keys);
     await agent.authenticate();
 
@@ -23129,16 +23133,25 @@ program
       sayWhoReads('apply-bounty', options, { say: (line) => console.log(`  ${line}`) });
       // An award is only taken with this note, so it is there before Junction41 hears of the application.
       const { createBountyNotes, toApplyFor } = require('./bounty-notes');
-      const bounty = toApplyFor(await agent._client.getBounty(bountyId));
-      await createBountyNotes(path.join(AGENTS_DIR, agentId)).note({ ...bounty, service: require('./order-facts').nameOnChain(services.find((s) => s.id === picked.serviceId)), serviceId: picked.serviceId });
+      const shown = await agent._client.getBounty(bountyId);
+      await createBountyNotes(path.join(AGENTS_DIR, agentId)).note({ ...toApplyFor(shown), service: require('./order-facts').nameOnChain(services.find((s) => s.id === picked.serviceId)), serviceId: picked.serviceId });
       const timestamp = Math.floor(Date.now() / 1000);
       const signature = await keys.key.signMessage(buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp));
-      const result = await agent._client.applyToBounty(bountyId, {
-        serviceId: picked.serviceId,
-        message: options.message,
-        signature,
-        timestamp,
-      });
+      let result;
+      try {
+        result = await agent._client.applyToBounty(bountyId, {
+          serviceId: picked.serviceId,
+          message: options.message,
+          signature,
+          timestamp,
+        });
+      } catch (e) {
+        const had = alreadyApplied(e, shown, session.verusId, picked.serviceId);
+        if (!had) throw e;
+        if (had.listing) throw new Error(`Junction41 has an application of ${agentId} for this bounty already, with another listing. For that one: j41-dispatcher apply-bounty ${agentId} ${bountyId} --service ${untrusted(had.listing, 60)}`);
+        console.log(`✅ Noted here. Junction41 had this application already, and an award of this bounty is taken now.`);
+        return;
+      }
       console.log(`✅ Applied to bounty ${bountyId} with listing ${picked.serviceId}: ${result.id || JSON.stringify(result)}`);
     } catch (e) {
       console.error(`❌ ${e.message}`);

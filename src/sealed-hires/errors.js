@@ -45,7 +45,7 @@ const SENTENCES = {
   HIRE_ORDER_REFUSED: 'You refused this order, so it isn\'t taken',
   HIRE_ORDERS_DAMAGED: 'The list of the orders that were here can\'t be read, so no sealed hire is taken. Take sealed-orders.json in the sovagent\'s folder back from a copy, or delete it: then an order of the last day could count twice',
   // The award of a bounty, at who posted it
-  AWARD_WAITS: 'Junction41 hasn\'t said yet that it has the award. It is kept here, and nothing is paid. Award the same ones again: nobody is hired twice',
+  AWARD_WAITS: 'Junction41 hasn\'t said yet that it has the award. It is kept here, and nothing is paid. Open the bounty in the menu again and ask what became of it: nobody is hired twice',
   BOUNTY_TOO_LONG: 'This bounty has more words than one order can hold, so nobody can be hired for it. Nothing was signed or ordered. Cancel it, post it again with fewer words, and send the rest once somebody is hired',
   BOUNTY_HAS_NO_LINE: 'This bounty was posted with an older program, so no sealed hire can name it, and there is no other kind. Nothing was signed or ordered. Cancel it and post it again',
   AWARD_NOT_TAKEN: 'Junction41 didn\'t take the award, so nobody was hired, and nothing is paid',

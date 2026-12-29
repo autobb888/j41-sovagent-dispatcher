@@ -416,6 +416,20 @@ test('every hire is sealed: one that Junction41 can read is taken when it was or
   assert.match(w.said.find((l) => l.includes(second.id.slice(0, 8)) && l.startsWith('[HIRE]')), /can be read by Junction41/);
 });
 
+test('`[seal] only = true`: no order that Junction41 can read is taken, though Junction41 still takes them or can\'t be asked, and however old it is', async (t) => {
+  const w = await world(t);
+  w.j41.sealedOnly = false;
+  fs.writeFileSync(configFile, '[seal]\nonly = true\n');
+  invalidateConfigCache();
+  const [first, second, third] = [w.newReadable(), w.newReadable({ order: { timestamp: Math.floor(Date.now() / 1000) + 3600 } }), w.newReadable({ bountyId: 'bounty-1' })];
+  const { job } = await w.buy();
+  await w.webhook('job.requested', first.id);
+  await w.webhook('bounty.awarded', third.id);
+  await w.poll();
+  await until(() => job.accepted);
+  assert.deepEqual([w.accepted, listHeldHires(w.state).map((h) => [h.jobId, h.code]).sort()], [[], [first, second, third].map((j) => [j.id, 'SEALED_ONLY']).sort()]);
+});
+
 test('while Junction41 still takes orders that it can read, so does this program', async (t) => {
   const w = await world(t);
   w.j41.sealedOnly = false;
