@@ -138,6 +138,7 @@ const {
   isPendingBlocked,
   txConfirmations,
 } = require('./wallet.js');
+const { insistOn, notWithNode } = require('./signer/not-with-node');
 const { permitFor } = require('./signer/permits');
 
 /**
@@ -7969,6 +7970,11 @@ program
       console.error('   Fix one of these:');
       console.error('     • Install Docker and switch back:  j41-dispatcher config --runtime docker');
       console.error('     • Development only, accepting no isolation:  j41-dispatcher start --dev-unsafe');
+    const never = RUNTIME === 'local' ? notWithNode(door, 'local') : null;
+    if (never && !(await needsNoWorker())) {
+      console.error(`\n❌ ${never.message}`);
+      process.exit(1);
+    }
       console.error('');
       console.error('   Local mode was most likely selected automatically by the installer because');
       console.error('   Docker was not found on this machine.');
@@ -10669,6 +10675,12 @@ program
       process.exit(1);
     }
     let feeSats = FEE_SATS;
+    const never = notWithNode(door, 'private');
+    if (never) {
+      if (options.json) process.stdout.write(`${JSON.stringify({ ok: false, ...never })}\n`);
+      else console.error(`❌ ${never.message}`);
+      process.exit(1);
+    }
     if (typeof options.fee === 'string') {
       const fee = parseVrscAmount(options.fee);
       if (!fee.ok) {
@@ -10919,6 +10931,8 @@ program
     try { keys = loadAgentKeys(agentId); }
     catch (error) {
       console.error(error.message);
+    const never = notWithNode(door, 'private');
+    if (never) finish({ ok: false, code: never.code, message: never.message });
       process.exit(1);
     }
     if (!keys || !keys.key || !keys.address) {
@@ -17406,7 +17420,7 @@ function sealedWorkersOf(state) {
   };
   const launcher = RUNTIME === 'docker'
     ? inContainers({ docker, image: JOB_IMAGE, home: crypto.createHash('sha256').update(DISPATCHER_DIR).digest('hex').slice(0, 16), hostConfig: jobHostConfig, settings })
-    : besideUs({ settings, isAllowed: () => Boolean(state._devUnsafe) });
+    : besideUs({ settings, isAllowed: () => { insistOn(door, 'local'); return Boolean(state._devUnsafe); } });
   const termsOf = (agentId, jobId) => {
     const { disputePolicy, agentMarkup } = termsFor(state, agentId, jobId);
     return { soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy, agentMarkup: agentMarkup || null };
@@ -21482,6 +21496,7 @@ async function startJobLocal(state, job, agentInfo) {
     console.error('  To use local mode for development ONLY:');
     console.error('    j41-dispatcher start --dev-unsafe');
     console.error('');
+  insistOn(door, 'local'); // `start` said it already; who signs, or what is sold, may have changed since
     console.error('  For production: switch to docker runtime:');
     console.error('    j41-dispatcher config --runtime docker');
     console.error('  ============================================================');

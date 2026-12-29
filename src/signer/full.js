@@ -18,6 +18,7 @@ const { AWAY, asking, noKey, satsOf } = require('./ask-node');
 const { writeThroughNode } = require('./node-identity');
 const { payThroughNode } = require('./node-payment');
 const { createPermits } = require('./permits');
+const { NOT } = require('./not-with-node');
 
 /** How long the node may take for a text, and for a payment or a write, with all that is asked for it. */
 const LIMITS = { text: 5_000, money: 30_000 };
@@ -26,7 +27,7 @@ const USUAL_FEE_SATS = 10_000; // the SDK's, where none is named
 
 const away = (code, message) => refuse(code, `${message} Nothing was signed.`, { isSignerAway: true });
 const wrongAnswer = (id) => away('NODE_WRONG_ANSWER', `Your Verus node gave a signature that isn't one of ${id}, and it wasn't used.`);
-const noPrivate = () => refuse('NODE_NO_PRIVATE', 'Private payments aren\'t possible with your Verus node yet: it would send one before anybody can check it. They work with light signing: j41-dispatcher signing light', { isSignerAway: true });
+const noPrivate = () => refuse(NOT.private.code, NOT.private.message, { isSignerAway: true });
 
 /**
  * @param {{id: string, address?: string, publicKey?: string, network: 'verus'|'verustest', iAddress?: string, identity?: string, role?: string, node: () => object|null,
