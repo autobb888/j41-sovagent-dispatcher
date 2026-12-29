@@ -82,7 +82,7 @@ const noKey = () => refuse('NODE_NO_KEY', 'The node doesn\'t have this key yet: 
 
 /**
  * Which coins the node must not pick by itself, from now on: those that `isKept` says, and `more`, which it may not know as locked yet. Asked anew before each
- * use: its locks are in its memory alone, and somebody may have started it again.
+ * use: its locks are in its memory alone, and somebody may have started it again. A payment names its coins, and those it takes locked or not.
  * @param {(coin: {txid: string, vout: number}) => boolean} isKept - of the ones that it holds locked now
  */
 async function setLocks(ask, isKept, more = []) {

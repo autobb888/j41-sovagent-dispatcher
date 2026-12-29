@@ -97,7 +97,7 @@ async function nodeWallet(t, { identities = () => [], coins = () => [], height =
       for (const { txid, voutnum } of list) {
         const c = coinAt(txid, voutnum);
         if (!c) throw no(-32602, 'Invalid or spent UTXO in UTXO list');
-        if (has >= need || !isSeen(c) || isLocked(c)) continue; // a locked coin stays, also when it is named
+        if (has >= need || !isSeen(c)) continue; // one that is locked is taken all the same, since it is named (tried with verusd 1.3.0-3)
         tx.addInput(Buffer.from(txid, 'hex').reverse(), voutnum, 0xffffffff);
         has += c.satoshis;
       }

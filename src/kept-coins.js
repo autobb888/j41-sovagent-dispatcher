@@ -53,9 +53,9 @@ const LEFT_OUT = new WeakMap();
 
 /** From now on the coins that this client lists are without the kept ones. `heightNow` is asked only where there is one in the list. */
 function withoutKept(client, heightNow) {
-  const all = client.getUtxos.bind(client);
+  const all = client.getUtxos;
   client.getUtxos = async (...a) => {
-    const answer = await all(...a);
+    const answer = await all.apply(client, a);
     if (!Array.isArray(answer?.utxos)) return answer;
     const any = keptCoins();
     if (!answer.utxos.some((u) => any.has(nameOf(u)))) return answer;

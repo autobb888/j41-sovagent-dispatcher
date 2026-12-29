@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const load = Module._load;
 Module._load = function stubbed(name, ...rest) {
   const real = load.call(this, name, ...rest);
-  if (name === '@junction41/sovagent-sdk/dist/index.js') return { ...real, J41Agent: class { async authenticate() {} stop() {} } };
+  if (name === '@junction41/sovagent-sdk/dist/index.js') return { ...real, J41Agent: class { client = {}; async authenticate() {} stop() {} } };
   if (name === '@junction41/sovagent-sdk/dist/onboarding/vdxf.js') return { ...real, removeAndRewriteVdxfFields: async () => {
     if (process.env.T_CHAIN === 'fail') throw new Error('no fee UTXO');
     if (process.env.T_DURING) fs.writeFileSync(process.env.T_FILE, process.env.T_DURING);
