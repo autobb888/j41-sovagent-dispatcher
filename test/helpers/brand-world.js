@@ -75,7 +75,7 @@ async function brandWorld(names) {
     return { id: o.id, brand: a.iAddress, member: member.iAddress, value: o.value, expiresAt: '2026-12-30T10:00:00.000Z' };
   }
 
-  /** What Junction41 says to the one that a link is about, src/brands/offers.ts. */
+  /** What Junction41 says to the one that a link is about. */
   function effect(a, named, as) {
     const other = by(named);
     if (!other || w.revoked.has(other.id)) throw fail(404, 'MEMBER_NOT_FOUND', 'There is no such VerusID, or it is revoked.');

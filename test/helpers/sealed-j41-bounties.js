@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Bounties of the stand-in for Junction41 (sealed-j41.js), as the backend's bounties.ts and hire-v1/bounty.ts have them from the release on in
+ * Bounties of the stand-in for Junction41 (sealed-j41.js), as Junction41 has them from the release on in
  * which every hire is sealed: posted with a signed line, awarded with one sealed order for each winner, open until it has all of them.
  * The same orders again are the same award. The balance isn't looked at, nor who controls whom.
  */
