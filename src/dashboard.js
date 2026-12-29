@@ -4302,7 +4302,7 @@ async function main() {
             console.log(`\n  ✅ Dispatcher started (PID ${child.pid})\n  Logs: tail -f ${DISPATCHER_LOG}\n`);
           } else if (_ready.reason === 'exit' && door.state().code === 'LIGHT_NOT_HERE') {
             const count = door.list().filter((id) => door.facts(id).hasKey).length;
-            console.log(`\n  ❌ Not started. ${require('./signer/light-package').whatIsMissing(count).replace(/\n/g, '\n  ')}\n     Nothing is lost. Hires that are open wait until you start again.\n`);
+            console.log(`\n  ${require('./signer/light-package').notStarted(count).replace(/\n/g, '\n  ')}\n`);
           } else if (_ready.reason === 'exit') {
             console.log(`\n  ❌ Dispatcher exited immediately (code ${_ready.code}).`);
             // F7 follow-up — local runtime now refuses to START (2.21.0), and this

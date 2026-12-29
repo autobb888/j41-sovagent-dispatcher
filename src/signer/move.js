@@ -23,6 +23,7 @@ const { lookBack, prove, putIn } = require('./into-node');
 const { FOLDER } = require('./light-package');
 const { readMark, writeMark } = require('./marks');
 const { filesWithKey, oldWallets, setAside } = require('./node-wallet-files');
+const { NOT } = require('./not-with-node');
 const { openWork } = require('./open-work');
 
 const STOP = 'j41-dispatcher ctl shutdown';
@@ -64,7 +65,8 @@ async function whileNothingIsOpen(all, chain, d) {
   throw refuse('SIGNING_OPEN', lines.join('\n   '));
 }
 
-const whileItRests = async (d, message) => { if (await d.runs()) throw refuse('SIGNING_RUNS', `${message} Stop it, then call this once more: ${STOP}`); };
+const runsNow = (message) => refuse('SIGNING_RUNS', `${message} Stop it, then call this once more: ${STOP}`);
+const whileItRests = async (d, message) => { if (await d.runs()) throw runsNow(message); };
 
 // ── to the node ──
 
@@ -116,7 +118,7 @@ const chainOf = (node) => ({
  */
 async function signFull(d, { isYes = false } = {}) {
   const { say, node } = d;
-  if (d.isLocal()) throw refuse('NODE_NO_LOCAL', 'Without containers a worker reads the key itself, and with your Verus node nobody may. Use containers (j41-dispatcher config --runtime docker), or light signing in a folder for trying things out.');
+  if (d.isLocal()) throw refuse(NOT.local.code, NOT.local.message);
   whileSettingCounts();
   const all = sovagentsOf(d);
   const goes = all.filter((s) => !s.isDone);
@@ -198,16 +200,24 @@ async function signLight(d, { isYes = false } = {}) {
   if (!isYes && await d.ask('Go on? (y/N) ') !== true) return 1;
   await d.light.fetch();
   say('✓ Our own signing code is here');
-  if (isInNode) {
-    await d.unlock();
-    if (isFull) {
+  const back = async () => {
+    if (isInNode) {
+      await takeOut(all, d);
+      for (const s of all) writeMark(s.dir, { state: 'light', isGiven: false });
+    }
+    d.save('light'); // after the marks: cut off in between, nobody signs
+  };
+  if (isInNode) await d.unlock();
+  if (isFull) {
+    // One that starts in the middle of this would wait for a node that doesn't come back, and couldn't sign for anybody. It looks for this, and `rests` for it.
+    const letGo = await d.holdStart();
+    if (!letGo) throw runsNow('Your dispatcher is starting just now.');
+    try {
       await whileNothingIsOpen(all, await d.chainWithoutNode(chainOf(d.node)), d);
       await rests();
-    }
-    await takeOut(all, d);
-    for (const s of all) writeMark(s.dir, { state: 'light', isGiven: false });
-  }
-  d.save('light'); // after the marks: cut off in between, nobody signs
+      await back();
+    } finally { letGo(); }
+  } else await back();
   say('\n✅ Our own code signs now. Start again: j41-dispatcher start');
   if (!isInNode) return 0;
 

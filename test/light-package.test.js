@@ -159,12 +159,12 @@ test('only this very file is run', (t) => {
 
 test('what is said where it is missing', (t) => {
   const { its, folder } = computer(t);
-  assert.throws(() => its.openLight({ count: 3 }), { message: `Your 3 sovagents sign with our own code ("light"), and that isn't part of the dispatcher any more.
-   The usual way now, a Verus node of your own signs:   j41-dispatcher signing full
-   Go on as before, our own code is fetched and signs:  j41-dispatcher signing light
+  assert.throws(() => its.openLight({ count: 3 }), { message: `Say who signs for your 3 sovagents from now on, because our own signing code isn't part of the dispatcher any more:
+   a Verus node of your own, the usual way:    j41-dispatcher signing full
+   or our own code as before, fetched for it:  j41-dispatcher signing light
    Nothing was signed.` });
   put(path.join(folder, '0.9.0', 'index.js'));
-  assert.match(its.whatIsMissing(1), /^Your sovagent signs with our own code \("light"\), and a newer one is needed\.\n/);
+  assert.match(its.whatIsMissing(1), /^Say who signs for your sovagent from now on, because a newer version of our own signing code is needed:\n/);
 });
 
 // ── the handles without it ───────────────────────────────────────────────────
@@ -192,7 +192,7 @@ test('without it a door lists, shows and makes sovagents, and each signature is 
     requestAccess: () => key.requestAccess({ sellerVerusId: 'x@', ephPub: '02' }), mintAccess: () => key.mintAccess({ request: {}, payload: {} }), usePermit: async () => key.usePermit(payment.outputs),
   };
   for (const [name, sign] of Object.entries(signs)) {
-    await assert.rejects(sign(), (e) => e.code === 'LIGHT_NOT_HERE' && e.isSignerAway === true && e.message.startsWith('Your 2 sovagents sign with our own code'), name);
+    await assert.rejects(sign(), (e) => e.code === 'LIGHT_NOT_HERE' && e.isSignerAway === true && e.message.startsWith('Say who signs for your 2 sovagents from now on'), name);
   }
   const { ok, code } = await key.signShieldedInputs({ hex: '00', prevouts: [] });
   assert.deepEqual([ok, code], [false, 'LIGHT_NOT_HERE']);
@@ -209,7 +209,7 @@ test('without it a command that pays says so, and nothing is asked, noted or sen
   const env = { J41_LIGHT_FETCHED: '1' };
   const { status, out } = await run(['pay', 'agent-1', JOB], { env });
   assert.equal(status, 1);
-  assert.match(JSON.stringify(out), /Your sovagent signs with our own code .*j41-dispatcher signing full.*j41-dispatcher signing light.*Nothing was signed\./);
+  assert.match(JSON.stringify(out), /Say who signs for your sovagent from now on.*j41-dispatcher signing full.*j41-dispatcher signing light.*Nothing was signed\./);
   assert.deepEqual([s.broadcasts, s.reported, everything(dir).filter((f) => !before.includes(f) && /pending|history|note/.test(f))], [[], [], []]);
   put(path.join(dir, 'light-signer', VERSION, 'index.js'));
   const paid = await run(['pay', 'agent-1', JOB], { env });

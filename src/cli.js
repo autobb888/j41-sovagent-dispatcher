@@ -7888,7 +7888,7 @@ program
     const light = require('./signer/light-package');
     const inLight = door.state().mode === 'light' ? listRegisteredAgents().length : 0;
     if (inLight && !light.hasLight()) {
-      console.error(`❌ Not started. ${light.whatIsMissing(inLight)}\n   Nothing is lost. Hires that are open wait until you start again.`);
+      console.error(light.notStarted(inLight));
       process.exit(1);
     }
     installEarlySignalHandlers(); // M4: until the real handlers are registered at the end of boot
@@ -8222,6 +8222,14 @@ program
       process.exit(1);
     }
     const earlyControlServer = boundControl.server;
+    // `signing light` is putting the node's keys away: until that is done nobody signs. It looks for this socket, and this looks for it.
+    const mayStart = await require('./signer/commands').holdStart(DISPATCHER_DIR);
+    if (!mayStart) {
+      console.error('❌ Not started. A command changes who signs just now (j41-dispatcher signing light). Start again when it is done.');
+      earlyControlServer.close();
+      process.exit(1);
+    }
+    mayStart();
     if (pidFileNamesContainerInit) {
       console.log(`  ${PID_FILE} named pid 1 (a dispatcher that ran as PID 1 of a container); nothing answers on its control socket, so it is gone.`);
     }
@@ -8275,6 +8283,7 @@ program
     const nodeGate = attachNode(() => running);
     await nodeGate.untilUp(NODE_WAIT_MS);
     console.log(door.state().line);
+    for (const line of require('./signer/move').whoCant({ door, agentsDir: AGENTS_DIR, network: J41_NETWORK })) console.log(`⚠️  ${line}`);
     console.log(`Agents: ${formatIdentitySummary(classifyIdentities(AGENTS_DIR))}`);
     for (const id of agents) {
       const saved = (() => { try { return loadSavedProfile(id); } catch { return null; } })();

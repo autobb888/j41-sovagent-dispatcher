@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { askLine, askYes } = require('../ask');
 const files = require('../disk-files');
+const { holdFile } = require('../file-lock');
 const { hasLocked } = require('../keys-migrate');
 const { dispatcherRuns } = require('../lock-leftovers');
 const { startSetup, stopSetup } = require('../node/background');
@@ -25,6 +26,9 @@ const { waitForNode } = require('./wait');
 /** Of `--light`, in each command that makes a key. */
 const LIGHT_HELP = 'Sign without a Verus node: our own code does it, which nobody outside has reviewed. Without it you are asked, once';
 const DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
+
+/** While somebody has this no dispatcher starts: for the moments in which nobody signs. Gives what ends it, or null while somebody else has it. */
+const holdStart = (dir) => holdFile(path.join(dir, 'no-start.lock'), { timeoutMs: 3000, staleMs: 2000 });
 
 /** Our own signing code, fetched where it isn't here yet. Only a person's own words lead here. */
 const getLight = async () => { if (!hasLight()) await fetchLight(); };
@@ -84,6 +88,7 @@ function movingParts({ door, isLocal, unlock, junction41, say = (line) => consol
     door, dir, agentsDir, root, network, node, say, isLocal, unlock, isTerminal: Boolean(process.stdin.isTTY),
     ask: (question) => askYes(question, { undone: 'nothing was changed', end: () => {} }),
     runs: () => dispatcherRuns(dir),
+    holdStart: () => holdStart(dir),
     isEncrypted: () => hasLocked(agentsDir, { isHireKeyHere: true }),
     hasNode: () => settings.readNote(root)?.isSetUp === true,
     room: roomFor({ root, network }),
@@ -155,4 +160,4 @@ function waitBefore(command, { door, stop }) {
   return nodeFor(need, { door }).catch(({ code, message }) => stop({ code, message }));
 }
 
-module.exports = { chooseHere, LIGHT_HELP, meanwhile, movingParts, needOf, NEEDS, nodeFor, waitBefore };
+module.exports = { chooseHere, holdStart, LIGHT_HELP, meanwhile, movingParts, needOf, NEEDS, nodeFor, waitBefore };

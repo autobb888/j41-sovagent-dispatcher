@@ -205,7 +205,7 @@ test('the command line, the menu and pay-jobs.js close it: with a node nothing o
       assert.deepEqual(tries, NONE_SIGN, `${name}, ${mode}: ${said}`);
       if (name === 'pay-jobs.js') {
         assert.equal(code, 1);
-        assert.match(said, mode === 'full' ? /^❌ Your own Verus node signs here/ : /^❌ Your sovagent signs with our own code .*\n.*j41-dispatcher signing full\n.*j41-dispatcher signing light\n {3}Nothing was signed\./);
+        assert.match(said, mode === 'full' ? /^❌ Your own Verus node signs here/ : /^❌ Say who signs for your sovagent from now on.*\n.*j41-dispatcher signing full\n.*j41-dispatcher signing light\n {3}Nothing was signed\./);
         assert.doesNotMatch(said, /Authenticated/);
       }
     }

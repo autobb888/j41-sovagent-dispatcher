@@ -14,12 +14,12 @@ const { scene, JOB } = require('./helpers/pay-scene');
 const { createStandin, until } = require('./helpers/standin-j41');
 
 const ID = 'aaaaaaaa-1111-4111-8111-111111111111';
-const BLOCK = `❌ Not started. Your 3 sovagents sign with our own code ("light"), and that isn't part of the dispatcher any more.
-   The usual way now, a Verus node of your own signs:   j41-dispatcher signing full
-   Go on as before, our own code is fetched and signs:  j41-dispatcher signing light
+const BLOCK = `❌ Not started. Say who signs for your 3 sovagents from now on, because our own signing code isn't part of the dispatcher any more:
+   a Verus node of your own, the usual way:    j41-dispatcher signing full
+   or our own code as before, fetched for it:  j41-dispatcher signing light
    Nothing is lost. Hires that are open wait until you start again.
 `;
-const SAYS_WHAT_TO_DO = /Your sovagent signs with our own code \("light"\), and that isn't part of the dispatcher any more\.[\s\S]*j41-dispatcher signing full[\s\S]*j41-dispatcher signing light[\s\S]*Nothing was signed\./;
+const SAYS_WHAT_TO_DO = /Say who signs for your sovagent from now on, because our own signing code isn't part of the dispatcher any more:[\s\S]*j41-dispatcher signing full[\s\S]*j41-dispatcher signing light[\s\S]*Nothing was signed\./;
 const NOT_HERE = { J41_LIGHT_FETCHED: '1' }; // as an installed dispatcher: the one of this checkout doesn't count
 
 /** What `fetchLight` leaves behind. */

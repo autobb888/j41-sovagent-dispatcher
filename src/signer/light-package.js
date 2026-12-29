@@ -50,13 +50,13 @@ function hasOlder() {
   try { return fs.readdirSync(folder()).some((name) => name !== LIGHT.version); } catch { return false; }
 }
 
-/** What to say where it is missing, three lines. `count`: how many sovagents wait for it. */
-function whatIsMissing(count = 1) {
-  const who = count === 1 ? 'Your sovagent signs' : `Your ${count} sovagents sign`;
-  return `${who} with our own code ("light"), and ${hasOlder() ? 'a newer one is needed' : 'that isn\'t part of the dispatcher any more'}.
-   The usual way now, a Verus node of your own signs:   j41-dispatcher signing full
-   Go on as before, our own code is fetched and signs:  j41-dispatcher signing light`;
-}
+/** What to do where it is missing, one sentence on three lines. `count`: how many sovagents wait for it. */
+const whatIsMissing = (count = 1) => `Say who signs for your ${count === 1 ? 'sovagent' : `${count} sovagents`} from now on, because ${hasOlder() ? 'a newer version of our own signing code is needed' : 'our own signing code isn\'t part of the dispatcher any more'}:
+   a Verus node of your own, the usual way:    j41-dispatcher signing full
+   or our own code as before, fetched for it:  j41-dispatcher signing light`;
+
+/** The same, where the dispatcher doesn't start without it. */
+const notStarted = (count) => `❌ Not started. ${whatIsMissing(count)}\n   Nothing is lost. Hires that are open wait until you start again.`;
 
 let opened = null;
 /**
@@ -112,4 +112,4 @@ async function fetchLight({ from = process.env.npm_config_registry || 'https://r
 /** Takes it away. A program that runs already keeps what it has loaded, and the door (index.js) lets none of that sign once the node does. */
 const dropLight = () => fs.rmSync(folder(), { recursive: true, force: true });
 
-module.exports = { FOLDER, LIGHT, hasLight, hasOlder, whatIsMissing, openLight, fetchLight, dropLight };
+module.exports = { FOLDER, LIGHT, hasLight, hasOlder, notStarted, whatIsMissing, openLight, fetchLight, dropLight };

@@ -46,7 +46,7 @@ async function freePorts(count) {
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
-  const st = { env: {}, jobs: new Map(), files: [], packages: [], chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, backendIsQuiet: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
+  const st = { env: {}, chainInfo: {}, jobs: new Map(), files: [], packages: [], chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, backendIsQuiet: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
   const buyer = newBuyer(); // signs every hire of addJob
   const { client: chainByJ41, nodeAnswer } = chainOf(buyer);
   let seq = 0;
@@ -64,7 +64,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   }
 
   const rpc = {
-    getChainInfo: () => chainByJ41.getChainInfo(),
+    getChainInfo: async () => ({ ...await chainByJ41.getChainInfo(), ...st.chainInfo }),
     getIdentityHistory: (who, [o]) => chainByJ41.getIdentityHistory(o),
     authenticate: () => ({}),
     connectChat: () => ({ seq }),
@@ -109,6 +109,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
 
   /** The Verus node of the testnet. It shows the payment of every hire, and of what was paid for more. */
   async function onChain(asked) {
+    if (asked.method === 'getblockhash') return { id: asked.id, result: st.chainInfo.settledBlock.hash, error: null };
     if (asked.method !== 'getrawtransaction') return nodeAnswer(asked);
     const [txid] = asked.params;
     const paid = [...st.jobs.values()].flatMap((j) => [[j.payment?.txid, j.amount, j], ...(j.extensions ?? []).map((e) => [e.agentTxid, e.amount, j])]);
@@ -143,6 +144,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       return send(200, event.message && !st.backendIsQuiet ? { message: `Answer to: ${event.message.content}` } : {});
     }
     if (req.url.endsWith('/chain')) return send(200, await onChain(JSON.parse(body)));
+    if (req.url.endsWith('/v1/tx/info')) return send(200, { data: await rpc.getChainInfo() }); // the setup of a node, which runs without the preload
     if (!req.url.endsWith('/rpc')) return send(404, { error: 'not here' });
     const { role, who, method, args } = JSON.parse(body);
     if (st.down) return send(503, { error: 'Service Unavailable' });
@@ -169,7 +171,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     const keys = generateKeypair('verustest');
     const d = path.join(dir, 'agents', a.id);
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(d, 'keys.json'), JSON.stringify({ identity: a.identity, iAddress: a.iAddress, address: keys.address, wif: keys.wif }), { mode: 0o600 });
+    fs.writeFileSync(path.join(d, 'keys.json'), JSON.stringify({ identity: a.identity, iAddress: a.iAddress, address: keys.address, pubkey: keys.pubkey, wif: keys.wif }), { mode: 0o600 });
     fs.writeFileSync(path.join(d, 'finalize-state.json'), JSON.stringify({ stage: 'ready' }), { mode: 0o600 });
     fs.writeFileSync(path.join(d, 'SOUL.md'), 'You write haiku.\n');
     const how = webhook ? { executor: 'webhook', executorUrl: `${url}/backend` } : {};
@@ -178,22 +180,27 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
   fs.writeFileSync(path.join(home, '.j41', 'dispatcher-security-initialized'), 'stand-in');
 
   const running = new Set();
-  /** Start a real dispatcher in this HOME. `out` grows with everything it and its workers print. */
-  async function start({ ready = true, places = maxConcurrent } = {}) {
+  /**
+   * Start a real dispatcher in this HOME. `out` grows with everything it and its workers print. `isBoxed`: its workers would be containers, and there is no
+   * Docker, so it can only take no hire. Who signs is kept from what is written there already.
+   */
+  async function start({ ready = true, places = maxConcurrent, isBoxed = Boolean(docker) } = {}) {
     const [healthPort, controlPort, egressPort] = await freePorts(3);
-    fs.writeFileSync(path.join(dir, 'config.toml'), [
+    const configFile = path.join(dir, 'config.toml');
+    const [signing = ''] = /^\[signing\][^[]*/m.exec(fs.existsSync(configFile) ? fs.readFileSync(configFile, 'utf8') : '') ?? [];
+    fs.writeFileSync(configFile, [
       '[platform]', `api_url = "${url}"`, 'network = "verustest"',
       '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${controlPort}`,
-      'require_finalize = false', `max_concurrent = ${places}`, `mode = "${docker ? 'docker' : 'local'}"`,
-      '[poll]', 'interval_ms = 1000', '',
+      'require_finalize = false', `max_concurrent = ${places}`, `mode = "${isBoxed ? 'docker' : 'local'}"`,
+      '[poll]', 'interval_ms = 1000', signing, '',
     ].join('\n'), { mode: 0o600 });
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: docker ? 'docker' : 'local', ...config }));
-    const child = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), 'start', ...(docker ? [] : ['--dev-unsafe'])], {
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: isBoxed ? 'docker' : 'local', ...config }));
+    const child = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), 'start', ...(isBoxed ? [] : ['--dev-unsafe'])], {
       cwd: home,
       detached: true, // its own process group, as under a service manager
       env: {
         PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: home,
-        ...(docker ? { J41_STANDIN_DOCKER: '1', J41_JOB_IMAGE: docker.image } : { J41_SIGNING_BROKER: '0' }),
+        ...(docker ? { J41_STANDIN_DOCKER: '1', J41_JOB_IMAGE: docker.image } : isBoxed ? {} : { J41_SIGNING_BROKER: '0' }),
         J41_STANDIN_URL: url, J41_STANDIN_AGENTS: JSON.stringify(recs), J41_EGRESS_PROXY_PORT: String(egressPort), ...st.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],

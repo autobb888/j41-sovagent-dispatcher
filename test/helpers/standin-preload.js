@@ -128,7 +128,7 @@ Module._load = function (rawRequest, parent, isMain) {
   if (request === 'child_process' && !realDocker) {
     const real = realLoad.call(this, request, parent, isMain);
     return { ...real, execFileSync: (file, args, ...rest) => {
-      if (file === 'docker') return '127.0.0.1\n';
+      if (file === 'docker') return args[0] === 'image' ? `${require('../../package.json').version}\n` : '127.0.0.1\n'; // the job image is of this version
       return real.execFileSync(file, args, ...rest);
     } };
   }

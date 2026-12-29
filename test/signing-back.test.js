@@ -77,6 +77,26 @@ test('the dispatcher runs: a sentence, and no file has changed, nothing was fetc
   assert.deepEqual([s.files(), s.wallet.isAway, s.mode], [before, false, 'full']);
 });
 
+test('no dispatcher can start while nobody signs, and it can again as soon as this ends, however it ends', async (t) => {
+  const s = await full(t);
+  const held = [];
+  const { stopNode, save } = s.d;
+  s.d.stopNode = async () => { held.push(s.isHeld); await stopNode(); };
+  s.d.save = (to) => { held.push(s.isHeld); save(to); };
+  assert.equal(await signLight(s.d, { isYes: true }), 0, s.text());
+  assert.deepEqual([held, s.isHeld], [[true, true], false]);
+
+  const broken = await full(t);
+  put(broken, `${DATA}/other.log`, `BDB${broken.keys.writer.wif}`);
+  await assert.rejects(signLight(broken.d, { isYes: true }), { code: 'NODE_KEEPS_KEY' });
+  assert.equal(broken.isHeld, false);
+
+  const starting = await full(t);
+  starting.isHeld = true;
+  await assert.rejects(signLight(starting.d, { isYes: true }), { code: 'SIGNING_RUNS', message: /^Your dispatcher is starting just now\. Stop it/ });
+  assert.deepEqual([starting.mode, starting.marks(), starting.events.includes('stop')], ['full', ['full', 'full'], false]);
+});
+
 test('the answer no, or no connection: nothing has changed, and the node signs on', async (t) => {
   const s = await full(t);
   const before = s.files();

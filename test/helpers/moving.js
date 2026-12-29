@@ -79,6 +79,7 @@ async function moving(t, sovagents, { mode = 'light' } = {}) {
     isLocal: () => s.isLocal, unlock: async () => event('unlock'), isEncrypted: () => s.isEncrypted, hasNode: () => s.hasNode, room: () => [],
     ask: async (q) => { s.asked.push(q); return typeof s.yes === 'function' ? s.yes(q) : s.yes; },
     runs: async () => s.runs,
+    holdStart: async () => { if (s.isHeld) return null; s.isHeld = true; return () => { s.isHeld = false; }; },
     choose: async (o) => { event('choose', JSON.stringify(o)); s.mode = o.isLight ? 'light' : 'full'; return s.mode; },
     nodeForMoney: async () => { event('node'); if (s.nodeFault) throw s.nodeFault; },
     stopNode: async () => { event('stop'); s.wallet.isAway = true; },
