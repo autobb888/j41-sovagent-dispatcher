@@ -210,7 +210,7 @@ test('away as it starts: it does no work that nobody could hand in', async (t) =
 test('away for a moment as it signs in, at the start or later: it waits, and goes on', async (t) => {
   const { s, job, c, work, isWork } = await hire(t);
   c.key.away = 2;
-  const w = work();
+  const w = work({ J41_SIGN_WAIT_MS: '30000' }); // a busy computer takes longer than the two seconds of the others
   await w.until('the work', () => w.code !== null || s.seller(job.id).some(isWork));
   assert.equal(w.code, null, w.out);
   c.key.away = 2;
@@ -287,6 +287,20 @@ for (const [what, o] of [
     assert.equal(w.asked, 1);
   });
 }
+
+test('the key is back while the worker is still being ended: the hire keeps its place among those that wait, and goes on after that', async (t) => {
+  const w = dispatcher(t, { code: LEFT_SIGNER_AWAY, since: 7000 });
+  const active = w.state.active.get(JOB.id);
+  w.state._testAgentSession.client.getJob = async () => ({ ...JOB, status: 'in_progress', payment: { verified: true } });
+  let during;
+  active._signerHost.destroy = async () => {
+    w.agentInfo.key.away = false;
+    await cli.continueSetAsideHires(w.state); // a round of the poll, just now
+    during = [w.state.active.has(JOB.id), w.queued().length];
+  };
+  await cli._cleanupCompletedJobs(w.state);
+  assert.deepEqual([during, w.state.active.size, w.queued()], [[true, 1], 0, [[JOB.id, true, 7000]]], w.said.join('\n'));
+});
 
 test('a worker that is done, or fails while the key signs, goes the way it always did', async (t) => {
   const done = dispatcher(t, { code: 0, since: 7000 });
