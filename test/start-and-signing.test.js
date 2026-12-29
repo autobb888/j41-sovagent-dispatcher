@@ -24,7 +24,7 @@ const NAME = { name: 'writer' };
 async function place(t) {
   const { iAddress } = identity(realIdentityData({}, testKey(), NAME));
   const s = await createStandin({ agents: [{ id: 'agent-1', identity: 'writer@', iAddress }] });
-  t.after(async () => { await s.cli('node', 'stop'); await s.close(); });
+  t.after(() => s.close());
   const { address } = s.read('agents/agent-1/keys.json');
   const data = realIdentityData({}, { address }, NAME);
   const wallet = await nodeWallet(t, { identities: () => [{ ...data, iAddress, registeredAt: 1000, height: 1000 }] });

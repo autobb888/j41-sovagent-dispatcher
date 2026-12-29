@@ -1,9 +1,12 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { socketOf } = require('../src/node/keeper');
 const { createService, unitText } = require('../src/node/service');
 
 const isUnix = process.platform !== 'win32';
@@ -67,6 +70,32 @@ test('one that ends without a fault isn\'t started again', { skip: !isUnix }, as
   await wait(100);
   assert.equal(ran().length, 1);
   assert.equal((await service.is()).hasGivenUp, false);
+});
+
+test('its folder is gone: the node is told to end, and nobody is left. A folder that was only moved changes nothing', { skip: !isUnix }, async (t) => {
+  const beside = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'node-svc-beside-')); // stays when the node's folder goes
+  const { root, file } = place(t, `echo $$ > ${beside}/pid\ntrap "echo ended >> ${beside}/said; exit 0" TERM\nwhile :; do sleep 0.05; done`);
+  const keeper = spawn(process.execPath, [require.resolve('../src/node/keeper'), root, JSON.stringify({ file, args: [], restartMs: 20, lookMs: 30 })], { cwd: root, stdio: 'ignore' });
+  const left = new Promise((r) => { keeper.once('exit', (code, signal) => r([code, signal])); });
+  t.after(async () => { keeper.kill('SIGTERM'); await left; fs.rmSync(beside, { recursive: true, force: true }); });
+  const pid = Number(await until(() => fs.existsSync(path.join(beside, 'pid')) && fs.readFileSync(path.join(beside, 'pid'), 'utf8').trim()));
+  const isThere = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+  const moved = `${root}-moved`;
+  fs.renameSync(root, moved);
+  await wait(300);
+  assert.deepEqual([isThere(), keeper.exitCode], [true, null]);
+  assert.equal((await createService({ root: moved, kind: 'process' }).is()).isActive, true, 'and it answers there');
+
+  // A new folder in its place has a keeper of its own by then, whose socket has to stay.
+  fs.mkdirSync(root, { mode: 0o700 });
+  const next = net.createServer((c) => c.resume().end('stopped\n')).listen(socketOf(root)); // it takes any word as `stop`, for the end of this test
+  t.after(() => new Promise((r) => { next.close(r); }));
+  fs.renameSync(moved, `${root}-old`);
+  fs.rmSync(`${root}-old`, { recursive: true, force: true });
+  assert.deepEqual(await Promise.race([left, new Promise((r) => { setTimeout(r, 8000, 'still there').unref(); })]), [0, null]);
+  assert.deepEqual([isThere(), fs.readFileSync(path.join(beside, 'said'), 'utf8')], [false, 'ended\n'], 'asked to end, not killed');
+  assert.deepEqual(fs.readdirSync(root), [path.basename(socketOf(root))]);
 });
 
 test('a program that isn\'t there: the start says so at once', { skip: !isUnix }, async (t) => {

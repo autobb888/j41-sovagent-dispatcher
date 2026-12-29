@@ -26,7 +26,8 @@ async function place(t, { answer, isQuick = true } = {}) {
   t.after(async () => { // before the folder goes
     if (!w.root) return;
     await stopSetup(w);
-    await new Promise((r) => { spawn(process.execPath, [CLI, 'node', 'stop'], { env: { ...process.env, ...w.verus.env, HOME: w.home, J41_NETWORK: 'verustest' }, stdio: 'ignore' }).on('close', r); });
+    const code = await new Promise((r) => { spawn(process.execPath, [CLI, 'node', 'stop'], { env: { ...process.env, ...w.verus.env, HOME: w.home, J41_NETWORK: 'verustest' }, stdio: 'ignore' }).on('close', r); });
+    if (fs.existsSync(w.root)) assert.equal(code, 0, 'its node runs on'); // without one there is nothing to stop, and it says so
   });
   w.npm = await registry(t, await good());
   // What Junction41 registers is on the node's chain too, a block after the key came in, with the money that it seeds.

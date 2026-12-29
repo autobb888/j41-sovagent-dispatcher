@@ -15,6 +15,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { spawn } = require('child_process');
 const { generateKeypair } = require('../../src/keygen');
+const { stopSetup } = require('../../src/node/background');
 const { newBuyer, signedJob, chainOf, BUYER } = require('./signed-hire');
 
 const SRC = path.resolve(__dirname, '..', '..', 'src');
@@ -43,7 +44,7 @@ async function freePorts(count) {
   return ports;
 }
 
-async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {} } = {}) {
+async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {}, toml = [] } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-standin-'));
   const dir = path.join(home, '.j41', 'dispatcher');
   const st = { env: {}, chainInfo: {}, jobs: new Map(), files: [], packages: [], chat: [], calls: [], prompts: [], backend: [], down: false, modelDelayMs: 0, modelHold: null, modelCut: false, modelSays: null, backendBad: false, backendIsQuiet: false, socketDown: false, asStrict: false }; // asStrict: work is taken only while the hire waits for it, and its time is noted
@@ -102,6 +103,11 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
     getDispute: (who, [id]) => st.jobs.get(id).dispute || null,
     getExtensions: (who, [id]) => st.jobs.get(id).extensions || [],
     approveExtension: (who, [id, ext]) => { st.jobs.get(id).extensions.find((e) => e.id === ext).status = 'approved'; return {}; },
+    requestMore: (who, [id, { amount, estimatedTokens }]) => {
+      const row = { id: `more-${st.calls.length}`, jobId: id, requester: who, status: 'pending', kind: 'extension', amount, estimatedTokens, createdAt: pgTime(Date.now()) };
+      (st.jobs.get(id).extensions ??= []).push(row);
+      return row;
+    },
     getMyServices: () => ({ data: [SERVICE] }), getAgentServices: () => ({ data: [SERVICE] }),
     confirmWorkerAttached: () => ({}), reportWorkerAttachFailed: () => ({}), submitAttestation: () => ({}),
     registerCanary: () => ({}), getCanaries: () => ({ data: [] }), deleteCanary: () => ({}),
@@ -192,7 +198,7 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       '[platform]', `api_url = "${url}"`, 'network = "verustest"',
       '[runtime]', `health_port = ${healthPort}`, `control_api_port = ${controlPort}`,
       'require_finalize = false', `max_concurrent = ${places}`, `mode = "${isBoxed ? 'docker' : 'local'}"`,
-      '[poll]', 'interval_ms = 1000', signing, '',
+      '[poll]', 'interval_ms = 1000', ...toml, signing, '',
     ].join('\n'), { mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ runtime: isBoxed ? 'docker' : 'local', ...config }));
     const child = spawn(process.execPath, ['-r', PRELOAD, path.join(SRC, 'cli.js'), 'start', ...(isBoxed ? [] : ['--dev-unsafe'])], {
@@ -274,8 +280,17 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       st.modelHold = null;
       for (const d of running) d.child.kill('SIGKILL');
       for (const p of this.workers()) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+      // A Verus node that a command set up runs on without any of them. After its folder is gone nobody could tell it to end, so that goes last.
+      const root = path.join(dir, 'verus', 'verustest');
+      let left = null;
+      if (fs.existsSync(root)) {
+        await stopSetup({ root });
+        const { code, out } = await cli('node', 'stop');
+        if (code !== 0) left = new Error(`the node of ${home} runs on: ${out}`);
+      }
       server.closeAllConnections();
       await new Promise((r) => server.close(r));
+      if (left) throw left;
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
