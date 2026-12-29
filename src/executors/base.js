@@ -156,7 +156,8 @@ class Executor {
    * Process an incoming chat message from the buyer.
    * Return the response string to send back.
    * @param {string} message - Sanitized buyer message
-   * @param {Object} meta - Message metadata (senderVerusId, jobId)
+   * @param {Object} meta - Message metadata (senderVerusId, jobId). `turn`: what began this run, the same again where it is gone through once more.
+   *   `isBuyers`: it is the order or a message of the buyer's, without files
    * @returns {Promise<string>} Response to send to buyer
    */
   async handleMessage(message, meta) {
@@ -298,6 +299,11 @@ class Executor {
    */
   setWorkspaceTools(tools, handler) {
     // Default: no-op (executor doesn't support tools)
+  }
+
+  /** The helpers of a sealed hire (worker-helpers.js). Only an executor that gives its model tools takes them. */
+  setHelpers(helpers) {
+    // Default: no-op
   }
 
   /**

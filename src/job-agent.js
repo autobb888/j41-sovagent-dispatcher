@@ -25,6 +25,7 @@ const {
 const { installSealedChatFallback, OUTBOX_NAME } = require('./chat-outbox');
 const sendBack = require('./send-back');
 const { isModelOutageText, isAnswer, isOwnLine, reworkAnswerUsable, holdOpenForModelOutage } = require('./model-outage');
+const { isQuiet } = require('./worker-helpers');
 const { hasWork, isOpen, tellNoWork } = require('./no-work');
 const { createSessionEndClock, parseEndsAt, runsToSessionEnd, armDelayMs, SESSION_PROBE_MS } = require('./session-end-clock');
 const { SealedDoor, printHere } = require('./sealed-door');
@@ -157,7 +158,7 @@ function isCannedWorkerLine(text) {
 }
 
 /** Did the model or the backend make this? Nothing else is delivered. */
-const isWork = (text) => isAnswer(text) && !isCannedWorkerLine(text);
+const isWork = (text) => isAnswer(text) && !isCannedWorkerLine(text) && !isQuiet(text);
 
 // A j41-seal-v1 frame is armor, not the hire answer.
 function isSealArmorMessage(message) {
@@ -1940,6 +1941,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }
   const idsWithWork = withWork.map((f) => files.idOf(f));
   const unansweredIds = resume ? resume.unanswered.map((m) => m.id) : [];
+  if (agent.helpers) executor.setHelpers?.(agent.helpers);
   await executor.init(job, agent, soulPrompt, {
     isReconnect: greeted,
     unansweredIds,
@@ -1954,6 +1956,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     firstWords = `${firstWords}\n\n${told.text}`;
     firstNote = told.note;
   }
+  const firstMeta = { jobId: job.id, senderVerusId: job.buyer, turn: answerJournal.FIRST_WORK, isBuyers: idsWithWork.length === 0 };
   /** The first work is answered, or it is over without an answer: so are the files that stood with it. */
   const firstIsOver = () => { journal?.answered(answerJournal.FIRST_WORK, ...idsWithWork); withWork = []; };
   const postFirst = async (reply) => { await postAnswer(answerJournal.FIRST_WORK, reply, { note: firstNote, also: idsWithWork }); withWork = []; };
@@ -1971,10 +1974,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       if (budgetWait.waiting()) { firstWorkWaits = true; break; }
       _answeringHire = true;
       try {
-        hireReply = await executor.handleMessage(firstWords, {
-          jobId: job.id,
-          senderVerusId: job.buyer,
-        });
+        hireReply = await executor.handleMessage(firstWords, firstMeta);
       } catch (e) {
         console.warn(`[CHAT] Hire answer failed: ${e.message}`);
         hireReply = '';
@@ -2047,7 +2047,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     // re-attaches"). Self-heal: un-pause + reconnect chat and serve it, mirroring
     // the 'reconnect' IPC path. In the normal long-pause flow the container is
     // already killed before any message arrives, so this only fires when stuck.
-    if (_paused) {
+    if (_paused && !msg.isHelpers) {
       console.log(`[RESUME] Buyer message while paused — self-reconnecting to serve (sender: ${msg.senderVerusId})`);
       _paused = false;
       _idleMessageSent = false;
@@ -2085,6 +2085,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
         const response = await answerWithinBudget(file?.text ?? buyerMessage, {
           senderVerusId: msg.senderVerusId,
           jobId: msg.jobId,
+          turn: msg.id, isBuyers: Boolean(msg.isBuyers),
         });
         if (response === null) return; // the hire ended while it waited: open for the next worker, if there is one
         if (_setAside.leaving) return; // too late for this worker: the next one answers it
@@ -2099,6 +2100,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
           console.warn('[CHAT] Model outage — the fallback line was not posted');
           agent.note?.('MODEL_AWAY');
           told = false;
+        } else if (msg.isHelpers && isQuiet(response)) {
+          console.log('[CHAT] Nothing that the buyer has to know now');
         } else {
           const parts = await postAnswer(msg.id, response, { note });
           console.log(`[CHAT] Agent: an answer of ${letters(response)}${parts > 1 ? ` [sent in ${parts} parts]` : ''}`);
@@ -2140,7 +2143,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
 
   if (firstWorkWaits) {
     messageQueue = messageQueue.then(async () => {
-      const reply = await answerWithinBudget(firstWords, { jobId: job.id, senderVerusId: job.buyer });
+      const reply = await answerWithinBudget(firstWords, firstMeta);
       if (reply === null || _setAside.leaving) return;
       if (isOutageReply(reply)) { _holdForModelOutage = true; hireBackoffLeft = HIRE_BACKOFF_TRIES; scheduleHireBackoff(); return; }
       if (checkCanaryLeak(reply)) {
@@ -2293,10 +2296,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       _answeringHire = true;
       _lastActivityAt = Date.now();
       _hireRetry = Promise.resolve()
-        .then(() => answerWithinBudget(firstWords, {
-          jobId: job.id,
-          senderVerusId: job.buyer,
-        }))
+        .then(() => answerWithinBudget(firstWords, firstMeta))
         .then(async (reply) => {
           if (reply === null) return; // the hire ended
           hireReply = reply || '';
@@ -2383,6 +2383,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     }
     if (budgetWait.waiting()) return; // it waits for the buyer, and that wait has its own end
     if (isFetching) return;
+    if (agent.helpers?.areAtWork) { _lastActivityAt = Date.now(); return; } // it waits for a part of the work
     const idleMs = Date.now() - _lastActivityAt;
     if (_idlePauseUnsupported) return;
     if (quietDeliverReady({
@@ -2484,8 +2485,11 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   let made = null;
   try { made = await executor.finalize(); } catch (e) { console.warn(`[DELIVERY] The seller's backend gave nothing at the end: ${e.message}`); }
   const last = lastAssistantText(executor);
-  const inTheChat = answers.text() || (isWork(last) ? last : '');
-  return { ...made, content: inTheChat || (made?.isMade ? made.content : ''), isUnsaid: !inTheChat };
+  const text = answers.text() || (isWork(last) ? last : '');
+  const content = text || (made?.isMade ? made.content : '');
+  // Nobody works on for a hire that is handed in. Where nothing was made nothing is, and the next worker still has its helpers.
+  const missing = agent.helpers && !_skipDelivery && hasWork(content, JOB_DIR) ? await agent.helpers.end() : '';
+  return { ...made, content: [content, missing].filter(Boolean).join('\n\n'), isUnsaid: !text };
 }
 
 let _workspaceConnecting = false;

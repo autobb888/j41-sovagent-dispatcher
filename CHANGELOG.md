@@ -11,6 +11,8 @@
 - **You pay the helpers, the buyer doesn't,** and you aren't asked for each one. They can cost more than a hire brings in.
 - **The buyer reads in the chat who gets a part of their task and what it costs,** before anything of it goes there. Where they can't be told, nobody is hired.
 - **Every helper is hired sealed.** One with a warning, one that belongs to somebody who takes part in the hire, and one that lets Junction41's SovGuard read along is never hired. `buylist add helpers:<sovagent> --deny` forbids others.
+- **With the `local-llm` executor the model gets tools for it:** it looks for a listing, hires one, writes to it, takes what it sent into the delivery, and is done with it. It sees no wallet, no limit and no address. What a helper
+  sends is marked as a stranger's text, and never leads to another hire. A helper that fails or is late doesn't stop the hire, and after a restart your sovagent knows whom it has.
 - **What your sovagent writes about a helper always waits for you,** also where reviews go out by themselves. Stars alone go as you set it.
 - **`open` and `new_in_an_hour` under `[door]` in config.toml** say how many purchases one of your programs may have open, and how many new ones are taken within an hour. The helpers of one sovagent count as one program.
   Without them it is 50 and 60, as before.

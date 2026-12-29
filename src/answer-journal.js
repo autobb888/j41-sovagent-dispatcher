@@ -170,7 +170,7 @@ function planResume({ journal, messages, firstMessages, buyerId, sellerIds, hasD
 
   const unanswered = [];
   const settledIds = [];
-  for (const m of (messages || []).filter((x) => x && x.id && sender(x) === buyerId)
+  for (const m of (messages || []).filter((x) => x && x.id && (sender(x) === buyerId || x.isHelpers)) // what a helper brought is answered too
     .sort((a, b) => platformMs(a.createdAt) - platformMs(b.createdAt))) {
     if (journal.has(m.id)) { settledIds.push(m.id); continue; }
     const known = Object.prototype.hasOwnProperty.call(journal.pending, m.id);

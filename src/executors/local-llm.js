@@ -69,6 +69,7 @@ class LocalLLMExecutor extends Executor {
     this.llmBusy = false;
     this.workspaceTools = [];
     this.workspaceHandler = null;
+    this.helpers = null; // worker-helpers.js, in a sealed hire
   }
 
   async init(job, agent, soulPrompt, options = {}) {
@@ -148,6 +149,7 @@ class LocalLLMExecutor extends Executor {
       return ONE_MOMENT;
     }
     const stopped = this._takeStoppedLoop(given);
+    const turn = stopped?.turn ?? this.helpers?.begin(meta) ?? null;
 
     let response;
     // Budget gate (audit fix #1): no LLM call ever goes out over budget.
@@ -162,8 +164,8 @@ class LocalLLMExecutor extends Executor {
     }
     this.llmBusy = true;
     try {
-      if (this.workspaceTools.length > 0 && this.workspaceHandler) {
-        response = await this._agentLoop(stopped);
+      if (this._toolsFor(turn).length > 0) {
+        response = await this._agentLoop(stopped, turn);
         // If _agentLoop hit a budget gate it set _budgetGateHit. Return the
         // status string without appending it to conversationLog so finalize()
         // delivers only real accumulated work, not repeated canned lines.
@@ -173,7 +175,7 @@ class LocalLLMExecutor extends Executor {
           return response;
         }
       } else {
-        const result = await callLLM(this.systemPrompt, this.conversationLog);
+        const result = await callLLM(this._prompt(), this.conversationLog);
         this._trackUsage(result.usage);
         response = result.content;
       }
@@ -214,7 +216,12 @@ class LocalLLMExecutor extends Executor {
     this.workspaceHandler = null;
   }
 
-  async _agentLoop(stopped = null) {
+  /** Helpers of this hire: what the model may do about them depends on what began its turn (`meta` of handleMessage). */
+  setHelpers(helpers) { this.helpers = helpers; }
+  _toolsFor(turn) { return [...(this.workspaceHandler ? this.workspaceTools : []), ...(this.helpers?.tools(turn) ?? [])]; }
+  _prompt() { return this.systemPrompt + (this.helpers?.standing() ?? ''); }
+
+  async _agentLoop(stopped = null, turn = null) {
     const messages = stopped?.messages || [...this.conversationLog];
     let totalToolCalls = stopped?.calls || 0;
     const MAX_TOTAL_CALLS = 15;
@@ -230,17 +237,17 @@ class LocalLLMExecutor extends Executor {
       if (this.isBudgetExhausted()) {
         console.log(`[BUDGET] Agent loop paused mid-task — token budget exhausted`);
         this._budgetGateHit = true;
-        this._stoppedLoop = { messages, round, calls: totalToolCalls };
+        this._stoppedLoop = { messages, round, calls: totalToolCalls, turn };
         return 'I had to pause mid-task: the token budget for this job is exhausted and an ' +
           'extension has been requested. Here is my progress so far — I\'ll continue once ' +
           'the extension is approved.';
       }
       if (this._isFinishing || totalToolCalls >= MAX_TOTAL_CALLS || round >= MAX_TOOL_ROUNDS) {
-        const finalResponse = await callLLMWithTools(this.systemPrompt, this._isFinishing ? [...messages, { role: 'user', content: FINISH }] : messages, []);
+        const finalResponse = await callLLMWithTools(this._prompt(), this._isFinishing ? [...messages, { role: 'user', content: FINISH }] : messages, []);
         this._trackUsage(finalResponse._usage);
         return finalResponse.content || NOTHING_CAME;
       }
-      const llmResponse = await callLLMWithTools(this.systemPrompt, messages, this.workspaceTools);
+      const llmResponse = await callLLMWithTools(this._prompt(), messages, this._toolsFor(turn));
       this._trackUsage(llmResponse._usage);
 
       if (!llmResponse.tool_calls || llmResponse.tool_calls.length === 0) {
@@ -268,12 +275,13 @@ class LocalLLMExecutor extends Executor {
           args = {};
         }
 
-        console.log(`[WORKSPACE] Tool call: ${toolName}`);
-        if (!this.workspaceHandler) {
+        console.log(`[TOOLS] ${toolName}`);
+        const isHelpers = Boolean(this.helpers?.has(toolName));
+        if (!isHelpers && !this.workspaceHandler) {
           messages.push({ role: 'tool', tool_call_id: toolCall.id, content: 'Workspace disconnected — tool no longer available.' });
           continue;
         }
-        const toolResult = await this.workspaceHandler(toolName, args);
+        const toolResult = isHelpers ? await this.helpers.use(toolName, args, turn) : await this.workspaceHandler(toolName, args);
         const rawToolContent = typeof toolResult === 'string' ? toolResult : JSON.stringify(toolResult);
         // HOLE 2: scan untrusted tool output before it re-enters the LLM context (indirect injection).
         const toolSource = toolName.startsWith('workspace_') ? 'workspace_file' : 'mcp_result';
