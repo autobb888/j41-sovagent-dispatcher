@@ -136,16 +136,18 @@ test('a helper has to be done before the hire ends, by its own length', async (t
 test('nobody who takes part in the hire already helps, nor who belongs to one of them', async (t) => {
   const x = await createHelpersScene(t);
   const own = { ...x.identities[HELPER] };
+  let n = 0;
+  const other = () => ({ listing: `svc-${n += 1}` }); // the same one again would be the same no
   for (const [change, why] of [
     [{ primaryaddresses: x.identities[CAROL].primaryaddresses }, 'a key of the buyer\'s'], [{ primaryaddresses: ['Rkey9', ...x.identities[WALLET].primaryaddresses] }, 'a key of the wallet\'s'],
     [{ recoveryauthority: x.WRITER }, 'the sovagent can take it back'], [{ revocationauthority: CAROL }, 'the buyer can revoke it'],
   ]) {
     x.identities[HELPER] = { ...own, ...change };
-    await isNo(x, 'HELPERS_SELLER', {}, why);
+    await isNo(x, 'HELPERS_SELLER', other(), why);
   }
   x.identities[HELPER] = own;
   x.warned.set(HELPER, [{ kind: 'x', times: 1, text: 'Two refunds never came.' }]);
-  await isNo(x, 'HELPERS_SELLER', {}, 'a warning');
+  await isNo(x, 'HELPERS_SELLER', other(), 'a warning');
   x.warned.set(HELPER, undefined);
   const is = await x.engage();
   assert.deepEqual([is.isDone, x.purchases().filter((p) => p.state !== 'refused').length], [false, 0], 'Junction41 didn\'t say: nothing is kept, and it is asked again');
@@ -202,6 +204,30 @@ test('cut off between the note and the order it is still one purchase', async (t
   x.openDoor(); // the dispatcher was started anew
   const is = await x.engage({ id: 'a' });
   assert.deepEqual([is.code, x.hire.kept().helpers.length, x.purchases().length, x.purchases()[0].id], [null, 1, 1, x.hire.kept().helpers[0].purchase]);
+});
+
+test('a worker that asks for the same one again and again gets the same no, and neither the hire nor the door fills with it', async (t) => {
+  const x = await createHelpersScene(t);
+  x.warned.set(HELPER, [{ kind: 'x', times: 1, text: 'Two refunds never came.' }]);
+  const nos = [];
+  for (let i = 0; i < 5; i++) nos.push(await x.engage());
+  assert.deepEqual(nos.map(({ code }) => code), Array(5).fill(nos[0].code));
+  assert.equal(nos[0].code, 'HELPERS_SELLER');
+  assert.deepEqual(nos[4], nos[0]);
+  assert.deepEqual([x.purchases().length, x.hire.kept().helpers.length], [1, 1]);
+  assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_SELLER');
+  assert.equal(x.purchases().length, 2, 'another listing is another question');
+  x.warned.delete(HELPER);
+  await x.host.of('writer').handed(x.hire, { message: { no: 9, kind: 'chat', files: [] } });
+  assert.equal((await x.engage()).code, null, 'the buyer wrote since, so it is asked anew');
+});
+
+test('one that was too dear is asked for anew at the higher sum, in the same answer', async (t) => {
+  const x = await createHelpersScene(t);
+  await isNo(x, 'HELPERS_PRICE', { maxTotal: '1' });
+  await isNo(x, 'HELPERS_PRICE', { maxTotal: '1' });
+  assert.equal(x.purchases().length, 1);
+  assert.equal((await x.engage({ maxTotal: '1.05' })).code, null);
 });
 
 test('all helpers of the hire together stay within its sum, whatever the worker says that one may cost', async (t) => {

@@ -40,6 +40,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   };
   x.others = [];
   /** Who holds which keys, by the node: everybody has a key and an identity of their own. */
+  x.names = { [HELPER]: 'words.agentplatform@' };
   x.identities = Object.fromEntries([HELPER, WALLET, WRITER, CAROL].map((i, n) => [i, { primaryaddresses: [`Rkey${n}`], revocationauthority: i, recoveryauthority: PLATFORM }]));
   const client = {
     getService: async () => ({ ...x.their }),
@@ -62,7 +63,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   const parts = () => ({ agentInfo, sealed: s.seller, published: s.program.published, seller: s.program.seller });
   x.host = host ? host(x, parts) : createHelpers({
     hiresOf: (id) => (id === 'writer' && x.isHere ? parts() : null), walletOf: () => x.wallet, calls: createDoorCalls(() => x.door), inBlock: async (...a) => { x.looked = a; if (x.isPaid instanceof Error) throw x.isPaid; return x.isPaid; },
-    chain: () => ({ getIdentityNow: async (i) => (x.identities[i] ? { iAddress: i, identity: x.identities[i] } : null) }), warnings: { of: async (all) => new Map(all.map((i) => [i, x.warned.has(i) ? x.warned.get(i) : null])) },
+    chain: () => ({ getIdentityNow: async (i) => (x.identities[i] ? { iAddress: i, name: x.names[i] ?? null, identity: x.identities[i] } : null) }), warnings: { of: async (all) => new Map(all.map((i) => [i, x.warned.has(i) ? x.warned.get(i) : null])) },
     getCategories: async () => { if (x.categories instanceof Error) throw x.categories; return x.categories; },
     getServices: async (o) => { x.searched.push(o); return { data: [x.their, ...x.others].slice(o.offset, o.offset + o.limit) }; },
     saleOf: (l) => ({ available: l.hireable !== false && l.currency === 'VRSCTEST', takesSealedHires: l.takesSealedHires, total: (Number(l.price) * 1.05).toFixed(8) }), common: [PLATFORM], now: () => Date.now() + (x.later ?? 0), log: (l) => x.log.push(l), setTimer: (fn) => { x.again = fn; return {}; },

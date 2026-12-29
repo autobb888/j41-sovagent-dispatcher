@@ -49,6 +49,8 @@ const THEIRS = {
   seller_complained: 'It complained about this hire.', work_late: 'It is late.', refund_waits: 'It doesn\'t do its part any more.', refunded: 'It doesn\'t do its part any more.', failed: 'It couldn\'t do its part.',
   files_missing: 'What it sent can\'t be opened.', cancelled: 'It was taken back before it began.',
 };
+/** A no that is about the hire itself, and may be a yes once that goes on, is paid or takes longer. */
+const OF_THE_HIRE = new Set(['HELPERS_HIRE_OVER', 'HELPERS_OFF', 'HELPERS_UNPAID', 'HELPERS_TIME']);
 const wordsOf = (text) => [...new Set(String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])];
 
 /**
@@ -130,16 +132,28 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /** The words of a purchase: they lie in the hire that it is for, encrypted like all of it. */
   const textOf = (p) => placeOf(p).note.text;
 
-  const whoIs = (note, p) => `${untrusted(p.offer?.listingName ?? note.listing, 80)}, by ${untrusted(p.offer?.sellerName ?? note.seller, 80)}`;
+  /**
+   * Who a helper is, as the buyer reads it in a message of this side: its VerusID, by our own node, and the name of its listing as somebody else's words. A
+   * name of several words could read like a sentence of ours, so there only the i-address stands.
+   */
+  async function whoIs(p) {
+    const its = await chain().getIdentityNow(p.seller).catch(() => null);
+    if (!its) throw notNow('HELPERS_NAME');
+    const name = /^[\p{L}\p{N}._-]{1,130}@$/u.test(its.name ?? '') ? `${its.name} (${p.seller})` : p.seller;
+    return `${name}, with its listing "${untrusted(p.offer.listingName ?? p.listingId, 80).replace(/["“”„«»]/g, '\'')}"`;
+  }
   /**
    * For the door, right before the first order: the buyer reads in the chat who gets a part of their task, and what it costs. Throws while Junction41
    * doesn't have that message, and then nothing is ordered. Said again it is the same message; at another price it is one more.
    */
   async function tellBuyer(p) {
     const { hire, note } = placeOf(p);
-    const text = `I'm giving a part of this to a helper: ${whoIs(note, p)}, for ${plain(p.offer.total)} ${p.offer.currency}. I pay that, you don't.`;
+    const who = await whoIs(p);
+    const text = `I'm giving a part of this to a helper: ${who}, for ${plain(p.offer.total)} ${p.offer.currency}. I pay that, you don't.`;
     const n = await hire.change((kept) => {
-      const said = (kept.helpers[note.no - 1].said ??= []);
+      const its = kept.helpers[note.no - 1];
+      its.who = who;
+      const said = (its.said ??= []);
       if (!said.includes(text)) said.push(text);
       return said.indexOf(text) + 1;
     });
@@ -149,7 +163,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /** They were told, and then nothing was ordered: they read that too. */
   async function takeBackWord(hire, note, p) {
     if (!note.said || note.isUnsaid || p.jobId || calls.isOpen(p)) return;
-    await hire.say({ id: `helper-${note.no}-none`, kind: 'chat', text: `${whoIs(note, p)}, wasn't hired after all, and got nothing from me.` });
+    await hire.say({ id: `helper-${note.no}-none`, kind: 'chat', text: `The helper wasn't hired after all, and got nothing from me: ${note.who}.` });
     await hire.change((kept) => { kept.helpers[note.no - 1].isUnsaid = true; });
   }
 
@@ -217,6 +231,13 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (!is.ok && is.code !== 'HIRE_REFUND_WAITS') throw notNow('HELPERS_UNPAID');
   }
 
+  /** The no that a purchase came to, for the worker. */
+  function noOf(note, p) {
+    const code = p.reason === 'helper_refused' ? p.cause : p.reason !== 'over_max_total' ? 'HELPERS_NOT_HIRED' : note.isAll ? 'HELPERS_LIMIT' : 'HELPERS_PRICE';
+    const no = new HelperError(code);
+    return Object.assign(no, { more: { ...shown(note, p), says: code === 'HELPERS_NOT_HIRED' && THEIRS[p.reason] ? `${no.message} ${THEIRS[p.reason]}` : no.message } });
+  }
+
   /** One more helper, or the one that this ask made before. */
   async function engage(sovagent, hire, { id, seller, listing, text, maxTotal }) {
     let note = notesOf(hire).find((n) => n.id === id);
@@ -225,13 +246,18 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
       if (!isBuyersTurn(hire)) throw new HelperError('HELPERS_TURN');
       const same = notesOf(hire).find((n) => n.seller === seller && n.listing === listing && calls.isOpen(calls.get(n.purchase)));
       if (same) throw Object.assign(new HelperError('HELPERS_RUNNING'), { more: { no: same.no } });
+      // A model may ask again and again for one that it can't have. Until the buyer writes again it is the same no, at no higher sum.
+      const turn = hire.kept().turn ?? 0;
+      const was = notesOf(hire).findLast((n) => n.seller === seller && n.listing === listing && n.turn === turn);
+      const its = was && calls.get(was.purchase);
+      if (its?.state === 'refused' && !OF_THE_HIRE.has(its.cause) && satsOf(maxTotal) <= satsOf(was.maxTotal)) throw noOf(was, its);
       const left = leftOf(limits.perHire, purchasesOf(hire));
       if (satsOf(left) === 0n) throw new HelperError('HELPERS_LIMIT');
       const isAll = satsOf(maxTotal) >= satsOf(left); // it may cost all that is left, and not only what the worker saw
       note = await hire.change((kept) => {
         const all = (kept.helpers ??= []);
         const key = `${hire.ref.slice(0, 32)}-${all.length + 1}`;
-        const is = { no: all.length + 1, id, key, purchase: calls.numberOf(sovagent, key), seller, listing, text, maxTotal: isAll ? left : maxTotal, isAll, at: new Date(now()).toISOString() };
+        const is = { no: all.length + 1, id, key, purchase: calls.numberOf(sovagent, key), seller, listing, text, maxTotal: isAll ? left : maxTotal, isAll, turn, at: new Date(now()).toISOString() };
         all.push(is);
         return is;
       });
@@ -244,10 +270,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
       if (!note.isTaken) await hire.change((kept) => { kept.helpers[note.no - 1].isTaken = true; });
       return is;
     }
-    const code = p.reason === 'helper_refused' ? p.cause : p.reason !== 'over_max_total' ? 'HELPERS_NOT_HIRED' : note.isAll ? 'HELPERS_LIMIT' : 'HELPERS_PRICE';
-    const no = new HelperError(code);
     tellOwner(hire, note, p);
-    throw Object.assign(no, { more: { ...is, says: code === 'HELPERS_NOT_HIRED' && THEIRS[p.reason] ? `${no.message} ${is.says}` : no.message } });
+    throw noOf(note, p);
   }
 
   function helperOf(hire, no) {

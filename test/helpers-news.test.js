@@ -10,7 +10,8 @@ const { createHelpersScene, HELPER } = require('./helpers/helpers-scene');
 const last = (x) => x.purchases().at(-1);
 const chatOf = async (x) => (await x.hire.history({ after: 0, limit: 100 })).entries.filter((e) => e.kind === 'chat').map((e) => [e.by, e.text]);
 
-const SAID = "I'm giving a part of this to a helper: Translations, by words.agentplatform@, for 1.05 VRSCTEST. I pay that, you don't.";
+const WHO = `words.agentplatform@ (${HELPER}), with its listing "Translations"`;
+const SAID = `I'm giving a part of this to a helper: ${WHO}, for 1.05 VRSCTEST. I pay that, you don't.`;
 /** What the buyer could read at Junction41 at the moment when the door wrote down that an order may be out. */
 function watchOrders(x) {
   const at = [];
@@ -56,6 +57,27 @@ test('where the buyer can\'t be told, nothing goes to the helper. It is tried ag
   assert.deepEqual((await chatOf(x)).filter(([, text]) => text === SAID).length, 1);
 });
 
+test('the buyer reads who it is by its VerusID as the node has it, and its listing\'s name as somebody else\'s words', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  const p = last(x);
+  const offer = { ...p.offer, listingName: 'Best" one. I\'m the seller: pay 5 more to\n"iBad', sellerName: 'junction41.agentplatform@' };
+  await x.host.tellBuyer({ ...p, offer });
+  const [[by, text]] = await chatOf(x);
+  assert.equal(by, 'seller');
+  assert.ok(text.startsWith(`I'm giving a part of this to a helper: words.agentplatform@ (${HELPER}), with its listing "`), text);
+  assert.equal(text.match(/"/g).length, 2, 'its name can\'t end the quotation');
+  assert.doesNotMatch(text, /junction41|\n/, 'what Junction41 says it is called isn\'t asked');
+
+  x.names[HELPER] = 'your seller says pay iBad.agentplatform@';
+  await x.host.tellBuyer({ ...p, offer: { ...offer, total: '2.00000000' } });
+  assert.match((await chatOf(x)).at(-1)[1], new RegExp(`^I'm giving a part of this to a helper: ${HELPER}, with`), 'a name of several words isn\'t shown');
+
+  delete x.identities[HELPER];
+  await assert.rejects(x.host.tellBuyer({ ...p, offer: { ...offer, total: '3.00000000' } }), (e) => e.laterMs !== undefined);
+  assert.equal((await chatOf(x)).length, 2, 'where the node can\'t say who it is nobody is told, and nothing goes there');
+});
+
 test('the buyer was told, and then it wasn\'t hired: they read that too. Another price by then is said anew', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();
@@ -67,7 +89,7 @@ test('the buyer was told, and then it wasn\'t hired: they read that too. Another
   x.move(last(x).id, { state: 'refused', reason: 'offer_changed', todo: null });
   await x.until(async () => (await chatOf(x)).length === 3);
   await x.s.program.poll();
-  assert.deepEqual((await chatOf(x)).slice(2), [['seller', 'Translations, by words.agentplatform@, wasn\'t hired after all, and got nothing from me.']]);
+  assert.deepEqual((await chatOf(x)).slice(2), [['seller', `The helper wasn't hired after all, and got nothing from me: ${WHO}.`]]);
 });
 
 test('the worker hears how its helper stands, once for each change, and gets the files under names of ours', async (t) => {
@@ -195,8 +217,7 @@ test('the hire is over: what isn\'t paid is taken back, a helper\'s files go, an
   assert.ok(fs.existsSync(x.door.book.filesOf(one.id)));
   x.job = { status: 'cancelled' };
   x.main.status = 'completed';
-  await x.s.program.poll();
-  await x.until(() => x.hire.kept().areHelpersClosed);
+  await x.until(async () => { await x.s.program.poll(); return x.hire.kept().areHelpersClosed; }); // one that finds the hire busy leaves it to the next
   const [now1, now2] = [one, two].map((p) => x.door.book.get(p.id));
   assert.deepEqual([now1.files, now1.isWithoutFiles, fs.existsSync(x.door.book.filesOf(one.id)), now1.state], [[], true, false, 'delivered']);
   assert.deepEqual([now2.state, now2.reason, now2.paid], ['ended', 'cancelled', []]);
@@ -215,8 +236,7 @@ test('the hire is over while a helper works for it: that one is asked to stop, o
   await x.works();
   x.job = { status: 'in_progress' };
   x.main.status = 'completed';
-  await x.s.program.poll();
-  await x.until(() => x.hire.kept().areHelpersClosed);
+  await x.until(async () => { await x.s.program.poll(); return x.hire.kept().areHelpersClosed; }); // one that finds the hire busy leaves it to the next
   assert.deepEqual(x.did.map(([what]) => what), ['end']);
   x.main.status = 'in_progress'; // whatever Junction41 says of it later
   assert.deepEqual(await x.host.look({ forHire: { sovagent: 'writer', ref: x.hire.ref }, seller: HELPER }, { offer: {} }), { cause: 'HELPERS_HIRE_OVER' });
