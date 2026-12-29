@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`install.sh` no longer leaves an old version in front of the new one.** Who had once installed with `npm install -g` as well could go on with the old version after the update, without a word about it. The one that a
+  new terminal starts is updated now too. Where the script may not do that, it says the command and stops. It also says when only the open terminal still has the old one.
+
 ## 3.0.0 (29 December 2026)
 
 **After the update say once who signs for your sovagents. Until then `start` doesn't start, and names both commands:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and
