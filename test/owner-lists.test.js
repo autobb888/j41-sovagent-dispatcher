@@ -82,6 +82,24 @@ test('a refund that may have been paid already: what was seen, how to name it, a
   assert.deepEqual(ran, [['refunds', 'approve', jobNo(1)], ['refunds', 'report', jobNo(1), one]]);
 });
 
+test('a refund whose signed transaction can still get into a block: it isn\'t on the list of what waits for a person, and the menu offers only what works', async (t) => {
+  const f = folder(t);
+  const [rawhex, txid] = ['aa', TX];
+  const marker = (n, more) => f.put(`refund-locks/${jobNo(n)}.inflight.json`, { jobId: jobNo(n), amount: 1.5, currency: 'VRSCTEST', buyerAddress: 'iBuyer', at: NOW, txid, ...more });
+  f.put('pending-refunds.json', Object.fromEntries([1, 2, 3, 4].map((n) => [jobNo(n), refund('approved')])));
+  marker(1, { rawhex, isAtOwnNode: true });
+  marker(2, { rawhex, spentAt: 100 });
+  marker(3, { rawhex, isOver: true });
+  marker(4, {}); // of an older version
+  const { items } = await createLists({ dir: f.dir }).attention();
+  assert.deepEqual(items.filter((i) => i.about === 'refund').map((i) => i.id).sort(), [2, 3, 4].map(jobNo));
+  const offered = [];
+  const pickRow = (n) => (q) => q.choices[n].value;
+  const answers = [0, 1, 2, 3].flatMap((n) => [pickRow(n), (q) => { offered.push(q.choices.map((c) => c.value).filter((v) => v !== '__back')); return '__back'; }]).concat('__back');
+  await createListScreens({ dir: f.dir, call: async () => { throw new Error('is it running?'); }, clear: () => {}, print: () => {}, run: async () => assert.fail('nothing was chosen'), prompt: async (q) => { const a = answers.shift(); return { [q.name]: typeof a === 'function' ? a(q) : a }; } }).refunds();
+  assert.deepEqual(offered, [[], ['unblock'], ['report', 'unblock'], ['report']]);
+});
+
 test('refunds: files that are missing, empty or damaged', async (t) => {
   const f = folder(t);
   const lists = createLists({ dir: f.dir });

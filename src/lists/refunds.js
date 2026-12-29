@@ -32,11 +32,14 @@ function txidIn(m) {
   try { return require('../signer/ask-node').idOf(m.rawhex); } catch { return null; }
 }
 
+/** Is what was signed for it here, and can it still get into a block? Then no other transaction takes its place. */
+const canStillPay = (m) => Boolean(m?.rawhex) && !m.isOver && txidIn(m) !== null;
+
 /**
  * Was it sent, and waits for a block? It counts once one has it, and goes on by itself. One that can't get there any more, or whose money something else
  * spent, needs a person, and so does one of an older version, whose signed transaction isn't here: nobody could say when that one is over.
  */
-const isOnItsWay = (m) => Boolean(m?.sentAt && m.rawhex) && !m.isOver && !m.spentAt && txidIn(m) !== null;
+const isOnItsWay = (m) => canStillPay(m) && Boolean(m.sentAt) && !m.spentAt;
 
 /** The keys of markers that no entry of the queue belongs to: what is left where the queue was lost. */
 function markersWithout(dir, keys) {
@@ -79,15 +82,17 @@ const run = (what) => `j41-dispatcher refunds ${what}`;
 const said = (v, most = 300) => untrusted(v ?? '', most);
 
 /** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
-function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isOver, spentAt, owner, isCounted } = {}) {
+function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isAtOwnNode, isOver, spentAt, owner, isCounted } = {}) {
   switch (state) {
     case 'blocked': return isOver ? { isYours: true, text: `It was signed as ${txid}, and that one can't be mined any more, so it isn't sent again. Unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`), or: run(`report ${key} <txid>`) }
-      : spentAt ? { isYours: true, text: `Something else spent the money that ${txid} was to pay with, so that one can't go through. From block ${spentAt + DEAD_AFTER_BLOCKS} on (one comes about every minute) unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`), or: run(`report ${key} <txid>`) }
+      : spentAt ? { isYours: true, text: `Something else spent the money that ${txid} was to pay with, so that one can't go through. From block ${spentAt + DEAD_AFTER_BLOCKS} on (one comes about every minute) unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`) }
+      : isKept && TXID.test(txid ?? '')
+      ? { isYours: false, text: `${isAtOwnNode ? 'It is on its way from your own Verus node' : 'It was signed'} as ${txid}, and no block has it yet. Until one has, the same transaction is sent again by itself. Then it counts as refunded, and is noted. There is nothing for you to do.`, do: null }
       : TXID.test(txid ?? '')
-      ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. ${isKept ? 'The same transaction is sent again by itself until it does, and then it is noted.' : 'It is noted by itself once it does.'}`, do: run(`report ${key} <txid>`) }
+      ? { isYours: true, text: `It was sent as ${txid}, and the chain doesn't show that yet. It is noted by itself once it does.`, do: run(`report ${key} <txid>`) }
       : { isYours: true, text: 'It may have been sent, and nobody can say. Look at that address on the chain. If the money arrived, report it; if it didn\'t, unblock it, and it is sent again.', do: run(`report ${key} <txid>`), or: run(`unblock ${key}`) };
     case 'on_its_way': return { isYours: false, text: isCounted ? `It was refunded as ${txid}, and no block has that one now: the chain can still replace its newest blocks. The same transaction is sent again by itself until a block has it.` : `It was sent as ${txid}, and no block has it yet. Until one has, the same transaction is sent again by itself. Then it counts as refunded, and is noted.`, do: null };
-    case 'lost': return { isYours: true, text: `It was refunded as ${txid}. The chain replaced the block that had it, and no other one can have it any more, so the buyer has nothing of it. Pay them yourself, and note that transaction here.`, do: run(`report ${key} <txid>`) };
+    case 'lost': return { isYours: true, text: `It was refunded as ${txid}. The chain replaced the block that had it, and no other one can have it any more. First look on the chain whether the buyer has the money. If not, pay them yourself, and note that transaction here.`, do: run(`report ${key} <txid>`) };
     case 'pending_approval': return { isYours: true, text: `It waits for your yes.${reason ? ` ${said(reason)}` : ''}`, do: run(`approve ${key}`), or: run(`reject ${key}`) };
     case 'held': return { isYours: true, text: `It is held: ${said(reason, 400)}. It is asked about again by itself. Only if you know that you were paid, and that this address is the buyer's, send it anyway.`, do: run(`approve ${key} --pay-unconfirmed`), or: run(`reject ${key}`) };
     case 'maybe_paid': return { isYours: true, text: `${said(reason, 1000)}. Nothing is sent meanwhile. Look at it on the chain. If it paid this refund, report it. If it didn't, say so at a terminal, and the refund goes out.`, do: run(`report ${key} ${txids.length === 1 ? said(txids[0], 64) : '<txid>'}`), or: run(`approve ${key}`) };
@@ -134,7 +139,7 @@ function collect({ dir, all = false }) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
     items.push(itemOf(e.jobId, marker ? (e.status === 'approved' && isOnItsWay(marker) ? 'on_its_way' : 'blocked') : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
       jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: txidIn(marker) ?? e.refundTxid,
-    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker), isKept: Boolean(marker?.rawhex), isOver: Boolean(marker?.isOver), spentAt: marker?.spentAt, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker), isKept: Boolean(marker?.rawhex), isAtOwnNode: marker?.isAtOwnNode, isOver: Boolean(marker?.isOver), spentAt: marker?.spentAt, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
   }
   items.push(...lost);
   for (const key of markersWithout(dir, isBlocked)) {
@@ -155,4 +160,4 @@ function collect({ dir, all = false }) {
   return { items, next: null, notAsked };
 }
 
-module.exports = { collect, choose, isOnItsWay, keptPath, keptRefunds, lostBlocks, readMarker, markerPath, markersWithout, txidIn };
+module.exports = { canStillPay, collect, choose, isOnItsWay, keptPath, keptRefunds, lostBlocks, readMarker, markerPath, markersWithout, txidIn };

@@ -59,7 +59,7 @@ function createListScreens({ prompt, run, dir, port, call, warnings, print = con
   async function oneRefund(r) {
     head('A refund');
     say([`${coins(r)} to ${u(r.buyerName ?? r.buyer)}${r.agentId ? `, by ${u(r.agentId)}` : ''}`, ...markLines(r, 'buyer'), ...(r.buyer ? [`address ${u(r.buyer)}`] : []), u(r.text, 1000), '']);
-    const steps = STEPS_OF[r.state] ?? [];
+    const steps = (STEPS_OF[r.state] ?? []).filter((step) => r.state !== 'blocked' || [r.do, r.or].some((command) => command?.includes(` ${step} `))); // only what works now
     const step = REFUND_STEPS[await pick('What do you want to do?', steps.map((value) => ({ name: REFUND_STEPS[value].name, value })))];
     if (!step) return;
     let txid = null;

@@ -1643,8 +1643,9 @@ The chain can still replace its newest blocks. So the signed transaction stays o
 the money that it needs is used for nothing else, until the refund is ten blocks deep. If its
 block is replaced and no other one has it, the same transaction goes out again at each round.
 `refunds list` says so, and the refund still counts. In the rare case that no block can take
-it any more, the list says that the buyer has nothing of it: pay them yourself, then
-`refunds report <id> <txid>`. That notes it here. J41 keeps the first transaction.
+it any more, the list says that too. Then look on the chain whether the buyer has the money. If
+not, pay them yourself, then `refunds report <id> <txid>`. That notes it here. J41 keeps the
+first transaction.
 
 **A blocked send (an in-flight marker).** A send that failed in a way that cannot
 say whether it was broadcast is never retried by itself. Look at the buyer's address
@@ -1660,7 +1661,8 @@ on chain, then one of two things:
 - **It did not arrive:** `refunds unblock <id>`. The refund is **sent again** on the
   next drain, so never unblock a send that may have landed. `unblock` refuses when a
   refund transaction is already on record for the entry, and while its signed transaction can still be
-  mined: that one is sent again by itself at each round, and pays the buyer only once. About an hour
+  mined: that one is sent again by itself at each round, and pays the buyer only once. `refunds list`
+  says so, there is nothing to do, and `report` takes no other transaction in its place. About an hour
   later no block can take it any more. Then it isn't sent again, and `refunds list` names `refunds unblock <id>`.
   Where something else spent the money that it was to pay with, `refunds list` says that at once, and
   the block from which on `unblock` takes it: ten later, since a newer block can still be replaced.

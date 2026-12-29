@@ -149,6 +149,17 @@ test('one that was sent late counts no sooner either, and the wallet is free mea
   assert.deepEqual([r.signed, r.sentAgain.length, r.isOwed(), r.isRefunded(), r.marker(), r.told.length], [1, 1, false, true, null, 1], r.said);
 });
 
+test('only our own node has one whose send took longer than a round: the list says that too', async (t) => {
+  let end;
+  const r = refund(t, 'job-late-node', () => new Promise((_ok, no) => { end = no; }));
+  await cli.drainPendingRefunds(r.state, { sendDeadlineMs: 20 });
+  assert.equal(r.marker().running, true);
+  end(alone());
+  for (let i = 0; i < 200 && r.marker().running; i++) await new Promise((ok) => { setTimeout(ok, 5); });
+  assert.deepEqual([r.isOwed(), r.marker().running, r.listed().isYours], [true, false, false], r.said);
+  assert.match(r.listed().text, /^It is on its way from your own Verus node/);
+});
+
 test('another program noted it while this one asked for its block: the buyer isn\'t told a second time', async (t) => {
   const r = refund(t, 'job-twice', async () => TXID);
   await r.round();
@@ -169,6 +180,11 @@ test('without its signed transaction, as an older version left it, nobody says t
   r.is = IN_A_BLOCK;
   await r.round();
   assert.deepEqual([r.isOwed(), r.isRefunded(), r.marker(), fs.existsSync(KEPT('job-before'))], [false, true, null, false], r.said);
+
+  const other = refund(t, 'job-before-2', async () => assert.fail('signed again'));
+  cli.markRefundInflight('job-before-2', { buyerAddress: 'iBuyerTest', amount: 1, currency: 'VRSC', txid: TXID });
+  assert.equal(other.listed().do, 'j41-dispatcher refunds report job-before-2 <txid>');
+  assert.equal((await cli.refundsReport(other.state, 'job-before-2', 'ab'.repeat(32))).recorded, true, 'nobody could say when that one is over');
 });
 
 test('no node is named, as mainnet allows: Junction41\'s word makes an end of it, and silence doesn\'t', async (t) => {
@@ -331,13 +347,15 @@ test('its block was replaced, and no other one can have it any more: that is sai
   for (let round = 0; round < 2; round++) {
     await r.round();
     assert.deepEqual([r.signed, r.sentAgain.length, r.isRefunded(), r.isOwed(), [...keptCoins()]], [1, 1, true, false, []], r.said);
-    assert.match(r.said, /no other one can have it any more, so the buyer has nothing of it[^]*j41-dispatcher refunds report job-never <txid>/);
+    assert.match(r.said, /no other one can have it any more\. First look on the chain whether the buyer has the money\. If not, pay them yourself[^]*j41-dispatcher refunds report job-never <txid>/);
+    assert.doesNotMatch(r.said, /buyer has nothing/, 'nobody here looked');
   }
   assert.deepEqual([r.listed().state, r.listed().isYours, r.listed().do], ['lost', true, 'j41-dispatcher refunds report job-never <txid>']);
   r.said = '';
   cli.refundsList(r.state);
-  assert.match(r.said, /1 refund\(s\) that the chain lost[^]*refunds report job-never <txid>/);
-  await assert.rejects(() => cli.refundsReport(r.state, 'job-never', TXID), /can't get into a block any more/);
+  assert.match(r.said, /1 refund\(s\) that the chain lost[^]*First look on the chain[^]*refunds report job-never <txid>/);
+  assert.doesNotMatch(r.said, /buyer has nothing/);
+  await assert.rejects(() => cli.refundsReport(r.state, 'job-never', TXID), /can't get into a block any more\. Look on the chain whether the buyer has the money/);
   const theirs = 'ab'.repeat(32);
   assert.deepEqual(await cli.refundsReport(r.state, 'job-never', theirs), { recorded: true });
   assert.deepEqual([r.listed(), fs.existsSync(KEPT('job-never')), r.signed, r.isRefunded()], [undefined, false, 1, true]);
@@ -391,16 +409,42 @@ test('what was signed can\'t be kept for the time after its block: then it isn\'
   assert.deepEqual(r.sentAgain, [RAW]);
 });
 
-test('one that the seller reports by hand is kept as well, and only what this program signed for it', async (t) => {
+test('one that the seller reports by hand is kept as well', async (t) => {
   const r = refund(t, 'job-hand', async () => { throw alone(); }, []);
   await r.round();
   r.is = IN_A_BLOCK;
   assert.equal((await cli.refundsReport(r.state, 'job-hand', TXID)).recorded, true);
   assert.deepEqual([r.marker(), sorted(keptCoins())], [null, sorted(coinsOf(RAW))]);
-  const other = refund(t, 'job-other-tx', async () => { throw alone(); }, []);
-  await other.round();
-  assert.equal((await cli.refundsReport(other.state, 'job-other-tx', 'ab'.repeat(32))).recorded, true);
-  assert.deepEqual([other.marker(), fs.existsSync(KEPT('job-other-tx'))], [null, false]);
+});
+
+test('what was signed for it can still get into a block: nobody has to do anything, and no other transaction takes its place until it is over', async (t) => {
+  const theirs = 'ab'.repeat(32);
+  for (const [jobId, error, words] of [['job-node', alone(), `It is on its way from your own Verus node as ${TXID}`], ['job-refused', refusedForGood(), `It was signed as ${TXID}`]]) {
+    const r = refund(t, jobId, async () => { throw error; }, [async () => { throw error; }]);
+    for (let round = 0; round < 2; round++) {
+      await r.round();
+      assert.doesNotMatch(r.said, /refunds (?:report|unblock)/, r.said);
+    }
+    const { state, isYours, text, do: command, or } = r.listed();
+    assert.deepEqual([state, isYours, command, or], ['blocked', false, null, undefined], text);
+    assert.ok(text.startsWith(words), text);
+    assert.match(text, /sent again by itself.*There is nothing for you to do\.$/);
+    r.said = '';
+    cli.refundsList(r.state);
+    assert.match(r.said, new RegExp(`1 refund\\(s\\) signed, and no block has them yet\\..*There is nothing to do\\.[^]*${TXID}`));
+    assert.doesNotMatch(r.said, /BLOCKED|refunds (?:report|unblock)/);
+
+    const { sentAt, ...marker } = r.marker();
+    assert.equal(sentAt, undefined);
+    for (const more of [{}, { spentAt: LAST - 40 }, { running: true, pid: process.pid, nonce: require('../src/steal-gate').BOOT_NONCE }]) {
+      cli.markRefundInflight(jobId, { ...marker, ...more });
+      await assert.rejects(() => cli.refundsReport(r.state, jobId, theirs), new RegExp(`signed ${TXID} for ${jobId}, and it may still confirm`), JSON.stringify(more));
+      assert.deepEqual([r.marker()?.rawhex, r.isRefunded(), sorted(keptCoins(LAST - 40))], [RAW, false, sorted(coinsOf(RAW))], JSON.stringify(more));
+    }
+    cli.markRefundInflight(jobId, { ...marker, isOver: true });
+    assert.equal((await cli.refundsReport(r.state, jobId, theirs)).recorded, true);
+    assert.deepEqual([r.marker(), r.isRefunded(), fs.existsSync(KEPT(jobId))], [null, true, false], 'only what this program signed is kept');
+  }
 });
 
 test('too little money, and some is held for another refund: that is said beside what to do', async (t) => {
@@ -539,7 +583,8 @@ test('something else spent its money: that is said at the first round, with the 
   assert.match(r.said, /Something else spent the money that its transaction [0-9a-f]{64} was to pay with/);
   assert.match(r.said, new RegExp(`From block ${FIRST + 10} on[^\n]*: j41-dispatcher refunds unblock job-spent`));
   assert.match(listed().text, new RegExp(`Something else spent the money .*From block ${FIRST + 10} on`));
-  assert.equal(listed().do, 'j41-dispatcher refunds unblock job-spent');
+  assert.deepEqual([listed().isYours, listed().do, listed().or], [true, 'j41-dispatcher refunds unblock job-spent', undefined], 'another transaction isn\'t taken yet');
+  assert.doesNotMatch(r.said, /refunds report/);
   const marker = r.marker();
   cli.markRefundInflight('job-spent', { ...marker, sentAt: Date.now() }); // also one that had left as it should
   assert.deepEqual([listed().state, listed().isYours], ['blocked', true]);

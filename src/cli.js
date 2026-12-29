@@ -14133,7 +14133,7 @@ function foreignHolderAdvice(jobId, owner) {
  * — but it now carries why, so the operator sees a diagnosable blocked refund
  * rather than a bare "in flight" for a process that never died.
  */
-function noteRefundInflightFailure(jobId, message, txid = null, { running = false } = {}) {
+function noteRefundInflightFailure(jobId, message, txid = null, { running = false, isAtOwnNode = false } = {}) {
   const cur = readRefundInflight(jobId);
   if (!cur || cur.unreadable) return;
   try {
@@ -14143,6 +14143,7 @@ function noteRefundInflightFailure(jobId, message, txid = null, { running = fals
       running: running === true,
       // Item 19: the next SDK names the txid of a broadcast whose outcome it cannot know.
       ...(isTxid(txid) ? { txid } : {}),
+      ...(isAtOwnNode && { isAtOwnNode }), // the lists say so
     });
   } catch { /* best effort — the marker itself is what matters */ }
 }
@@ -14410,7 +14411,7 @@ function noteKept({ jobId, rawhex }, more) {
 
 /**
  * Looks at the refunds that count and aren't deep enough yet. Where no block has one any more, the same transaction goes out again: no other one is ever built
- * in its place. It ends DEAD_AFTER_BLOCKS deep, or where no block can take it any more (isRefundOver), and then the lists say that the buyer has nothing of it.
+ * in its place. It ends DEAD_AFTER_BLOCKS deep, or where no block can take it any more (isRefundOver), and then the lists say so.
  */
 async function lookAtKeptRefunds(state, isLate) {
   const { keptRefunds, lostBlocks } = require('./lists/refunds');
@@ -14586,7 +14587,7 @@ async function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outc
         : `  [refund] ${short}: the late send failed BEFORE broadcast (${e.message}) — nothing was sent; it retries next drain.`);
       return;
     }
-    noteRefundInflightFailure(jobId, (e && e.message) || String(e), e && e.txid);
+    noteRefundInflightFailure(jobId, (e && e.message) || String(e), e && e.txid, { isAtOwnNode: e?.code === 'NODE_ALONE' });
     console.error(`  [refund] ⛔ ${short}: the late send failed and may have broadcast${isTxid(e && e.txid) ? ` as ${e.txid}` : ''}: ${(e && e.message) || e}. Still BLOCKED.`);
   } catch (err) {
     console.error(`  [refund] ${short}: could not record the late send's outcome (${err.message}); the marker still blocks it.`);
@@ -14890,7 +14891,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
         if (isFree && require('./kept-coins').keptCoins().size) console.error('  [refund]    Some money may be held for another refund or payment that no block has yet. It comes free by itself once that one is over.');
       }
     } else if (readRefundInflight(jobId)) {
-      noteRefundInflightFailure(jobId, e.message, e && e.txid);
+      noteRefundInflightFailure(jobId, e.message, e && e.txid, { isAtOwnNode: e?.code === 'NODE_ALONE' });
       console.error(`  [refund] ⛔ ${short}: send failed and we CANNOT tell whether it broadcast: ${e.message}`);
       console.error('  [refund]    BLOCKED to avoid paying twice.');
       for (const line of refundInflightGuidance(jobId, '  [refund]    ', readRefundInflight(jobId))) console.error(line);
@@ -15290,15 +15291,14 @@ function refundInflightGuidance(id, pad = '', m = null) {
     if (m.spentAt) {
       return [
         `${pad}Something else spent the money that its transaction ${txid} was to pay with. So that one can't go through, and the buyer has nothing of it.`,
-        anew(`From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on (one comes about every minute) send the refund anew`), isPaidOtherwise,
+        anew(`From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on (one comes about every minute) send the refund anew`),
       ];
     }
     if (isRefundOnItsWay(m)) return [`${pad}It was sent as ${txid}, and no block has it yet. It counts as refunded once one has. Until then the same transaction is sent again at each round: it can pay the buyer only once.`];
     // `unblock` refuses this one: that transaction may still land, and is recorded by itself when it does.
     return [
-      `${pad}Its txid would be ${txid}; the chain does not show it yet. The drain records it by itself once it does.`,
-      ...(m.rawhex ? [`${pad}Until then the same transaction is sent again at each round: it can pay the buyer only once.`] : []),
-      isPaidOtherwise,
+      `${pad}${m.isAtOwnNode ? `It is on its way from your own Verus node as ${txid}` : `Its txid would be ${txid}`}; the chain does not show it yet. The drain records it by itself once it does.`,
+      m.rawhex ? `${pad}Until then the same transaction is sent again at each round: it can pay the buyer only once. There is nothing to do.` : isPaidOtherwise,
     ];
   }
   return [
@@ -15979,18 +15979,22 @@ async function refundsReport(state, key, txid, ledgerPath) {
   txid = String(txid).toLowerCase();
   const entry = loadPendingRefunds(ledgerPath)[key];
   if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
-  const { lostBlocks } = require('./lists/refunds');
+  const { canStillPay, lostBlocks, txidIn } = require('./lists/refunds');
   const lost = lostBlocks(DISPATCHER_DIR).find((is) => is.key === key);
   if (lost?.state === 'lost') { // Junction41 has the first one noted, and that isn't taken back: the seller's word is enough for this list
-    if (lost.txid.toLowerCase() === txid) throw new Error(`${txid} can't get into a block any more. Pay the buyer, and report that transaction`);
+    if (lost.txid.toLowerCase() === txid) throw new Error(`${txid} can't get into a block any more. Look on the chain whether the buyer has the money. If not, pay them, and report that transaction`);
     fs.rmSync(keptRefundPath(key), { force: true });
     updatePendingRefunds((m) => { if (m[key]) Object.assign(m[key], { refundTxid: txid, replacedRefundTxid: lost.txid }); }, ledgerPath);
     console.log(`[refunds] ✅ ${txid} is noted as the refund of ${key}, in the place of ${lost.txid}. Nothing is sent.`);
     return { recorded: true };
   }
   const sent = lost ?? readRefundInflight(key);
-  if (lost || (entry && isRefundOnItsWay(sent))) { // noted once a block has it, and until then no other one takes its place
-    if (sent.txid.toLowerCase() !== txid) throw new Error(`this dispatcher sent ${sent.txid} for ${key}, and it may still confirm. Another transaction is accepted in its place once that one can't get into a block any more, about an hour after it was sent`);
+  // Until it is over no other one takes the place of what was signed, whoever has it: it could pay the buyer a second time.
+  if (lost || (entry && canStillPay(sent))) {
+    const how = lost || sent.sentAt ? 'sent' : 'signed';
+    if (txidIn(sent).toLowerCase() !== txid) throw new Error(`this dispatcher ${how} ${txidIn(sent)} for ${key}, and it may still confirm. Another transaction is accepted in its place once that one can't get into a block any more, about an hour after it was ${how}`);
+  }
+  if (lost || (entry && isRefundOnItsWay(sent))) { // noted once a block has it
     for (const line of lost ? [`[refunds] ${lost.text}`] : refundInflightGuidance(key, '[refunds] ', sent)) console.log(line);
     return { recorded: false, queued: true };
   }
@@ -16195,7 +16199,7 @@ function refundsList(state, opts = {}, ledgerPath) {
   }
   const lost = lostBlocks(DISPATCHER_DIR);
   for (const [some, title] of [
-    [lost.filter((is) => !is.isYours), '⏳ {n} refund(s) whose block the chain replaced. There is nothing to do.'], [lost.filter((is) => is.isYours), '⛔ {n} refund(s) that the chain lost: the buyer has nothing.'],
+    [lost.filter((is) => !is.isYours), '⏳ {n} refund(s) whose block the chain replaced. There is nothing to do.'], [lost.filter((is) => is.isYours), '⛔ {n} refund(s) that the chain lost.'],
   ]) {
     if (some.length) console.log(`\n${title.replace('{n}', some.length)}`);
     for (const is of some) console.log(`   ${is.key}  ${is.amount} ${is.currency || ''} → ${is.buyer}\n      ${is.text}${is.do ? `\n      ${is.do}` : ''}`);
@@ -16210,9 +16214,15 @@ function refundsList(state, opts = {}, ledgerPath) {
       for (const line of refundInflightGuidance(e.jobId, '      ', m)) console.log(line);
     }
   }
-  if (blocked.length > onTheWay.length) {
-    console.log(`\n⛔ ${blocked.length - onTheWay.length} refund(s) BLOCKED — a send failed and we cannot tell whether it broadcast.`);
-    for (const e of blocked.filter(({ jobId }) => !isOnTheWay.has(jobId))) {
+  const { canStillPay } = require('./lists/refunds');
+  const goesOutAgain = (e) => { const m = readRefundInflight(e.jobId); return !isOnTheWay.has(e.jobId) && e.status === 'approved' && !inflightSendRunning(m) && canStillPay(m) && !m.spentAt; };
+  const isSigned = new Set(blocked.filter(goesOutAgain).map((e) => e.jobId));
+  for (const [some, title] of [
+    [blocked.filter((e) => isSigned.has(e.jobId)), '⏳ {n} refund(s) signed, and no block has them yet. The same transaction goes out again by itself. There is nothing to do.'],
+    [blocked.filter((e) => !isOnTheWay.has(e.jobId) && !isSigned.has(e.jobId)), '⛔ {n} refund(s) BLOCKED — a send failed and we cannot tell whether it broadcast.'],
+  ]) {
+    if (some.length) console.log(`\n${title.replace('{n}', some.length)}`);
+    for (const e of some) {
       const m = readRefundInflight(e.jobId) || {};
       console.log(`   ${e.jobId.substring(0, 8)}  ${m.amount} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60)}`);
       if (m.lastError) console.log(`      last error: ${m.lastError}`);
@@ -16247,7 +16257,7 @@ function refundsList(state, opts = {}, ledgerPath) {
       `${(e.jobId || '').substring(0, 10).padEnd(W.job)} ` +
       `${(e.agentInfoId || '').substring(0, 8).padEnd(W.agent)} ` +
       `${amount.padEnd(W.amt)} ` +
-      `${(isOnTheWay.has(e.jobId) ? 'SENT-no-block-yet' : isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
+      `${(isOnTheWay.has(e.jobId) ? 'SENT-no-block-yet' : isSigned.has(e.jobId) ? 'SIGNED-no-block' : isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
       `${age.padEnd(W.age)} ${buyer}`
     );
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
