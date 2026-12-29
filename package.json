@@ -12,7 +12,7 @@
     "scripts",
     "!scripts/check-*",
     "!scripts/live-full-flow.js",
-    "!scripts/run-tests.js",
+    "!scripts/run-tests*.js",
     "!scripts/test-*",
     "!scripts/verify-egress.sh",
     "Dockerfile.job-agent",
