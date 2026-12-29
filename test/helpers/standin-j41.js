@@ -16,6 +16,7 @@ const { createHash } = require('crypto');
 const { spawn } = require('child_process');
 const { generateKeypair } = require('../../src/keygen');
 const { stopSetup } = require('../../src/node/background');
+const { createService } = require('../../src/node/service');
 const { newBuyer, signedJob, chainOf, BUYER } = require('./signed-hire');
 
 const SRC = path.resolve(__dirname, '..', '..', 'src');
@@ -285,8 +286,8 @@ async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, 
       let left = null;
       if (fs.existsSync(root)) {
         await stopSetup({ root });
-        const { code, out } = await cli('node', 'stop');
-        if (code !== 0) left = new Error(`the node of ${home} runs on: ${out}`);
+        const { out } = await cli('node', 'stop');
+        if ((await createService({ root, kind: 'process' }).is()).isActive) left = new Error(`the node of ${home} runs on: ${out}`);
       }
       server.closeAllConnections();
       await new Promise((r) => server.close(r));

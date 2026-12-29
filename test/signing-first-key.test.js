@@ -8,6 +8,7 @@ const net = require('node:net');
 const path = require('node:path');
 const toml = require('@iarna/toml');
 const { setupNow, stopSetup } = require('../src/node/background');
+const { createService } = require('../src/node/service');
 const { readMark } = require('../src/signer/marks');
 const { good, registry } = require('./helpers/light-registry');
 const { madeUpNode, TX_INFO } = require('./helpers/made-up-node');
@@ -26,8 +27,8 @@ async function place(t, { answer, isQuick = true } = {}) {
   t.after(async () => { // before the folder goes
     if (!w.root) return;
     await stopSetup(w);
-    const code = await new Promise((r) => { spawn(process.execPath, [CLI, 'node', 'stop'], { env: { ...process.env, ...w.verus.env, HOME: w.home, J41_NETWORK: 'verustest' }, stdio: 'ignore' }).on('close', r); });
-    if (fs.existsSync(w.root)) assert.equal(code, 0, 'its node runs on'); // without one there is nothing to stop, and it says so
+    await new Promise((r) => { spawn(process.execPath, [CLI, 'node', 'stop'], { env: { ...process.env, ...w.verus.env, HOME: w.home, J41_NETWORK: 'verustest' }, stdio: 'ignore' }).on('close', r); });
+    assert.equal((await createService({ root: w.root, kind: 'process' }).is()).isActive, false, 'its node runs on');
   });
   w.npm = await registry(t, await good());
   // What Junction41 registers is on the node's chain too, a block after the key came in, with the money that it seeds.
