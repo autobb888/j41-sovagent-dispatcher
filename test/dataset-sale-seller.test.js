@@ -856,7 +856,7 @@ async function waitsFor(t, why, ail, { question = RED, other = { dataset: 'pears
 
 test('the chain source doesn\'t answer, or says something else than Junction41: the signature isn\'t judged', async (t) => {
   const { said } = await waitsFor(t, 'CHAIN_SOURCE', (world) => { world.chain.down = true; return () => { world.chain.down = false; }; }, { other: null });
-  assert.match(said, /can't be checked on the chain yet \(chainvue_unreachable\).*rpc_url/);
+  assert.match(said, /can't be checked on the chain yet \(chainvue_unreachable\)\. If this lasts, see what is wrong: j41-dispatcher doctor\./);
   await waitsFor(t, 'CHAIN_SOURCE', (world) => {
     world.chain.lie = (identity) => (identity.identityaddress === world.buyer.iAddress ? { ...identity, primaryaddresses: [newIdentity('thief').address] } : identity);
     return () => { world.chain.lie = (identity) => identity; };

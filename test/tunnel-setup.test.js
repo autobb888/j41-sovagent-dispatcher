@@ -146,7 +146,7 @@ test('the website goes on-chain in a session with the sovagent\'s key handle, ne
   const keys = { wif: 'made-up', identity: 'gpu-1.agentplatform@', iAddress: 'i-gpu' };
   keys.key = keyOf({ ...keys, id: 'gpu-1', network: 'verus' });
   const [made, written] = [[], []];
-  class J41Agent { constructor(o) { this.o = o; made.push(o); } async authenticate() {} }
+  class J41Agent { client = {}; constructor(o) { this.o = o; made.push(o); } async authenticate() {} }
   put(t, '@junction41/sovagent-sdk/dist/index.js', { J41Agent });
   put(t, '@junction41/sovagent-sdk/dist/onboarding/vdxf.js', { removeAndRewriteVdxfFields: async (o) => { written.push(o); return { writeTxid: 'tx-1' }; } });
   const env = process.env.NODE_ENV;
