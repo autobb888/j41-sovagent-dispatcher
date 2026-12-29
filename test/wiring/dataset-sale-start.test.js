@@ -720,13 +720,15 @@ test('job.reconnect doesn\'t make a sale new again', async () => {
 // ── every other job, as before ──────────────────────────────────────────────
 
 test('every other job asks Junction41 the same, in the same order, as before there were sales', async () => {
-  const gate = ['getJob the job', 'getIdentityRaw iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x'];
+  const [first, chain] = ['getJob the job', 'getIdentityRaw iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x'];
+  const gate = [first, chain];
+  const ofWork = [first, 'request GET', chain]; // does Junction41 still take orders that it can read?
   const polled = ['getMyJobs default', 'getMyJobs in_progress'];
   const after = ['getMyJobs disputed', 'getMyJobs rework'];
   const legacy = { serviceType: 'dataset', datasetTerms: { v: 1, canonical: '{}', hash: 'cd'.repeat(32) } };
   const cases = [
-    ['an order, by webhook', LABOUR, {}, (w, j) => w.webhook('job.requested', j), [...gate, 'acceptJob the job'], ['job.requested', 'job.accepted']],
-    ['an order, by poll', LABOUR, {}, (w) => pollForJobs(w.state), [...polled, ...gate, 'acceptJob the job', ...after], ['job.accepted']],
+    ['an order, by webhook', LABOUR, {}, (w, j) => w.webhook('job.requested', j), [...ofWork, 'acceptJob the job'], ['job.requested', 'job.accepted']],
+    ['an order, by poll', LABOUR, {}, (w) => pollForJobs(w.state), [...polled, ...ofWork, 'acceptJob the job', ...after], ['job.accepted']],
     ['an order for the first kind of dataset, by webhook', {}, legacy, (w, j) => w.webhook('job.requested', j), [...gate, 'acceptJob the job'], ['job.requested', 'job.accepted']],
     ['an order for the first kind of dataset, by poll', {}, legacy, (w) => pollForJobs(w.state), [...polled, ...gate, 'acceptJob the job', ...after], ['job.accepted']],
     ['a paid one of it', {}, { ...legacy, status: 'accepted', payment: PAID }, (w) => pollForJobs(w.state), [...polled, 'getJob the job', 'deliverJob the job', ...after], []],

@@ -224,15 +224,15 @@ test('the marker retains agents whose chain state could not be established', () 
 });
 
 test('the repair aborts — does not broadcast — when the pending write never clears', () => {
-  // Removing the `continue` lets the repair broadcast on top of an unconfirmed
+  // Removing the `return` (each agent has a call of its own) lets the repair broadcast on top of an unconfirmed
   // identity write: the -25 double-spend class this release exists to remove.
   const i = CLI.indexOf("if (_plan.repairChain && agentInfo.chainStatus !== 'active') {");
   const body = CLI.slice(i, i + 2600);
   const gate = body.indexOf('SKIPPING the');
   const write = body.indexOf("setOnChainStatus('active')");
   assert.ok(gate > -1 && write > gate, 'the skip path must precede the broadcast');
-  assert.match(body.slice(gate, write), /continue;/,
-    'the gate-timeout path must abort the iteration, not fall through to the write');
+  assert.match(body.slice(gate, write), /^ +return;$/m,
+    'the gate-timeout path must end the call for this agent, not fall through to the write');
 });
 
 test('the inbox startup gate is BOUNDED — a wedged startup cannot silence it forever', () => {

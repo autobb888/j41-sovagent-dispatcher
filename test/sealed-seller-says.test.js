@@ -92,6 +92,8 @@ test('a key binding for access contracts only is no key for hires', async (t) =>
   assert.deepEqual(await s.ask(SELLER), { isSealed: false });
   s.pass(30 * 24 * 3600_000);
   assert.deepEqual(await s.ask(SELLER), { isSealed: false }); // it ran out, and still says that hires aren't in it
+  s.pass(-61 * 24 * 3600_000);
+  assert.deepEqual(await s.ask(SELLER), { isSealed: false }); // so does one that is ahead of this computer's clock
   s.show({ marked: true });
   await refuses(s, 'SELLER_KEY_HIDDEN');
 });

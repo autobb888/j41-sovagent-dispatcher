@@ -870,6 +870,28 @@ test('paid extra time that can\'t be seen: the work goes on with what it had, an
   assert.deepEqual(s.program.seller.paidBeside(h.hire).sort(), ['2', '3']);
 });
 
+test('extra time that was paid while the own node was away gets to the worker as soon as that is back', async (t) => {
+  const look = lookByHand();
+  const s = await createSellerScene(t, { checkPayment: look.checkPayment });
+  const h = await s.hired();
+  const next = async () => { s.pass(31_000); await s.program.poll(); };
+  await next();
+  await h.buyer.say({ id: 'r', kind: 'extension_reason', text: 'More, please.', about: { amount: '2', currency: 'VRSCTEST', tokens: null } });
+  await s.asBuyer(h.job, 'extensions', { amount: 2 });
+  await next();
+  const [row] = h.job.extensions;
+  assert.equal(row.status, 'approved');
+  Object.assign(row, { agentTxid: '1'.repeat(64) });
+  s.j41.pay(h.job.id, row);
+  look.isQuiet = true;
+  await next();
+  const got = () => s.worker.got.filter(([w, e]) => w === 'step' && e.what === 'more').length;
+  assert.deepEqual([look.asked.length > 0, got(), stateOf(s, h.job).code], [true, 0, null]);
+  look.ok = true;
+  s.program.seller.nodeIsBack();
+  await waitFor(() => got() === 1);
+});
+
 test('a paid rework begins once its payment can be seen, and a free one at once', async (t) => {
   for (const cost of [0.5, 0]) {
     const look = lookByHand();

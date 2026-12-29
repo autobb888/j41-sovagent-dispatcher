@@ -27,6 +27,21 @@ test('two sovagents in one dispatcher: each takes its own orders with its own ke
   assert.equal(d.service.working(), 2);
 });
 
+test('the own Verus node is back: what waited for it goes on at once, for every sovagent', async (t) => {
+  let isAway = true;
+  const d = await dispatcher(t, { checkPayment: async () => (isAway ? { ok: false, code: 'HIRE_PAYMENT_UNCHECKED', message: 'the node is away' } : { ok: true }) });
+  const jobs = [];
+  for (const [i, who] of d.sovagents.entries()) jobs.push(await d.buy(who, `For ${i}.`));
+  await d.poll();
+  await until(() => jobs.every((job) => job.accepted));
+  for (const { id } of jobs) d.j41.pay(id);
+  await d.poll();
+  await until(() => d.service.list().filter((h) => h.code === 'HIRE_PAYMENT_UNCHECKED').length === 2);
+  isAway = false;
+  d.service.nodeIsBack();
+  await until(() => d.starts.length === 2);
+});
+
 test('an order for one sovagent that Junction41 shows to the other isn\'t taken by either as its own', async (t) => {
   const d = await dispatcher(t);
   const [one, two] = d.sovagents;
