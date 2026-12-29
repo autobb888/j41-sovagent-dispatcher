@@ -1556,6 +1556,30 @@ async function guidedSources() {
   return { j41: j41Source(client), client, chainvue, network: J41_NETWORK };
 }
 
+/** For `doctor`: can the work of each sovagent here be hired now? Asked as a buyer asks, with no key and no sign-in. */
+async function hiresNow(wanted = listRegisteredAgents()) {
+  const { hiredNow } = require('./sealed-hires/can-be-hired');
+  const { sellingTrouble } = require('./sealed-hires/sovguard-command');
+  const { createIntakeStore } = require('./access-contract-intake');
+  const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+  const [partsOf, client, network] = [sovguardPartsOf(), new J41Client({ app: APP, apiUrl: J41_API_URL }), IS_MAINNET ? 'verus' : J41_NETWORK];
+  const isRunning = await require('./lock-leftovers').dispatcherRuns(DISPATCHER_DIR);
+  const one = async (id) => {
+    const { iAddress, kind } = loadAgentKeys(id) ?? {};
+    if (!iAddress || (parseListingKind(kind) || 'agent') !== 'agent') return [];
+    const { said, published } = partsOf(id);
+    const is = await hiredNow({
+      id, iAddress, published, client: () => client, epochs: createIntakeStore(path.join(AGENTS_DIR, id), { keystore }).epochs, isRunning, isOn: sealedAreOn(),
+      sovguardTrouble: () => sellingTrouble({ network, agentId: id, said, published }),
+    });
+    // One that only buys has no listing, here or on the chain, and needs no line.
+    return listedServices(id).length || (is.canBe !== null && is.code !== 'NOTHING_FOR_SALE') ? [is] : [];
+  };
+  const [ids, all] = [[...wanted], []];
+  while (ids.length) all.push(...await Promise.all(ids.splice(0, 5).map(one)));
+  return all.flat();
+}
+
 async function doctorLiveInputs() {
   let llm = { configured: false, provider: '' };
   let computeEnabled = false;
@@ -1590,7 +1614,8 @@ async function doctorLiveInputs() {
   });
   const modelEnds = require('./model-check.js').modelEndsOf(listRegisteredAgents(), loadAgentConfig, cfg);
   const verusNode = await require('./node/parts').nodeNow(); // before the door is asked, which knows only what was seen
-  return { llm, outOfReach, modelEnds, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), verusNode, setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
+  const hires = await hiresNow().catch(() => []); // doctor still runs
+  return { llm, outOfReach, modelEnds, hires, computeEnabled, nvidiaRuntime, cfg, outboundSshV1, signing: door.state(), verusNode, setup: { port: cfg && cfg.runtime ? cfg.runtime.control_api_port : undefined, sources: guidedSources, keystore } };
 }
 
 program
@@ -3417,6 +3442,11 @@ program
           process.exit(1);
         }
       }
+      const isWork = !isGpuRentalJob(fullJob, rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob);
+      if (isWork && await readableHiresOf({}).isTooLate(fullJob, versionOf(agent.client))) {
+        console.error(`❌ SEALED_ONLY: ${require('./sealed-hires/errors').SENTENCES.SEALED_ONLY}. Nothing was signed or accepted.`);
+        process.exit(1);
+      }
       const who = { id: agentId, identity: keys.identity, iAddress: keys.iAddress };
       const check = await newHireChecks(ownChain, () => agent.client).atAccept(who, fullJob, { isAnyPrice: true }); // its price is shown below
       if (!check.ok) {
@@ -3453,7 +3483,7 @@ program
   .option('--request-id <id>', 'Your own number for this hire, up to 200 characters. The same command with it again makes no second hire and no second payment')
   .option('--max-total <n>', 'The most that this may cost, with Junction41\'s fee. Above it nothing is ordered')
   .option('--terms <fingerprint>', 'Order only on these terms: `terms.sha256` of an earlier answer, or of the listing at Junction41. On other ones nothing is ordered')
-  .option('--sovguard', 'SovGuard reads the messages and files of this hire and looks for tricks. Without it: as the listing says, and off unless that says yes. Not for data, and not for a sealed hire: there j41-dispatcher sovguard says it')
+  .option('--sovguard', 'For a computer or a model: SovGuard reads the messages and files of this hire and looks for tricks. Without it: as the listing says, and off unless that says yes. For work: j41-dispatcher sovguard')
   .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
   .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])
   .option('--new-since <day>', 'Buy the rows that were seen from this day on (YYYY-MM-DD, UTC), where the dataset has observed_at')
@@ -3702,15 +3732,14 @@ function sovguardPartsOf() {
 function sealedReadLines(agentId, services = []) {
   const said = saidOfSovguard(agentId);
   if (!said) return [];
-  const { BOTH_KINDS, SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
+  const { SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
   const { whoReads } = require('./who-can-read');
   const isListed = services.some(require('./access-contract-terms').sovguardOn);
   const isOther = services.length > 0 && said !== 'own' && isListed !== (said === 'j41');
   return [
     `  Hired sealed: ${whoReads({ isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said } })}, unless the buyer has theirs on.`,
     `  ${SHOWN_IN_DISPUTE}`,
-    ...(isOther ? ['  Its listing says something else about SovGuard than its key. In sealed hires the key counts: j41-dispatcher sovguard'] : []),
-    ...(said === 'own' && isListed ? [`  ${BOTH_KINDS}.`] : []),
+    ...(isOther ? ['  Its listing says something else about SovGuard than its key. The key counts: j41-dispatcher sovguard'] : []),
   ];
 }
 
@@ -3723,8 +3752,7 @@ const knownSellers = () => listRegisteredAgents()
 /** What Junction41 can read of what buyers order, a line for each. `sovguard`: what a sovagent that takes sealed hires says of it, else null. */
 function ordersLines(sellers) {
   const { ordersLine } = require('./who-can-read');
-  const onlySealed = loadDispatcherConfig().seal?.only === true;
-  return sellers.map(({ id, kind, sovguard }) => ordersLine(id, kind, { isSealed: Boolean(sovguard), sovguard, onlySealed }));
+  return sellers.map(({ id, kind, sovguard }) => ordersLine(id, kind, { isSealed: Boolean(sovguard), sovguard }));
 }
 
 /** Can this buyer have hires that Junction41 can't read, or have them from before? */
@@ -3787,7 +3815,15 @@ function orderOpenHere(buyerAgentId, agent, jobId, partsOf = buyerParts) {
   if (!maySeal(buyerAgentId) || require('./job-parties').partyOf(DISPATCHER_DIR, 'hired', jobId)) return null;
   const { sealed } = partsOf(buyerAgentId, agent).buyer;
   const open = sealed.list().find((h) => h.role === 'buyer' && !h.jobId);
-  return open ? `An order that Junction41 can't read went out from here ${new Date(open.at).toISOString()}, and its number never came back. This job could be it, so nothing was paid. Give the same hire command again, with its --request-id if it had one, and pay after that. If you don't want that order any more, take its folder away: ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires', open.ref)}` : null;
+  if (!open) return null;
+  const isAward = Boolean(sealed.open(open.ref)?.facts().bountyHash);
+  const again = isAward ? 'It is for a winner of a bounty of yours: award it to the same ones again in the dashboard' : 'Give the same hire command again, with its --request-id if it had one';
+  return `An order that Junction41 can't read went out from here ${new Date(open.at).toISOString()}, and its number never came back. This job could be it, so nothing was paid. ${again}, and pay after that. If you don't want that order any more, take its folder away: ${path.join(AGENTS_DIR, buyerAgentId, 'sealed-hires', open.ref)}`;
+}
+/** For the dashboard, where a bounty is awarded. */
+function sealedBuyerFor(agentId, agent) {
+  if (!sealedAreOn()) throw new Error('Sealed hires aren\'t there on mainnet yet, and there is no other kind of hire. Nothing was signed.');
+  return buyerParts(agentId, agent).buyer;
 }
 const needKeys = (sealed) => { if (!sealed.hire) throw sealed.why; return sealed.hire; };
 
@@ -7707,7 +7743,7 @@ program
       }
       return;
     }
-    require('./dashboard.js').main().catch((e) => { console.error(e); process.exit(1); });
+    require('./dashboard.js').main({ sealedBuyerFor }).catch((e) => { console.error(e); process.exit(1); });
   });
 
 // ── The job-agent image ─────────────────────────────────────────────────────
@@ -9602,6 +9638,11 @@ program
     safeInterval(() => sealedHiresOf(state).tick(), 60 * 1000, 'SealedHires');
     safeInterval(() => announceKeys(state), 60 * 60 * 1000, 'SealedKeys');
     const announcing = announceKeys(state).catch((e) => console.error(`[SealedKeys] ${e.message}`));
+    // When the hires end that Junction41 can read is noted when it is heard, so it is asked for also while no order comes.
+    const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
+    const hearEnd = () => readableHiresOf(state).endedAt(versionOf(new J41Client({ app: APP, apiUrl: J41_API_URL })));
+    safeInterval(hearEnd, 5 * 60 * 1000, 'ReadableHires');
+    await hearEnd().catch((e) => console.error(`[ReadableHires] ${e.message}`));
 
     safeInterval(() => renewOffers(state), 20 * 60 * 1000, 'Offers');
 
@@ -9828,6 +9869,7 @@ program
     // One without a model that its job containers can use isn't ready (said above). It can still sell what needs none.
     const live = sellersOf(readyAgents).filter((a) => state.modelGone.get(a.id)?.isPart !== false);
     console.log(`Ready agents: ${live.length}\n`);
+    if (loadDispatcherConfig().seal) console.log('  [seal] in config.toml does nothing any more, because every hire of work is sealed now. You can take it out.\n');
 
     // What a newcomer needs between "started" and their first job: proof the
     // fleet is actually listed, the name a buyer would search for, and an
@@ -11611,6 +11653,7 @@ async function runHireabilityDoctor(agentId, options) {
     return 1;
   }
 
+  const sealed = new Map((await hiresNow(targets.map((t) => t.id)).catch(() => [])).map((is) => [is.id, is])); // its work is only hired sealed
   const rowFor = (t, snapshotOrErr) => {
     const identity = (t.keys && t.keys.identity) || null;
     if (snapshotOrErr && snapshotOrErr._gatherError) {
@@ -11628,7 +11671,13 @@ async function runHireabilityDoctor(agentId, options) {
         },
       };
     }
-    return { id: t.id, identity, diagnosis: diagnoseAgent(snapshotOrErr) };
+    const diagnosis = diagnoseAgent(snapshotOrErr);
+    const is = sealed.get(t.id);
+    if (is?.canBe === false) {
+      diagnosis.hireable = false;
+      diagnosis.blockers.push({ code: is.code.toLowerCase(), problem: is.why, fix: is.todo });
+    } else if (is?.canBe === null) diagnosis.warnings.push(is.text);
+    return { id: t.id, identity, diagnosis };
   };
 
   const rows = [];
@@ -17419,7 +17468,7 @@ function sealedHiresOf(state) {
     state.sealedHires = createSealedService({
       sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
       clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
-      rules: (agentInfo, job) => sealedHireRules(state, agentInfo, job),
+      rules: (agentInfo, job, line) => sealedHireRules(state, agentInfo, job, line),
       hasRoom: (agentInfo) => !setAside.fullForNewHires(state, MAX_AGENTS) && !guestIsFull(state, agentInfo) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
       mayExtend: () => {
         const cfg = loadConfig();
@@ -17481,7 +17530,7 @@ function sealedWorkersOf(state) {
  * Today's rules for a hire, for a sealed one: is there a place, does the model answer, is the sovagent for sale, may this buyer
  * order, and is the price the listing's. Null if it may be taken, else { code, message } and it is asked again later.
  */
-async function sealedHireRules(state, agentInfo, job) {
+async function sealedHireRules(state, agentInfo, job, line) {
   const no = (code, message) => ({ code, message, laterMs: 60_000 });
   const wait = state.nodeGate?.whyNotNow();
   if (wait) return no('HIRE_NODE_NOT_READY', `${wait} It is taken once that is ready.`);
@@ -17500,7 +17549,7 @@ async function sealedHireRules(state, agentInfo, job) {
   );
   const { action, reason } = decideAutoAccept({
     chainStatus: status, allowlist: [...allowlist, ...names], preferAllowlist: agentCfg.preferAllowlist === true, buyerVerusId: job.buyerVerusId,
-    names: buyerNamesFromJob(job), resolved: [], hasAllowlistedSibling: false,
+    names: buyerNamesFromJob(job), resolved: [], hasAllowlistedSibling: false, isAwarded: Boolean(line?.bountyHash), // award-check.js has seen that it applied
   });
   if (action !== 'accept') {
     if (status === 'invite') await holdStranger({ state, agentInfo, job, client, isKept: true });
@@ -17511,9 +17560,13 @@ async function sealedHireRules(state, agentInfo, job) {
   return gate.ok ? null : no(gate.code, gate.message);
 }
 
-/** `[seal] only = true`: this dispatcher takes no work that Junction41 can read. True if this hire is held for that. */
-function heldAsReadable(state, agentInfo, job) {
-  if (loadDispatcherConfig().seal?.only !== true) return false;
+/** Since when Junction41 takes no order any more that it can read, as this computer has noted it: readable-hires.js. */
+const readableHiresOf = (state) => { state.readableHires ??= require('./readable-hires').createReadableHires({ dir: DISPATCHER_DIR }); return state.readableHires; };
+const versionOf = (client) => () => client.request('GET', '/v1/version');
+
+/** True for work whose order Junction41 can read and that came after the end of those: it is held, and nothing is begun for it. One from before is taken still. */
+async function heldAsReadable(state, agentInfo, job, client) {
+  if (!(await readableHiresOf(state).isTooLate(job, versionOf(client)))) return false;
   const code = 'SEALED_ONLY';
   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code, message: require('./sealed-hires/errors').SENTENCES[code] }, job, paid: jobPaymentReady(job) });
   return true;
@@ -17800,7 +17853,7 @@ async function pollForJobs(state) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
               if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
-                if (heldAsReadable(state, agentInfo, fullJob)) continue;
+                if (await heldAsReadable(state, agentInfo, fullJob, agent.client)) continue;
                 if (!(await modelAllowsAccept(state, agentInfo, job.id))) continue;
               }
               if (!state._inviteHeld) state._inviteHeld = new Set();
@@ -18998,7 +19051,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
           if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
-            if (heldAsReadable(state, agentInfo, fullJob)) return;
+            if (await heldAsReadable(state, agentInfo, fullJob, agent.client)) return;
             if (!(await modelAllowsAccept(state, agentInfo, jobId))) return;
           }
           if (!state._inviteHeld) state._inviteHeld = new Set();
@@ -19606,6 +19659,7 @@ async function handleWebhookEvent(state, agentId, payload) {
       try {
         const agent = await getAgentSession(state, agentInfo);
         const fullJob = await agent.client.getJob(bountyJobId);
+        if (fullJob?.sealed) { sealedHiresOf(state).poll(agentInfo, [fullJob]); return; }
         if (isSale(agentInfo, heard, fullJob)) return;
         if (heldForSetAside(state, fullJob)) return; // the poll accepts it once there is a place
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
@@ -19622,7 +19676,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             }
             clearPriceHold(state, bountyJobId);
           }
-          if (heldAsReadable(state, agentInfo, fullJob)) return;
+          if (await heldAsReadable(state, agentInfo, fullJob, agent.client)) return;
           if (!(await modelAllowsAccept(state, agentInfo, bountyJobId))) return;
           if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob))) return; // it waits for its payment, as every other hire does
           console.log(`[Webhook] ✅ Bounty job ${bountyJobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
@@ -22617,7 +22671,7 @@ program
 
 program
   .command('sovguard [choice]')
-  .description('Who checks what comes in, in sealed hires: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. In hires that Junction41 can read its yes switches SovGuard on, and with its no it is off unless the buyer switches it on')
+  .description('Who checks what comes in, where work is hired: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. Not for data, computers and models: there the listing decides')
   .option('--agent <id>', 'Only for this sovagent')
   .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
   .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')
@@ -22922,6 +22976,8 @@ program
     // confirmation at all — the TUI equivalent has always asked. It is also the
     // one place a headless caller could spend without meeting the exit-2
     // contract every other money command now follows.
+    const long = require('./bounty-award.js').tooLongLine(options);
+    if (long) { console.error(`❌ ${long} Nothing was posted.`); process.exit(1); }
     sayWhoReads('post-bounty', options, { say: (line) => console.log(`  ${line}`) });
     if (!options.yes) {
       console.log(`\n  Posting a bounty from ${agentId} (${keys.identity})`);
@@ -22976,7 +23032,8 @@ program
     await agent.authenticate();
 
     try {
-      const picked = resolveApplyListing(await require('./my-services').myServices(agent._client), options.service);
+      const services = await require('./my-services').myServices(agent._client);
+      const picked = resolveApplyListing(services, options.service);
       if (picked.error) {
         console.error(`❌ ${picked.error}`);
         process.exit(1);
@@ -22985,6 +23042,10 @@ program
       const session = await agent._client.getSession();
       if (!session || !session.verusId) throw new Error('Not authenticated: no session identity to sign the application with');
       sayWhoReads('apply-bounty', options, { say: (line) => console.log(`  ${line}`) });
+      // An award is only taken with this note, so it is there before Junction41 hears of the application.
+      const { createBountyNotes, toApplyFor } = require('./bounty-notes');
+      const bounty = toApplyFor(await agent._client.getBounty(bountyId));
+      await createBountyNotes(path.join(AGENTS_DIR, agentId)).note({ ...bounty, service: require('./order-facts').nameOnChain(services.find((s) => s.id === picked.serviceId)), serviceId: picked.serviceId });
       const timestamp = Math.floor(Date.now() / 1000);
       const signature = await keys.key.signMessage(buildBountyApplyMessage(bountyId, picked.serviceId, session.verusId, timestamp));
       const result = await agent._client.applyToBounty(bountyId, {
@@ -24389,7 +24450,7 @@ program
   .option('--max-total <amount>', 'add: the most for one purchase with the fee, or for one contract with its top-ups')
   .option('--max-term <days>', 'add: the longest term in days')
   .option('--daily-cap <amount>', 'add: the most this rule may spend in a day (resets at local midnight)')
-  .option('--readable', 'add: with --modes once, also work that Junction41 can read (else you are asked)')
+  .addOption(new Option('--readable').hideHelp()) // gone: it is told why
   .option('--auto-renew', 'add: renew contracts this rule bought')
   .addOption(prepaidOption('--carry-credit', 'add: a renewal carries the unused credit (metered only)'))
   .addOption(prepaidOption('--auto-topup-below <pct>', 'add: top up when the balance is below this percent of deposits (1–50)'))
@@ -25085,7 +25146,7 @@ if (process.env.NODE_ENV === 'test') {
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.
   // dashboard.js no longer starts main() on require (tests import the menu).
-  require('./dashboard.js').main().catch((e) => { console.error(e); process.exit(1); });
+  require('./dashboard.js').main({ sealedBuyerFor }).catch((e) => { console.error(e); process.exit(1); });
 } else if (process.argv.length === 3 && process.argv[2] === 'setup') {
   runGuidedSetupCli();
 } else {

@@ -4,6 +4,7 @@
  * functions. What they give is plain data or a hire (hire.js), and what they refuse is a HireError with a fixed code.
  *
  *   plan(wish) → order()          asks the seller's two sources, then orders (buyer-order.js)
+ *   award({ bountyId, … })        the award of a bounty of this sovagent's: a hire for each winner (award.js)
  *   find(jobId, job), view(hire)  the hire behind a job, and its job as it is now
  *   payable(hire)                 the look at everything before money goes; `paying(hire)` is Junction41's client with that in it
  *   state(hire, job)              how it stands: accepted, delivered, asked, disputed, lost (buyer-read.js)
@@ -17,6 +18,7 @@ const { createKeyChecker, j41Source } = require('../access-contract-keycheck');
 const { createRequests } = require('../hire-requests');
 const { createSealedBuyerSigner } = require('../sign-broker');
 const { createAsks } = require('./asks');
+const { createAward } = require('./award');
 const { createOrders } = require('./buyer-order');
 const { createReading } = require('./buyer-read');
 const { buyerDo, createBuyerSteps } = require('./buyer-steps');
@@ -92,6 +94,7 @@ function createBuyer(o) {
     me,
     sealed,
     ...orders,
+    award: createAward({ orders, client, me }),
     ...reading,
     ...does,
     openDispute: open,

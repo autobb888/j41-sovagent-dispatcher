@@ -209,8 +209,7 @@ function dashboardSessions(t, client = {}) {
   const at = require.resolve('@junction41/sovagent-sdk/dist/index.js');
   const real = require(at);
   const made = [];
-  const { awardBounty, _signMessageBuilt } = real.J41Agent.prototype; // an award is the SDK's own
-  class J41Agent { constructor(o) { made.push(o); Object.assign(this, { client, _client: client, keyHolder: o.keyHolder, awardBounty, _signMessageBuilt }); console.log('noise'); } async login() {} emit() {} async authenticate() { console.log('noise'); } stop() { console.log('noise'); } }
+  class J41Agent { constructor(o) { made.push(o); Object.assign(this, { client, _client: client, keyHolder: o.keyHolder }); console.log('noise'); } async login() {} emit() {} async authenticate() { console.log('noise'); } stop() { console.log('noise'); } }
   require.cache[at].exports = { ...real, J41Agent };
   t.after(() => { require.cache[at].exports = real; });
   return made;
@@ -241,25 +240,26 @@ for (const pool of ['plain', 'unlocked']) {
   });
 }
 
-for (const pool of ['plain', 'unlocked']) {
-  test(`who wins a bounty is signed by the key of the one that posted it (${pool})`, async (t) => {
-    const { browseBountiesScreen } = require('../src/dashboard');
-    const { buildBountyAwardMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-    for (const id of fs.readdirSync(AGENTS)) fs.rmSync(path.join(AGENTS, id), { recursive: true }); // the screen takes the first
-    sovagent(t, pool);
-    const bounty = { id: 'bounty-1', title: 'x', amount: 1, status: 'open', posterVerusId: PUBLIC.iAddress, applications: [{ id: 'row-1', applicant_verus_id: 'iWinner' }] };
-    const sent = [];
-    dashboardSessions(t, { getBounties: async () => [bounty], getBounty: async () => bounty, selectBountyClaimants: async (...a) => { sent.push(a); return { jobsCreated: [] }; } });
-    t.mock.method(console, 'log', () => {});
-    t.mock.method(console, 'clear', () => {});
-    const answers = { bountyId: 'bounty-1', action: 'select', selectedIds: ['row-1'], confirm: true, ok: '' };
-    await browseBountiesScreen({ Separator: class {}, prompt: async ([q]) => ({ [q.name]: answers[q.name] }) });
-    assert.equal(sent.length, 1);
-    const [id, { applicantIds, signature, timestamp }] = sent[0];
-    assert.deepEqual([id, applicantIds], ['bounty-1', ['row-1']]);
-    assert.equal(verifyVerusMessage(buildBountyAwardMessage('bounty-1', ['iWinner'], timestamp), g.GOLDEN_ADDRESS, signature), true);
-  });
-}
+test('winners are hired by the buyer of sealed hires that the program gives the dashboard, for the one that posted; without it nobody is, and that is said', async (t) => {
+  const { browseBountiesScreen, useSealedBuyers } = require('../src/dashboard');
+  for (const id of fs.readdirSync(AGENTS)) fs.rmSync(path.join(AGENTS, id), { recursive: true }); // the screen takes the first
+  const id = sovagent(t, 'plain');
+  const bounty = { id: 'bounty-1', title: 'x', amount: 1, status: 'open', posterVerusId: PUBLIC.iAddress, applications: [{ id: 'row-0', applicant_verus_id: 'iHiredAlready', selected: true }, { id: 'row-1', applicant_verus_id: 'iWinner' }] };
+  dashboardSessions(t, { getBounties: async () => [bounty], getBounty: async () => bounty });
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  t.mock.method(console, 'clear', () => {});
+  const answers = { bountyId: 'bounty-1', action: 'select', selectedIds: ['row-1'], confirm: true, ok: '' };
+  let shown;
+  const inquirer = { Separator: class {}, prompt: async ([q]) => { if (q.name === 'selectedIds') shown = q.choices.map((c) => c.value); return { [q.name]: answers[q.name] }; } };
+  await browseBountiesScreen(inquirer);
+  assert.ok(lines.some((l) => /Failed: This needs the whole program/.test(l)));
+  const asked = [];
+  useSealedBuyers((agentId, agent) => ({ award: async ({ agree, ...o }) => { asked.push([agentId, typeof agent.client.getBounty, o]); return { hired: [{ applicant: 'iWinner', jobId: 'job-1' }], left: [], open: [] }; } }));
+  await browseBountiesScreen(inquirer);
+  assert.deepEqual([shown, asked], [['row-1'], [[id, 'function', { bountyId: 'bounty-1', applicantIds: ['row-1'] }]]]);
+  assert.ok(lines.some((l) => /iWinner: job job-1\. Pay once they have taken it: j41-dispatcher pay/.test(l)));
+});
 
 for (const pool of POOLS) {
   test(`a session of the dashboard gets the key handle, and says nothing (${pool})`, async (t) => {

@@ -1,11 +1,11 @@
 'use strict';
-/** The local door orders with the whole line: it names the listing that was read, and what changed since then is the owner's to agree to. And a no to a rework. */
+/** A purchase of the version before that Junction41 can read, ordered with the whole line: it goes on to its end. And a no to a rework. */
 process.env.NODE_ENV = 'test';
 process.env.J41_ALLOW_INSECURE = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readDisputeAnswerV1, readHireV1, readReworkYesV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { listingTermsHash, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene, once } = require('./helpers/door-scene');
 const { READABLE, readableIn } = require('./helpers/order-scene');
@@ -14,15 +14,11 @@ const { offerFacts } = require('./helpers/signed-hire');
 
 const POST = 'POST /v1/harness/purchases';
 async function scene(t, o = {}) {
-  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }], ...o }); // else the owner is asked about each
-  const { j, agent } = await readableIn(x);
+  const x = await createDoorScene(t, { ...READABLE, ...o });
+  const { j, agent, before } = await readableIn(x);
+  const id = await x.boughtBefore('a', { order: before });
   await x.open();
-  return { x, j, agent, wish: (key, more) => x.wish(key, { readableBy: 'junction41', ...more }) };
-}
-/** The listing becomes another one when the door asks for it the `n`th time. */
-function changesAt(j, n, change) {
-  let times = 0;
-  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++times === n) Object.assign(j.entry, change); };
+  return { x, j, agent, id };
 }
 /** A dispute that the seller answers with a rework for this much. */
 async function offers({ x, j, agent }, { id, jobId }, cost) {
@@ -35,8 +31,7 @@ async function offers({ x, j, agent }, { id, jobId }, cost) {
 
 test('a purchase that Junction41 can read: the line names the listing; a no to a rework reaches the seller, and the yes to the next one names that one', async (t) => {
   const s = await scene(t);
-  const { x, j, agent, wish } = s;
-  const { id } = await x.does(POST, wish('a'));
+  const { x, j, agent, id } = s;
   let p = null;
   await x.until(async () => { p = await x.get(id); return p.jobId !== null; }, () => JSON.stringify(p));
   assert.equal(readHireV1(j.took[0][1].line).termsHash, listingTermsHash(j.entry));
@@ -76,8 +71,7 @@ test('a purchase that Junction41 can read: the line names the listing; a no to a
 });
 
 test('a purchase that Junction41 can read, and the seller complained first: the program\'s own complaint takes the place of theirs', async (t) => {
-  const { x, j, agent, wish } = await scene(t);
-  const { id } = await x.does(POST, wish('a'));
+  const { x, j, agent, id } = await scene(t);
   let p = null;
   await x.until(async () => { p = await x.get(id); return p.jobId !== null; }, () => JSON.stringify(p));
   await agent.acceptNewOrder(await agent.client.getJob(p.jobId));
@@ -99,25 +93,27 @@ test('a purchase that Junction41 can read, and the seller complained first: the 
   assert.deepEqual([own.state, own.reason, own.next, job.dispute.reason], ['disputed', null, ['withdraw', 'messages'], 'It is in German.']);
 });
 
-/** The listing changes between the order and what was read before it. `isByRule`: a rule had allowed this purchase, and else its owner did. */
-async function asksAgain(t, isByRule) {
-  const { x, j, wish } = await scene(t, isByRule ? {} : { rules: [] });
-  changesAt(j, isByRule ? 2 : 3, { description: 'Without the pictures.' });
-  const { id } = await x.does(POST, wish('a'));
-  if (!isByRule) await x.owner(`POST /v1/owner/approvals/${id}/approve`);
+test('a rule allows it, and the listing says something else by the time of the order: the owner is asked, with what changed', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  let looks = 0;
+  x.front = ({ at }) => {
+    if (at !== 'GET /v1/services/svc-1' || (looks += 1) !== 2) return;
+    x.s.pass(61_000);
+    x.s.show({ list: [{ ...LISTING, description: 'Without the pictures.' }] });
+  };
+  const { id } = await x.does(POST, x.wish('a'));
   let p = null;
   await x.until(async () => { p = await x.get(id); return p.reason === 'offer_changed' || p.jobId !== null; }, () => JSON.stringify(p));
-  assert.deepEqual([p.state, p.changes, p.jobId, j.jobs.size, x.broadcasts.length], ['pending_approval', [{ what: 'description', before: LISTING.description, now: 'Without the pictures.' }], null, 0, 0]);
+  assert.deepEqual([p.state, p.changes, p.jobId, x.j41.jobs.size, x.broadcasts.length], ['pending_approval', [{ what: 'description', before: LISTING.description, now: 'Without the pictures.' }], null, 0, 0]);
   const [e] = (await x.owner('GET /v1/owner/approvals')).data;
   assert.deepEqual([e.queueReason, e.changes], ['offer_changed', [`description: ${LISTING.description} → Without the pictures.`]]);
   await x.owner(`POST /v1/owner/approvals/${id}/approve`);
   await x.until(async () => { p = await x.get(id); return p.jobId !== null; }, () => JSON.stringify(p));
-  assert.deepEqual([j.jobs.size, readHireV1(j.took[0][1].line).termsHash, p.changes], [1, listingTermsHash(j.entry), undefined]);
-}
-test('a rule allows it, and the listing says something else by the time of the order: the owner is asked, with what changed', (t) => asksAgain(t, true));
-test('the owner said yes, and the listing says something else by the time of the order: they are asked again, with what changed', (t) => asksAgain(t, false));
+  assert.deepEqual([x.j41.jobs.size, p.changes], [1, undefined]);
+});
 
-test('the same with a hire that Junction41 can\'t read, whose listing comes from the chain', async (t) => {
+test('the listing says something else before the owner says yes: they are asked again, with what changed', async (t) => {
   const x = await createDoorScene(t, { rules: [] });
   await x.open();
   const { id } = await x.does(POST, x.wish('a'));
@@ -160,22 +156,17 @@ test('data: the order names the listing, and another listing asks the owner firs
   assert.deepEqual([x.jobs().length, x.sent()], [2, 2]);
 });
 
-test('a seller who has moved to offers: the program reads the seller\'s own terms with the price, readable and sealed, and the order names the offer', async (t) => {
+test('a seller who has moved to offers: the program reads the seller\'s own terms with the price, and the order names the offer', async (t) => {
   const offer = { v: 1, id: 'translate', name: 'Translation', status: 'active', price: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: 'none', agent: { length: '60m' }, terms: { refundPercent: 0, complainHours: 48 } };
-  const { x, j, wish } = await scene(t);
-  j.offer = offer;
-  const { terms } = await x.does(`${POST}/price`, wish('a'));
-  assert.deepEqual([terms.givesNothingBack, terms.refundPercent, terms.complainMinutes, terms.sellerSays, terms.lines[0], terms.lines.at(-1)], [true, 0, 2880, null, 'No money back, even if nothing is delivered.', 'Junction41\'s fee doesn\'t come back.']);
-  const { id } = await x.does(POST, wish('b'));
+  const x = await createDoorScene(t);
+  x.listing = { name: 'Translation', offer: { id: 'translate' } };
+  x.s.show({ list: [offer] });
+  await x.open();
+  const { terms, sealed } = await x.does(`${POST}/price`, x.wish('a'));
+  assert.deepEqual([sealed, terms.givesNothingBack, terms.refundPercent, terms.complainMinutes, terms.sellerSays, terms.lines[0], terms.lines.at(-1)], [true, true, 0, 2880, null, 'No money back, even if nothing is delivered.', 'Junction41\'s fee doesn\'t come back.']);
+  const { id } = await x.does(POST, x.wish('b'));
   let p = null;
   await x.until(async () => { p = await x.get(id); return p.jobId !== null; }, () => JSON.stringify(p));
-  const { service, form, termsHash } = readHireV1(j.took[0][1].line);
+  const { service, form, termsHash } = parseHireLine(x.job(p.jobId).text);
   assert.deepEqual({ service, form, termsHash }, (({ value, ...is }) => is)(offerFacts(offer)));
-
-  const sealed = await createDoorScene(t);
-  sealed.listing = { name: 'Translation', offer: { id: 'translate' } };
-  sealed.s.show({ list: [offer] });
-  await sealed.open();
-  const price = await sealed.does(`${POST}/price`, sealed.wish('a'));
-  assert.deepEqual([price.sealed, price.terms.givesNothingBack], [true, true], JSON.stringify(price));
 });

@@ -65,17 +65,18 @@ test('entered with the command, it counts from the next order on; a mistake in t
   assert.deepEqual([(await x.run(['sovguard', 'off', '--buying'])).out.code, fs.readFileSync(file, 'utf8')], ['SOVGUARD_SETTINGS_WRONG', '[sovguard]\nbuying = of']);
 });
 
-test('the help says for which hires the listing decides, and what a no in it means', async (t) => {
+test('the help says for what the listing decides, and what a no in it means', async (t) => {
   const x = await createCliScene(t);
   const help = (await x.run(['sovguard', '--help'], { typed: '' })).stdout.replace(/\s+/g, ' ');
-  assert.match(help, /In hires that Junction41 can read its yes switches SovGuard on, and with its no it is off unless the buyer switches it on/);
+  assert.match(help, /its no, or no listing, is off\. Not for data, computers and models: there the listing decides/);
   assert.doesNotMatch(help, /always follow the listing/);
 });
 
-test('a hire that Junction41 can read doesn\'t look at any of this', { timeout: 120_000 }, async (t) => {
+test('a hire of the version before, which Junction41 can read, doesn\'t look at any of this', { timeout: 120_000 }, async (t) => {
   const x = await createCliScene(t, { isMarked: false, sellerIsOn: false, toml: '[sovguard]\nbuying = "of"\n' });
-  const { out } = await x.hire();
-  assert.deepEqual([out.code, out.sealed, x.readable.length], ['HIRED', false, 1]);
+  await x.orderedBefore('r-1');
+  const { out } = await x.hire(['--request-id', 'r-1', '--pay']);
+  assert.deepEqual([out.code, out.isAgain, out.paid, x.readable.length], ['HIRED', true, true, 1], JSON.stringify(out));
 });
 
 test('nobody is stopped who has nothing in their content map: the hire goes out, with nobody\'s SovGuard, and says so', { timeout: 120_000 }, async (t) => {
@@ -179,7 +180,7 @@ test('setup without a terminal, or with --yes, asks nobody: it is off, and says 
   assert.equal(listed.config(), null);
 });
 
-test('inspect says who reads which hires, where a listing asks for Junction41\'s and its sealed hires have another', { timeout: 120_000 }, async (t) => {
+test('inspect says who reads its hires, where a listing asks for Junction41\'s and its key says another', { timeout: 120_000 }, async (t) => {
   const x = await createCliScene(t);
   const { contentmultimap } = identityOf([{ ...LISTING, sovguard: true }]);
   x.j41.identities.set(BUYER, { ...x.j41.identities.get(BUYER), contentmultimap });
@@ -188,11 +189,9 @@ test('inspect says who reads which hires, where a listing asks for Junction41\'s
     return (await x.run(['inspect', 'one'], { typed: '' })).stdout;
   };
   const own = await says('own');
-  assert.match(own, /Hired sealed: No server of Junction41 can read this hire\. Your own SovGuard reads what comes in to you/);
-  assert.match(own, /In sealed hires your own SovGuard reads what the buyer sends, in the others Junction41's\./);
+  assert.match(own, /Hired sealed: No server of Junction41 can read this hire\. If the other side uses the website, .*\. Your own SovGuard reads what comes in to you/);
   assert.match(own, /In a dispute about a sealed hire either side can show single messages/);
   assert.doesNotMatch(own, /something else/);
   const off = await says('off');
   assert.match(off, /Its listing says something else about SovGuard than its key/);
-  assert.doesNotMatch(off, /in the others/);
 });

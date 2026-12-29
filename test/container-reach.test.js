@@ -75,7 +75,7 @@ test('start: a model at localhost isn\'t live and isn\'t on offer, and it says w
   assert.doesNotMatch(list, /agent-1/);
   assert.match(said, /agent-1: its model \(http:\/\/localhost:11434\) is on this computer itself\. That isn't possible yet[^]*https address\. Until then it takes no hires and isn't on offer/);
   assert.match(said, /agent-1: left off/);
-  assert.match(said, /Buyers' orders to agent-2: Junction41 can read them\./);
+  assert.match(said, /Buyers' orders to agent-2: it can't be hired now, because every hire is sealed and it takes none yet\. What to do says j41-dispatcher doctor\./);
   assert.doesNotMatch(said, /Buyers' orders to agent-1/);
 });
 

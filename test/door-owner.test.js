@@ -23,7 +23,7 @@ test('without a rule the owner is asked, with the seller\'s words, the warning a
   assert.deepEqual([asked.state, asked.reason, asked.next, asked.warning], ['pending_approval', 'no_rule', ['cancel'], warning]);
   assert.deepEqual(spent(x), [0, 0]);
   const [e] = (await x.owner('GET /v1/owner/approvals')).data;
-  assert.deepEqual([e.id, e.type, e.price.total, e.maxTotal, e.sealed, e.readers, e.warning, e.purpose, e.text], [asked.id, 'purchase', '1.05000000', '2.00000000', true, ['No server of Junction41 can read this hire'], warning, 'for &lt;b&gt;Marta&lt;/b&gt;', x.wish('a').text]);
+  assert.deepEqual([e.id, e.type, e.price.total, e.maxTotal, e.sealed, e.readers, e.warning, e.purpose, e.text], [asked.id, 'purchase', '1.05000000', '2.00000000', true, ['No server of Junction41 can read this hire', 'If the other side uses the website, the page that opens it there comes from Junction41'], warning, 'for &lt;b&gt;Marta&lt;/b&gt;', x.wish('a').text]);
 
   // What a yes with a rule would allow from then on stands there before it: this listing, and no other of the same seller.
   const only = { effect: 'allow', kind: 'agent', seller: x.SELLER, listing: 'svc-1', modes: ['once'], maxTotal: '2', dailyCap: '2' };
@@ -69,7 +69,7 @@ test('what can\'t be bought is refused before anything is ordered, and says why'
   assert.deepEqual(await is('no'), ['refused', 'deny_rule']);
   x.rules([{ effect: 'allow', kind: 'agent', modes: ['once'], maxTotal: '1.5', dailyCap: '5' }]);
   assert.deepEqual(await is('more'), ['pending_approval', 'total'], 'the rule is about the most that it may cost, not about the price now');
-  for (const [body, why] of [[{ maxTotal: undefined }, 'no limit'], [{ maxTotal: 2 }, 'a number'], [{ text: '' }, 'no text'], [{ kind: 'model' }, 'a kind that isn\'t bought so'], [{ readableBy: 'all' }, 'readable by whom'], [{ idempotencyKey: 'a b' }, 'a key with a space']]) {
+  for (const [body, why] of [[{ maxTotal: undefined }, 'no limit'], [{ maxTotal: 2 }, 'a number'], [{ text: '' }, 'no text'], [{ kind: 'model' }, 'a kind that isn\'t bought so'], [{ readableBy: 'x' }, 'readable by somebody else'], [{ idempotencyKey: 'a b' }, 'a key with a space']]) {
     const { status, code } = await x.call('POST /v1/harness/purchases', { ...x.wish('bad'), ...body });
     assert.deepEqual([status, code], [400, 'bad_request'], why);
   }

@@ -52,6 +52,14 @@ const SAME = ['price', 'fee', 'total', 'currency', 'sealed', 'sovguard', 'editio
 const isText = (v, most) => typeof v === 'string' && v.trim() !== '' && v.length <= most;
 const bad = (message) => { throw callError('bad_request', message); };
 
+/**
+ * Until every hire was sealed a program could say `readableBy: "junction41"`: Junction41 may read this one. Nobody makes use of that any more, and it
+ * may still be there. So it is the same purchase with it and without, also one that the version before kept with the hash of both.
+ */
+const MAY_READ = { readableBy: 'junction41' };
+const hashOf = (body) => createHash('sha256').update(canonical(body)).digest('hex');
+function hashesOf({ readableBy: _, ...body }) { return [hashOf(body), hashOf({ ...body, ...MAY_READ })]; }
+
 /** What a program asks for, checked: the body without its key. */
 function readRequest(body, { isPrice = false } = {}) {
   const b = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
@@ -59,13 +67,13 @@ function readRequest(body, { isPrice = false } = {}) {
   if (!SELLER.test(String(b.seller))) bad('seller is an i-address');
   if (!isText(b.listingId, 128)) bad('listingId is needed');
   if (b.purpose !== undefined && !(typeof b.purpose === 'string' && b.purpose.length <= PURPOSE_MAX)) bad(`purpose is a text with at most ${PURPOSE_MAX} characters`);
-  if (b.readableBy !== undefined && b.readableBy !== 'junction41') bad('readableBy is "junction41", or not there');
+  if (b.readableBy !== undefined && b.readableBy !== MAY_READ.readableBy) bad('readableBy is "junction41", or not there. It does nothing any more: every hire of work is sealed');
   let maxTotal = null;
   if (b.maxTotal !== undefined || !isPrice) {
     try { maxTotal = amountText(typeof b.maxTotal === 'string' ? b.maxTotal : NaN); } catch { bad('maxTotal is needed: the most that this may cost with the fee, as a text like "2.5"'); }
     if (satsOf(maxTotal) === 0n) bad('maxTotal is more than 0');
   }
-  const q = { kind: b.kind, seller: b.seller, listingId: b.listingId, text: b.text ?? null, purpose: b.purpose || null, readableBy: b.readableBy ?? null, maxTotal };
+  const q = { kind: b.kind, seller: b.seller, listingId: b.listingId, text: b.text ?? null, purpose: b.purpose || null, maxTotal };
   if (b.kind === 'agent') {
     if (!(isPrice && b.text === undefined) && !isText(b.text, TEXT_MAX)) bad(`text says what the sovagent is to do, with at most ${TEXT_MAX} characters`);
     return { ...q, text: b.text ?? '' };
@@ -214,7 +222,7 @@ function createDoor({
   }
   const plain = (amount) => amount.replace(/\.?0+$/, '') || '0';
   /** A purchase as the rules are asked about it. */
-  const askOf = (q, { total, sealed }) => ({ kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.datasetId ? { datasetId: q.datasetId } : {}), mode: ONCE, budget: plain(q.maxTotal ?? total), firstPayment: plain(total), readable: q.kind === 'agent' && sealed === false });
+  const askOf = (q, { total }) => ({ kind: q.kind, seller: q.seller, listingId: q.listingId, ...(q.datasetId ? { datasetId: q.datasetId } : {}), mode: ONCE, budget: plain(q.maxTotal ?? total), firstPayment: plain(total) });
   /** What the rules say now of a purchase that somebody said yes to. It has its part of the day already, so no sum of a day is looked at. */
   const rulesFor = (p) => matchRule(buylists.get(p.harnessId), askOf(p, p.offer));
   /** Does that yes still hold? The owner's own does, until a rule forbids it. */
@@ -254,12 +262,12 @@ function createDoor({
     const { idempotencyKey: key, ...rest } = body && typeof body === 'object' ? body : {};
     if (!KEY.test(String(key ?? ''))) bad('idempotencyKey is 1 to 128 letters, digits, dots, colons, dashes or underscores');
     const q = readRequest(rest);
-    const bodyHash = createHash('sha256').update(canonical(rest)).digest('hex');
+    const hashes = hashesOf(rest);
     const id = book.idOf(harnessId, key);
     const p = await runner.inTurn(id, async () => {
       if (book.isDamaged(id)) throw callError('purchase_unreadable', 'What this dispatcher kept of the purchase with this key can\'t be read. Nothing new was bought.');
       const known = book.get(id);
-      if (known && known.bodyHash !== bodyHash) throw callError('idempotency_conflict', 'This idempotencyKey was used for another purchase');
+      if (known && !hashes.includes(known.bodyHash)) throw callError('idempotency_conflict', 'This idempotencyKey was used for another purchase');
       if (known) return known;
       room(harnessId);
       const is = await judge(harnessId, q);
@@ -267,7 +275,7 @@ function createDoor({
       const more = decided({ id, harnessId }, is);
       let made;
       try {
-        made = book.create({ id, harnessId, bodyHash, ...q, begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more, ...(more.state === 'refused' ? NO_WORDS : {}) });
+        made = book.create({ id, harnessId, bodyHash: hashes[0], ...q, begun: false, jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, ...more, ...(more.state === 'refused' ? NO_WORDS : {}) });
       } catch (e) { giveBack({ harnessId }, more.taken); throw e; }
       tell(made);
       return made;
@@ -401,7 +409,7 @@ function createDoor({
   }
 
   /** The rule that a yes can bring: this program may buy the same listing, or the same dataset, again. */
-  const ruleFor = (p) => ({ effect: 'allow', kind: p.kind, seller: p.seller, listing: p.listingId, ...(p.datasetId ? { dataset: p.datasetId } : {}), modes: [ONCE], maxTotal: plain(p.maxTotal), dailyCap: plain(p.maxTotal), ...(p.kind === 'agent' && p.offer.sealed === false && { readable: true }) });
+  const ruleFor = (p) => ({ effect: 'allow', kind: p.kind, seller: p.seller, listing: p.listingId, ...(p.datasetId ? { dataset: p.datasetId } : {}), modes: [ONCE], maxTotal: plain(p.maxTotal), dailyCap: plain(p.maxTotal) });
 
   const owner = {
     ruleFor,

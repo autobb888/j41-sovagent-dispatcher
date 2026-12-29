@@ -10,7 +10,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { READS_HIRE } = require('@junction41/sovagent-sdk/dist/hires/order.js');
+const { READS_HIRE, READS_JOB_4 } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { ifThere, makeFolder, ownTmp, replace } = require('../disk-files');
 const { holdFile } = require('../file-lock');
 const { contentIn } = require('../offers');
@@ -102,6 +102,12 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
     const sovguards = is.caps.filter((c) => c.startsWith('sovguard-'));
     if (sovguards.length !== 1 || !Object.hasOwn(SOVGUARD, sovguards[0])) throw new HireError('SELLER_KEY_WRONG');
     const guard = SOVGUARD[sovguards[0]];
+    async function reads(word) {
+      try {
+        const said = (await client().getAgent(seller)).reads;
+        return Array.isArray(said) && said.includes(word);
+      } catch { return false; }
+    }
     const sovguard = guard === 'j41' ? 'j41' : null;
     return {
       isSealed: true,
@@ -122,12 +128,9 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
        * Does their program read an order that says what its terms are made of (`J41-JOB|v:3`)? Only Junction41 knows, and where it doesn't
        * say so the answer is no: then they get the order of before. A wrong yes or no ends in a refusal, never in a hire on other terms.
        */
-      async readsForm() {
-        try {
-          const { reads } = await client().getAgent(seller);
-          return Array.isArray(reads) && reads.includes(READS_HIRE);
-        } catch { return false; }
-      },
+      readsForm: () => reads(READS_HIRE),
+      /** The same for the award of a bounty (`J41-JOB|v:4`). There is no other order for one, so with a no they can't be hired for it. */
+      readsAward: () => reads(READS_JOB_4),
     };
   };
 }

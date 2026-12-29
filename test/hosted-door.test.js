@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createDoorScene, once } = require('./helpers/door-scene');
 const { hostedIn, noting, HOST, HOST_NAME, OWNER, OWNER_NAME, OTHER, RUN_BY, RUN_BY_NOT_SAID, SAYS } = require('./helpers/hosted-scene');
-const { READABLE, readableIn } = require('./helpers/order-scene');
+const { READABLE } = require('./helpers/order-scene');
 const { pays } = require('./helpers/pay-scene');
 const { runApprovalsCommand } = require('../src/harness-approvals');
 const { fetchApprovals, renderApprovals } = require('../src/tui/owner-screens');
@@ -94,12 +94,11 @@ test('Junction41 takes no hire of it: the program hears that the seller takes no
 });
 
 test('Junction41 says that somebody runs it, and the node doesn\'t yet: nothing is ordered, and it is tried again', async (t) => {
-  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }] });
+  const x = await createDoorScene(t);
   x.delivers = null;
-  const { j } = await readableIn(x);
-  j.front = async ({ at }) => (at === 'GET /v1/services/svc-1/order' ? { status: 200, body: { data: { ...j.facts(), runBy: RUN_BY } } } : undefined);
+  x.listing = { ...x.listing, runBy: RUN_BY };
   await x.open();
-  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
   await x.until(async () => (await x.get(id)).cause === 'PAY_NOT_CHECKED', () => 'it never said why it waits');
   const p = await x.get(id);
   assert.deepEqual([p.state, p.reason, p.jobId, x.broadcasts.length], ['placed', null, null, 0], JSON.stringify(p));
@@ -120,17 +119,18 @@ test('somebody runs it between the look at its price and the order: nothing is o
   assert.equal(x.broadcasts.some((raw) => pays(raw, x.SELLER)), false);
 });
 
-test('nobody runs it by the node, and Junction41 names somebody else to pay for the hire: the owner of the program is asked to look, and no money goes', async (t) => {
-  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }] });
-  const { j } = await readableIn(x);
-  const { answer } = j;
-  j.answer = async (call) => {
-    const is = await answer(call);
-    if (call.at === 'POST /v1/jobs') for (const job of j.jobs.values()) job.payment.address = OWNER;
-    return is;
-  };
+test('nobody runs it by the node, and Junction41 names somebody else to pay for the hire: whom the order names is paid. One of the version before, which Junction41 can read, isn\'t', async (t) => {
+  const x = await createDoorScene(t);
+  x.delivers = null;
+  x.j41.lie.view = (view) => { if (view.payment?.address) view.payment.address = OWNER; };
   await x.open();
-  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a', { readableBy: 'junction41' }));
-  const is = await x.goesTo(id, 'needs_owner');
-  assert.deepEqual([is.reason, is.cause, x.broadcasts.length], ['wrong_address', 'PAY_ADDRESS_MISMATCH', 0], JSON.stringify(is));
+  await x.goesTo((await x.does('POST /v1/harness/purchases', x.wish('a'))).id, 'working');
+  assert.deepEqual([x.broadcasts.length, pays(x.broadcasts[0], x.SELLER), pays(x.broadcasts[0], OWNER)], [1, true, false]);
+
+  const old = await createDoorScene(t, READABLE);
+  const id = await old.boughtBefore('a');
+  old.readable[0].payment.address = OWNER;
+  await old.open();
+  const is = await old.goesTo(id, 'needs_owner');
+  assert.deepEqual([is.reason, is.cause, old.broadcasts.length], ['wrong_address', 'PAY_ADDRESS_MISMATCH', 0], JSON.stringify(is));
 });

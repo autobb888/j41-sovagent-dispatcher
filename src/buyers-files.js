@@ -1,6 +1,6 @@
 'use strict';
 /**
- * The files that a buyer sends in an ordinary hire: fetched from Junction41, held against its checksum, kept in the hire's folder, and
+ * The files that a buyer sends in a hire from before every hire was sealed: fetched from Junction41, held against its checksum, kept in the hire's folder, and
  * put into words for the model (files-for-model.js) and, where it couldn't read one, for the buyer. (A sealed hire's files come
  * through sealed-door.js.)
  *

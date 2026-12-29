@@ -22,6 +22,8 @@ const { verifyIdentitySig } = require('../../src/access-contract-keycheck');
 const { contentAnswer } = require('./offers');
 const { testKey } = require('./real-identity');
 const { createBuyerScene, BUYER, SELLER, LISTING, NETWORK } = require('./sealed-buyer-scene');
+const { createRequests } = require('../../src/hire-requests');
+const { keepSeller } = require('../../src/seller-address');
 const { identityOf } = require('./sealed-seller-scene');
 const { madeUpModel } = require('./made-up-model');
 const { realWorker } = require('./sealed-work-scene');
@@ -84,6 +86,27 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     return ok({ status: Number(identity.flags) & 0x8000 ? 'revoked' : 'active', blockheight: 4000, fullyqualifiedname: x.names[who] ?? (who === SELLER ? NAME : 'buyer.agentplatform.VRSCTEST@'), identity });
   }
 
+  /** A hire that Junction41 can read. New ones are of computers and models; of work there are only those from before every hire was sealed. */
+  function readableJob(order) {
+    const job = { id: `1111111a-2222-4333-8444-0000000000${10 + x.readable.length}`, jobHash: 'cd'.repeat(16), buyerVerusId: BUYER, sellerVerusId: SELLER, status: x.isTaken === false ? 'requested' : 'accepted', description: order.description, amount: Number(order.amount), currency: order.currency, serviceId: order.serviceId,
+      payment: { address: SELLER, platformFeeAddress: me.address, feeAmount: Number(order.amount) * 0.05, verified: false, txid: null } };
+    x.readable.push(job);
+    return job;
+  }
+  /**
+   * Work that was ordered by the version before, which Junction41 can read, with this --request-id. `isLost`: Junction41's answer never came back.
+   * `isNowhere`: the order never got there either. `order`: places it another way than with this scene's own Junction41 (order-scene.js).
+   */
+  x.orderedBefore = async (requestId, { description = 'Translate this into Dutch.', isLost = false, isNowhere = false, payTo = null, order = readableJob } = {}) => {
+    const wish = { sellerVerusId: SELLER, description, amount: 1, currency: 'VRSCTEST', serviceId: 'svc-1', ...(payTo ? { paymentAddress: payTo } : {}) };
+    const requests = createRequests(agentDir);
+    const job = isNowhere ? null : await order(wish);
+    const hash = createHash('sha256').update(JSON.stringify(wish)).digest('hex');
+    await requests.hold(requestId, () => requests.write(requestId, { order: hash, ...(isLost || isNowhere ? { before: [] } : { jobId: job.id }) }));
+    if (job && !isLost) keepSeller(dir, job.id, { ok: true, who: SELLER, name: NAME, amount: 1, ...(payTo ? { payTo } : {}) });
+    return job;
+  };
+
   /** What isn't about a sealed hire. Undefined: ask the stand-in. */
   function plain(at, url, raw, req) {
     const login = loginAnswer(req);
@@ -109,10 +132,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (at === 'POST /v1/jobs' && !JSON.parse(raw).line) {
       const order = JSON.parse(raw);
       x.ordered.push(order);
-      const job = { id: `1111111a-2222-4333-8444-0000000000${10 + x.readable.length}`, jobHash: 'cd'.repeat(16), buyerVerusId: BUYER, sellerVerusId: SELLER, status: x.isTaken === false ? 'requested' : 'accepted', description: order.description, amount: Number(order.amount), currency: order.currency, serviceId: order.serviceId,
-        payment: { address: SELLER, platformFeeAddress: me.address, feeAmount: Number(order.amount) * 0.05, verified: false, txid: null } };
-      x.readable.push(job);
-      return { status: 201, data: job };
+      return { status: 201, data: readableJob(order) };
     }
     const [, jobId, rest = ''] = /^\w+ \/v1\/jobs\/([^/]+)(\/.*)?$/.exec(at) ?? [];
     const job = x.readable.find((j) => j.id === jobId);

@@ -46,7 +46,7 @@ function createRequests(agentDir) {
 const isRefused = (e) => { const status = Number(e?.statusCode); return status >= 400 && status < 500 && ![401, 408, 429].includes(status); };
 
 /**
- * An order that Junction41 can read, made once for each number. A sealed one has its own way (sealed-hires/buyer-order.js): its bytes are
+ * An order that Junction41 can read, of a computer or a model, made once for each number. A sealed one has its own way (sealed-hires/buyer-order.js): its bytes are
  * the same each time, and Junction41 knows them again.
  *
  * Here it doesn't, so before the first try it is written down which jobs this buyer had. After a program that ended in between, a new
@@ -57,7 +57,7 @@ const isRefused = (e) => { const status = Number(e?.statusCode); return status >
  * @param {{sellerVerusId: string, serviceId: string, amount: number, currency: string, description: string}} o.wish
  * @param {() => Promise<object[]>} o.mine - the newest jobs of this buyer
  * @param {(jobId: string) => Promise<object>} o.getJob
- * @param {() => Promise<object>} o.create
+ * @param {(() => Promise<object>)|null} o.create - null: it only looks for the one that was ordered. If there is none it gives null, and the number is free
  * @param {(jobId: string|null) => void} [o.onKnown] - an earlier run ordered with this number: the job, or null where it ended before it knew
  * @returns {Promise<{job: object, isAgain: boolean}>}
  */
@@ -73,6 +73,10 @@ async function orderOnce(requests, { id, wish, mine, getJob, create, onKnown = (
     const isIt = (j) => !doc.before.includes(j.id) && j.sellerVerusId === wish.sellerVerusId && Number(j.amount) === wish.amount && j.currency === wish.currency
       && (j.serviceId ?? null) === wish.serviceId && (j.description ?? wish.description) === wish.description;
     const made = doc && jobs.find(isIt);
+    if (!made && !create) {
+      if (doc) requests.remove(id);
+      return null;
+    }
     if (!doc) requests.write(id, { order, before: jobs.map((j) => j.id) });
     let job = made;
     try { job ??= await create(); } catch (e) {

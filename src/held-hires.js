@@ -341,7 +341,7 @@ function clearHeldHire(state, jobId) {
   return !!(state.heldHires && state.heldHires.delete(jobId));
 }
 
-/** Held because of what the buyer signed, because Junction41 can read it (`[seal] only`), or because the owner hasn't picked the buyer, not because of the price. */
+/** Held because of what the buyer signed, because it isn't sealed, or because the owner hasn't picked the buyer, not because of the price. */
 const isSignatureHold = (entry) => /^(HIRE_|SOVGUARD_|SEALED_ONLY$)/.test(entry?.code ?? '');
 
 /** The price is right. What the buyer signed is another question: its hold stays, so that it is said once and not with every poll. */

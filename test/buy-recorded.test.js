@@ -28,6 +28,7 @@ const both = (...fns) => (...a) => fns.forEach((f) => f(...a));
 const warned = (s) => { s.warned = { [SELLER]: [{ kind: 'stopped', times: 1, last: '2026-12-20', text: 'Owes 1 buyer a refund since 20 December' }] }; };
 const notSaid = (s) => { s.warned = null; };
 const inHome = (name, text) => (_s, home) => { fs.mkdirSync(path.dirname(path.join(home, '.j41/dispatcher', name)), { recursive: true }); fs.writeFileSync(path.join(home, '.j41/dispatcher', name), text); };
+const WORKS = (s) => { s.seller = { kind: 'agent' }; s.service = { serviceType: 'agent' }; };
 const stamp = inHome('agents/agent-1/wallet-pending.json', JSON.stringify({ txid: 'ee'.repeat(32), at: Date.now(), kind: 'hire-pay', amount: 5 }));
 
 const WORK = Buffer.from('the work');
@@ -78,7 +79,10 @@ const PATHS = {
   'hire: a number that is none': [[...HIRE, '--request-id', 'a b']],
   'hire: --out without data': [[...HIRE, '--pay', '--out', '/tmp/x']],
   'hire: --sovguard for data': [[...HIRE, '--sovguard', '--whole']],
-  'hire: only sealed ones': [HIRE, inHome('config.toml', '[seal]\nonly = true\n')],
+  // The scene sells a model. The work of a sovagent is only hired sealed, whatever an old file says, and this seller takes no such hires.
+  'hire: work, of a seller without sealed hires': [HIRE, WORKS],
+  'hire: work, with the setting of before': [HIRE, both(WORKS, inHome('config.toml', '[seal]\nonly = false\n'))],
+  'hire: work, with --sovguard': [[...HIRE, '--sovguard'], WORKS],
   'hire: the wallet waits for another payment': [[...HIRE, '--pay'], stamp],
   'hire: the same, by force': [[...HIRE, '--pay', '--force'], stamp],
   'hire: above the limits, for a program': [[...HIRE.slice(0, -1), '2000', '--pay'], (s) => { s.service = { price: 2000 }; job({ amount: 2000, payment: { feeAmount: 100 } })(s); }],

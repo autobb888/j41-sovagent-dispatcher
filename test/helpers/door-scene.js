@@ -6,13 +6,19 @@
  *   await x.open()             the dispatcher starts; `kill`, `files`: as KILL_AT and KILL_FILES of fixtures/buyer-kill.js
  *   x.call('POST /v1/…', body) the program's call: { status, data, code, body, headers }
  *   x.owner('POST /v1/…')      the owner's
+ *   x.boughtBefore('a')        a purchase of the version before, which Junction41 can read, put there while the door is shut. Its number
  *   x.goesTo(id, 'delivered')  waits until the purchase is in that state, while the seller works
  *   await x.shut()             a stop; x.dead: it runs no more, x.wasKilled: KILL_AT ended it
  */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { idOf } = require('../../src/door/book');
+const { moneyOf } = require('../../src/door/money');
+const { termsOf } = require('../../src/door/terms');
+const { canonical } = require('../../src/harness-api');
 const { createBuyLists } = require('../../src/harness-buylist');
 const { createHarnessRegistry } = require('../../src/harness-registry');
 const { createCliScene } = require('./sealed-cli-scene');
@@ -131,6 +137,26 @@ async function createDoorScene(t, { rules = [once], ...o } = {}) {
 
   x.wish = (key, more = {}) => ({ idempotencyKey: key, kind: 'agent', seller: x.SELLER, listingId: 'svc-1', text: `Translate this into Dutch. ${key}`, maxTotal: '2', ...more });
   x.buy = (key, more) => x.call('POST /v1/harness/purchases', x.wish(key, more));
+  /** `order`: orders it (`before` of order-scene.js), null: it was agreed to and not ordered yet. `more`: what else stands in the purchase. */
+  x.boughtBefore = async (key, { order = x.orderedBefore, wish = {}, ...more } = {}) => {
+    const { idempotencyKey: _, ...body } = x.wish(key, { readableBy: 'junction41', ...wish });
+    const id = idOf(harness.id, key);
+    const now = new Date();
+    const job = order && await order(`door-${id}`, { description: body.text });
+    const listing = x.listing ?? {};
+    const p = {
+      v: 1, version: 1, createdAt: now.toISOString(), updatedAt: now.toISOString(), id, harnessId: harness.id, bodyHash: createHash('sha256').update(canonical(body)).digest('hex'), purpose: null, ...body,
+      begun: Boolean(job), jobId: null, paid: [], spent: '0.00000000', asks: [], files: [], reviewUntil: null, deliverySignedAt: null, state: 'placed', reason: null, cause: null, taken: [], ruleId: null, isOwners: true,
+      offer: {
+        listingName: listing.name ?? LISTING.name, sellerName: 'shop.agentplatform@', ...moneyOf('1', 'VRSCTEST'), sealed: false, sovguard: { toBuyer: null, toSeller: null, mine: null, theirs: null },
+        terms: termsOf(listing, { facts: null }), warning: null, rows: null, bytes: null, edition: null, listing: null, runBy: null,
+      },
+      buyerAgent: 'one', todo: 'buy', expiresAt: null, endedAt: null, judgedAt: now.getTime(), orderBy: new Date(now.getTime() + 3600_000).toISOString(), changes: null, ...more,
+    };
+    fs.mkdirSync(path.join(x.dir, 'purchases'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(x.dir, 'purchases', `${id}.json`), JSON.stringify(p), { mode: 0o600 });
+    return id;
+  };
   /** The seller asks another price, in its content map and so at Junction41. */
   x.asksPrice = (price) => {
     x.s.pass(61_000); // the seller's program reads its own once a minute

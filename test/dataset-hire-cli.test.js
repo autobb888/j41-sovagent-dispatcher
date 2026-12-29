@@ -221,7 +221,7 @@ test('a hire that nobody confirms, for lack of a terminal: exit code 1, nothing 
   const home = homeWithBuyer();
   const signLog = path.join(home, 'signed.log');
   const SERVICE_ARGS = ['--service', 'svc-1', '--amount', '1'];
-  const kinds = [['data', HIRE_ARGS], ['agent', SERVICE_ARGS], ['agent', [...SERVICE_ARGS, '--pay']], ['model', SERVICE_ARGS], ['compute', SERVICE_ARGS]];
+  const kinds = [['data', HIRE_ARGS], ['model', SERVICE_ARGS], ['model', [...SERVICE_ARGS, '--pay']], ['compute', SERVICE_ARGS]];
   let j41;
   try {
     for (const [kind, args] of kinds) {

@@ -218,7 +218,7 @@ test('quickstart saves the model beside its provider: the one that it offers, or
   const start = ['agent', 'box', 'general-assistant'];
   const offered = await run(['quickstart'], { terminal: true, typed: [...start, 'claude-sonnet', '', 'key-1', 'local'] });
   assert.deepEqual([offered.code, llm()], [0, { provider: 'claude-sonnet', model: 'anthropic/claude-sonnet-5.6' }], offered.stdout);
-  assert.match(offered.stdout, /Buyers' orders to agent-\d+: no server of Junction41 can read them\. One that comes unsealed it can read\./);
+  assert.match(offered.stdout, /Buyers' orders to agent-\d+: no server of Junction41 can read them\.$/m);
   const asked = await run(['quickstart'], { terminal: true, typed: [...start, 'groq', '', 'a-model', 'key-2', 'local'] });
   assert.match(asked.stdout, /console\.groq\.com[^]*✗ Type the name of the model/);
   assert.deepEqual([asked.code, llm()], [0, { provider: 'groq', model: 'a-model' }], asked.stdout);

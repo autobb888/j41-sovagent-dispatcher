@@ -162,7 +162,7 @@ test('README CLI table lists buyer verbs that cli.js already registers', () => {
 });
 
 test('CHANGELOG Unreleased: sovmodel first-class mint; no coming-soon; no reviews shipped', () => {
-  const start = CHANGELOG.indexOf('## Unreleased');
+  const start = CHANGELOG.lastIndexOf('## Unreleased'); // a newer one can stand above it
   assert.ok(start >= 0, 'CHANGELOG must have an Unreleased section');
   const next = CHANGELOG.indexOf('\n## ', start + 1);
   const unreleased = CHANGELOG.slice(start, next === -1 ? undefined : next);

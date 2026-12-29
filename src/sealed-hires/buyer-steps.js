@@ -8,6 +8,7 @@
  */
 const { randomUUID } = require('node:crypto');
 const { buildDispute, hireAmount, jobRef, parseDeliver, parseDispute, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { STEP_AT } = require('@junction41/sovagent-sdk/dist/hires/places.js');
 const { buildCompleteMessage, buildDisputeWithdrawMessage, buildReworkAcceptMessage, buildReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { heldError } = require('./look-at');
@@ -25,17 +26,17 @@ const TEXT = {
   rework_accept: (ref) => (ts) => buildReworkAcceptMessage({ jobHash: ref, timestamp: ts, isSealed: true }),
 };
 
-/** Where each step is possible, and which states say that it counted although the answer to it was lost. */
+/** Where each step is possible, which is the SDK's rule, and which states say that it counted although the answer to it was lost. */
 const PLACES = {
-  send_back: { at: ['delivered'], then: ['accepted', 'in_progress', 'rework'] },
-  complete: { at: ['delivered'], then: ['completed'] },
-  dispute: { at: ['accepted', 'in_progress', 'paused', 'delivered'], then: ['disputed'] },
-  withdraw: { at: ['disputed'], then: ['resolved_rejected'] },
-  rework_accept: { at: ['disputed'], then: ['rework'] },
-  cancel: { at: ['requested'], then: ['cancelled'] },
-  end: { at: ['in_progress'], then: [] },
-  extension: { at: ['in_progress', 'paused'], then: [] },
-  budget: { at: ['in_progress', 'paused', 'rework', 'delivered'], then: [] },
+  send_back: { at: STEP_AT.send_back, then: ['accepted', 'in_progress', 'rework'] },
+  complete: { at: STEP_AT.complete, then: ['completed'] },
+  dispute: { at: STEP_AT.dispute, then: ['disputed'] },
+  withdraw: { at: STEP_AT.dispute_withdraw, then: ['resolved_rejected'] },
+  rework_accept: { at: STEP_AT.rework_accept, then: ['rework'] },
+  cancel: { at: STEP_AT.cancel, then: ['cancelled'] },
+  end: { at: STEP_AT.end, then: [] },
+  extension: { at: STEP_AT.time, then: [] },
+  budget: { at: STEP_AT.budget, then: [] },
 };
 
 /** What is open is a complaint of the seller's own, and nobody has answered it, or they offer the work again: the buyer's takes its place. */

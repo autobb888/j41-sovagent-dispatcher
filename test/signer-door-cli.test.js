@@ -14,6 +14,7 @@ const keystore = require('../src/keystore');
 const { readKeysFile, writeKeysFile } = require('../src/keys-file');
 const { generateKeypair } = require('../src/keygen');
 const { buildBountyApplyMessage } = require('../src/bounty-apply');
+const { signedBounty } = require('./helpers/sealed-j41-bounties');
 const { BUYER, newBuyer, signedJob } = require('./helpers/signed-hire');
 const { buildAcceptMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
@@ -158,6 +159,11 @@ for (const pool of ['plain', 'encrypted']) {
       assert.deepEqual([refused.status, refused.sent('acceptJob')], [1, []], refused.said);
       assert.match(refused.said, new RegExp(`❌ ${code}: .*Nothing was signed`));
     }
+    const version = { features: [], hires: { sealedOnly: true, readableUntil: null } };
+    const late = signedJob({ buyer, seller: REGISTERED.iAddress, serviceId: 'svc-1', order: { timestamp: Math.floor(Date.now() / 1000) + 3600 } });
+    const tooLate = h.run(['accept-job', 'a', 'job-1'], { owner: address, buyer, answers: { getJob: late, acceptJob: {}, getService: null, request: version } });
+    assert.deepEqual([tooLate.status, tooLate.sent('acceptJob')], [1, []], tooLate.said);
+    assert.match(tooLate.said, /❌ SEALED_ONLY: Every hire is sealed, .*Nothing was signed/);
     const taken = accept(job);
     assert.equal(taken.status, 0, taken.said);
     const [[id, signature, timestamp, payTo]] = taken.sent('acceptJob');
@@ -165,7 +171,7 @@ for (const pool of ['plain', 'encrypted']) {
     isSigned(buildAcceptMessage({ ...job, timestamp }), signature);
 
     const applied = h.run(['apply-bounty', 'a', 'bounty-1', '--service', 'svc-1'], {
-      owner: address, answers: { getMyServices: { data: [{ id: 'svc-1', status: 'active', serviceType: 'agent' }] }, getSession: { verusId: 'i-mine' }, applyToBounty: { id: 'row-1' } },
+      owner: address, answers: { getMyServices: { data: [{ id: 'svc-1', name: 'Writing', status: 'active', serviceType: 'agent' }] }, getSession: { verusId: 'i-mine' }, getBounty: signedBounty(), applyToBounty: { id: 'row-1' } },
     });
     assert.equal(applied.status, 0, applied.said);
     const [[bounty, body]] = applied.sent('applyToBounty');

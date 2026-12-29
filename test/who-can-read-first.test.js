@@ -16,6 +16,7 @@ const { REVIEW, TRANSLATE } = require('./helpers/offers');
 const { onboardingRig } = require('./helpers/onboarding-j41');
 const { scene, BUYER, JOB, SELLER } = require('./helpers/pay-scene');
 const { testKey } = require('./helpers/real-identity');
+const { signedBounty } = require('./helpers/sealed-j41-bounties');
 const { homeOf, runWrites } = require('./helpers/write-run');
 
 /** What a command takes, by the name of its value in the help: somebody's own words, */
@@ -111,6 +112,7 @@ test('to a seller, to their model or their data, and about a bounty', async (t) 
     if (at === `GET /v1/agents/${SELLER}`) return send(200, { data: { id: SELLER, kind: s.kind, ...(s.kind === 'data' && { website: 'http://203.0.113.9/rows' }) } }) ?? true;
     if (at === 'GET /j41/health') return send(200, { service: 'dispatcher' }) ?? true;
     if (at === 'GET /v1/me/services') return send(200, { data: [{ id: 'svc-1', name: 'A', serviceType: 'agent', status: 'active' }] }) ?? true;
+    if (at === 'GET /v1/bounties/b-1') return send(200, { data: signedBounty({ id: 'b-1' }) }) ?? true;
     if (at === 'GET /auth/session') return send(200, { data: { verusId: BUYER, authenticated: true } }) ?? true;
     return false;
   };
@@ -120,6 +122,9 @@ test('to a seller, to their model or their data, and about a bounty', async (t) 
   ];
   s.kind = 'model';
   for (const [name, args, kind] of all) { isFirst(name, kind, await run([name, 'agent-1', ...args], { typed: '', env: ENV })); ran.add(name); }
+  const long = await run(['post-bounty', 'agent-1', '--title', 'T', '--description', `${WORD} `.repeat(200), '--amount', '5', '--yes'], { typed: '', env: ENV });
+  assert.deepEqual([long.status, long.stdout.includes('[sent]')], [1, false], 'more than an order holds: nobody could be hired for it, so it isn\'t posted');
+  assert.match(long.stderr, /at most 2,000 characters.*Nothing was posted\./);
   s.kind = 'data';
   for (const [name, args] of [['query', [SELLER, '--q', WORD]], ['query', [SELLER, '--where', `city=${WORD}`]], ['browse', [SELLER, '--query', `city=${WORD}`]]]) {
     const r = await run([name, ...args], { typed: '', env: ENV });

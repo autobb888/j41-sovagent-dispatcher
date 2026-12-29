@@ -185,7 +185,7 @@ test('requireInteractiveConfirm exits 2, distinct from an ordinary failure', () 
 // ── The TUI refuses to run where its prompts cannot be answered ─────────────
 
 test('the dashboard refuses to start without a TTY, before building the TUI', () => {
-  const start = DASH.indexOf('async function main()');
+  const start = DASH.indexOf('async function main(');
   assert.ok(start > 0, 'main() must exist');
   const body = DASH.slice(start, start + 2000);
   assert.match(body, /if \(!process\.stdin\.isTTY\)/);
@@ -241,7 +241,7 @@ test('the money confirms found by the audit all default to false', () => {
     'on-chain?',
     'agent(s)?',
     'Proceed with setup?',
-    'winner(s)? This creates jobs for each.',
+    '? You pay each after they have taken the job.',
   ]) {
     const idx = DASH.indexOf(marker);
     assert.ok(idx > 0, `${marker} must still exist`);

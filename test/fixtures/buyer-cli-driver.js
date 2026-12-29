@@ -24,7 +24,7 @@
 //                agentTxid once a payExtension of it succeeded).
 //   extensionsAfterPay  what getExtensions returns once this process has called payExtension (fix
 //                round 3: an extension the seller rejects between the send and its record).
-//   services     what getMyServices returns (apply-bounty); session: what getSession returns
+//   services     what getMyServices returns (apply-bounty); session: what getSession returns; bounty: what getBounty returns; applyThrows: applyToBounty
 //   txStatus     what getTxStatus answers (fix round 2, N1 (a)): 'missing' (404 TX_NOT_FOUND),
 //                'unavailable' (a 502), an object answer, or a map { [txid]: one of those }.
 //                Default: one chain behind both platform calls. A txid is missing when the next
@@ -105,7 +105,15 @@ const client = {
   async getMyServices() { log({ call: 'getMyServices' }); return { data: scenario.services || [] }; },
   async cancelJob(jobId) { log({ call: 'cancelJob', jobId }); return { id: jobId, status: 'cancelled' }; },
   async getSession() { log({ call: 'getSession' }); return scenario.session || null; },
-  async applyToBounty(bountyId, body) { log({ call: 'applyToBounty', bountyId, body }); return { id: 'app-1' }; },
+  async getBounty(id) { return { id, ...scenario.bounty }; },
+  /** `notes`: what this computer had written down of the bounty when the application came. */
+  async applyToBounty(bountyId, body) {
+    const folder = path.join(process.env.HOME, '.j41', 'dispatcher', 'agents', 'seller1', 'bounties');
+    const notes = fs.existsSync(folder) ? fs.readdirSync(folder).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(folder, f), 'utf8'))) : [];
+    log({ call: 'applyToBounty', bountyId, body, notes });
+    if (scenario.applyThrows) throw thrown(scenario.applyThrows);
+    return { id: 'app-1' };
+  },
   async getJob(id) { log({ call: 'getJob', id }); return jobView(); },
   async getAgent(id) { log({ call: 'getAgent', id }); return scenario.listing; },
   async getService(id) { log({ call: 'getService', id }); return scenario.service; },

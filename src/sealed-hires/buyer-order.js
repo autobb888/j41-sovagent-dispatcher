@@ -9,11 +9,12 @@
  */
 const { randomUUID } = require('node:crypto');
 const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { paymentDiffers, viewDiffers } = require('@junction41/sovagent-sdk/dist/hires/view.js');
 const { declinedLine, jobAlreadyPaid } = require('../hire-pay');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
-const { askedOf, checkView, isAmount, satsOf } = require('./order-check');
+const { askedOf, satsOf } = require('./order-check');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
@@ -25,15 +26,11 @@ const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100
  */
 function checkShown(hire, job, { isToPay = false } = {}) {
   const differs = (field) => new HireError('HIRE_VIEW_DIFFERS', { field });
-  if (job?.hire?.text !== hire.line) throw differs('the order');
-  if (hire.jobId && job.id !== hire.jobId) throw differs('the hire\'s number');
+  if (hire.jobId && job?.id !== hire.jobId) throw differs('the hire\'s number');
   const line = hire.facts();
-  try { checkView(job, line, { isTaken: Boolean(partsOf(job).accept) }); } catch (e) {
-    throw e.code === 'HIRE_ORDER_VIEW' ? differs(e.field) : e;
-  }
-  if (!isToPay || jobAlreadyPaid(job)) return;
-  if (!isAmount(job.amount, line.amount)) throw differs('Amt');
-  if (!isAmount(job.payment?.feeAmount, line.fee)) throw differs('Fee');
+  const isLast = isToPay && !jobAlreadyPaid(job);
+  const other = isLast ? paymentDiffers(job ?? {}, hire.line, line) : viewDiffers(job ?? {}, hire.line, line, { isTaken: Boolean(partsOf(job).accept) });
+  if (other) throw differs(other);
 }
 
 /**
@@ -50,35 +47,46 @@ function checkShown(hire, job, { isToPay = false } = {}) {
  */
 function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned, sovguard, noteSeller, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
   const seconds = () => Math.floor(now() / 1000);
-  const wishOf = ({ seller, service, amount, currency, deadline, text }) => ({ seller, service, amount: hireAmount(amount), currency, deadline, text });
+  /** `bounty`: the hash of the line of the bounty that this is the award of (award.js). */
+  const wishOf = ({ seller, service, amount, currency, deadline, text, bounty }) => ({ seller, service, amount: hireAmount(amount), currency, deadline, text, ...(bounty && { bounty }) });
 
   /** The order that was made with this number before, or null. */
   function noted(id) {
     try { return requests.read(id); } catch (e) { throw new HireError(codeOf(e)); }
   }
-  function madeBefore(id, wish) {
+  /** The same, whatever was ordered with it. */
+  function madeAs(id) {
     const doc = noted(id);
     if (!doc) return null;
     const hire = doc.ref && sealed.open(doc.ref);
     if (doc.ref && !hire) throw new HireError('HIRE_FOLDER_NONE');
-    if (!hire || JSON.stringify(hire.kept().request?.wish) !== JSON.stringify(wish)) throw new HireError('REQUEST_ID_USED');
+    if (!hire) throw new HireError('REQUEST_ID_USED');
     return hire;
+  }
+  function madeBefore(id, wish) {
+    const hire = madeAs(id);
+    if (hire && JSON.stringify(hire.kept().request?.wish) !== JSON.stringify(wish)) throw new HireError('REQUEST_ID_USED');
+    return hire;
+  }
+  /** Junction41 hasn't got this order and won't get it. Its number is free again before the keys go. */
+  async function forget(hire, id) {
+    requests.remove(id);
+    await sealed.drop(hire.ref);
   }
 
   async function make(id, wish, says, { listing, guard, isEntered }) {
-    const sats = satsOf(wish.amount);
-    const asked = askedOf(listing.entry, wish.currency);
-    if (!asked || sats < asked) throw new HireError('SELLER_PRICE');
-    const saysForm = listing.form === 'offer' || await says.readsForm(); // an offer has no other order
+    const saysForm = listing.form === 'offer' || Boolean(wish.bounty) || await says.readsForm(); // an offer has no other order, nor has a bounty
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
       sovguard.noteBought(isEntered ? guard.kind : null);
       const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
-        service: wish.service, ...(saysForm && { form: listing.form }), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(sats)), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
-        sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(),
+        service: wish.service, ...(saysForm && { form: listing.form }), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(satsOf(wish.amount))), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
+        sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(), ...(wish.bounty && { bountyHash: wish.bounty }),
       } });
-      await hire.keep({ signature: await sign(hire.line), keysSince: says.keysSince, request: { id, wish } });
+      let signature;
+      try { signature = await sign(hire.line); } catch (e) { await sealed.drop(hire.ref); throw e; } // nobody has heard of it, and it can't be sent
+      await hire.keep({ signature, keysSince: says.keysSince, request: { id, wish } });
       requests.write(id, { ref: hire.ref });
       return hire;
     });
@@ -109,9 +117,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     try { job = await client().createSealedHire(hire.order()); } catch (e) {
       const why = codeOf(e);
       if (fateOf(e) === 'later') throw Object.assign(new HireError('HIRE_ORDER_WAITS', { why, laterMs: waitOf(e) ?? undefined }), { requestId: id });
-      // Junction41 looks first whether it has this order, so it doesn't. The number is free again before the keys go.
-      requests.remove(id);
-      await sealed.drop(hire.ref);
+      await forget(hire, id); // Junction41 looks first whether it has this order, so it doesn't
       throw why === 'OFFER_CHANGED' ? new HireError(why) : new HireError('HIRE_ORDER_NOT_TAKEN', { why });
     }
     await number(hire, job);
@@ -155,14 +161,19 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const { guard, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
     const isEntered = Boolean(sovguard.entered('buying'));
     refuseOurs(says.sovguard);
+    if (wish.bounty && !await says.readsAward()) throw new HireError('SELLER_NO_BOUNTY');
     const listing = await says.listing(wish.service);
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
+    const asked = askedOf(listing.entry, wish.currency);
+    if (!asked || satsOf(wish.amount) < asked) throw new HireError('SELLER_PRICE');
+    const makeIt = () => make(requestId, wish, says, { listing, guard, isEntered });
     return {
       isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
       isYesWaiting,
       isFirstByListing: guard.kind === 'j41' && !isEntered && !sealed.list().some((h) => h.role === 'buyer'),
-      order: async () => send(await make(requestId, wish, says, { listing, guard, isEntered }), requestId),
+      make: makeIt, // signed and kept, and nobody has heard of it: an award sends all of them at once
+      order: async () => send(await makeIt(), requestId),
     };
   }
 
@@ -199,7 +210,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
       let no = null;
       try {
         const job = await viewOf(hire);
-        checkShown(hire, job, { isToPay: true });
+        checkShown(hire, job, { isToPay: Boolean(partsOf(job).accept) }); // before the seller has taken it there is no address yet
         if (await look(hire, job)) return job;
         if (job.declined) throw new HireError('SELLER_DECLINED', { sentence: `${declinedLine(job.declined)} Nothing is paid` });
         if (job.status !== 'requested') throw new HireError('ACCEPT_NEVER');
@@ -225,7 +236,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire;
   }
 
-  return { plan, payable, find, look, view };
+  return { plan, payable, find, look, view, madeAs, forget, number };
 }
 
 module.exports = { createOrders, checkShown, coinsOf };

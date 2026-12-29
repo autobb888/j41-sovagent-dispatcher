@@ -12,7 +12,7 @@
  */
 const crypto = require('node:crypto');
 const { hireFrameHash, parseHireFrame } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { readDisputeAnswerV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { eventFits } = require('@junction41/sovagent-sdk/dist/hires/events.js');
 const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
 const { askAbout, lookedAt } = require('./look-at');
@@ -20,19 +20,6 @@ const { tellLimit } = require('./sovguard-limit');
 const { waitOf } = require('./junction41');
 const { clearTrouble, keepIn, lookAgain, noteSent } = require('./notes');
 
-/** How each step begins that a side signs, and that this hire has to be named in it. The answer and the yes to it have a second form, which names the money. */
-const SIGNED = {
-  dispute_opened: (ref) => [`J41-DISPUTE|v:2|${ref}|`],
-  dispute_answered: (ref) => [`J41-DISPUTE-RESPOND|Job:${ref}|`, `J41-DISPUTE-ANSWER|v:1|${ref}|`],
-  rework_accepted: (ref) => [`J41-REWORK-ACCEPT|Job:${ref}|`, `J41-REWORK-YES|v:1|${ref}|`],
-  dispute_withdrawn: (ref) => [`J41-DISPUTE-WITHDRAW|Job:${ref}|`],
-  keys_lost: (ref) => [`J41-KEYS-LOST|v:2|${ref}|`],
-};
-/** Money back, or work again for a price. An answer that can't be read could be one. */
-function costsOwner(answer) {
-  if (answer.startsWith('J41-DISPUTE-RESPOND|')) return !/\|Action:(?:rework|rejected)\|/.test(answer);
-  try { const { action, amount } = readDisputeAnswerV1(answer); return action === 'refund' || Number(amount ?? 0) > 0; } catch { return true; }
-}
 /** The same bytes stay what they are: asking for them again at once changes nothing. */
 const FOR_GOOD = new Set(['HIRE_FRAME_AGAIN', 'HIRE_FRAME_TOO_LATE']);
 const NOT_YET = new Set(['HIRE_FRAME_GAPS', 'HIRE_FRAME_VERSION']);
@@ -148,11 +135,8 @@ function createReceiver(h, { say, flush, close }) {
 
   /** Was this step signed by who is said to have taken it, for this hire? Null when nobody can say just now. */
   async function isProven({ event, text, signature }, by) {
-    const begins = SIGNED[event];
-    if (text === null) return !begins;
-    // Where somebody runs the seller for its owner, what costs the owner money is the owner's to say, and that is all that they sign in a hire.
-    if (h.owner && (by === h.owner ? event !== 'dispute_answered' : event === 'dispute_answered' && costsOwner(text))) return false;
-    if (signature === null || !(begins ? begins(h.ref).some((b) => text.startsWith(b)) : text.includes(h.ref))) return false;
+    if (!eventFits({ event, by, text, signature }, { ref: h.ref, owner: h.owner })) return false;
+    if (text === null) return true;
     try { return await h.checkSigned({ by, text, signature }); } catch { return null; }
   }
 

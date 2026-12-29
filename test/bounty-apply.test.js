@@ -50,6 +50,10 @@ test('J41-BOUNTY-APPLY golden', () => {
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { generateKeypair, verifyMessage } = require('@junction41/sovagent-sdk/dist/index.js');
+const { bountyHash } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
+const { signedBounty } = require('./helpers/sealed-j41-bounties');
+const BOUNTY = signedBounty();
+delete BOUNTY.id;
 const DRIVER = path.join(__dirname, 'fixtures', 'buyer-cli-driver.js');
 
 function applyBounty(argv, scenario) {
@@ -60,14 +64,16 @@ function applyBounty(argv, scenario) {
   fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ identity: 'seller1@', iAddress: 'iSeller11111111111111111111111', address: kp.address, wif: kp.wif }));
   const scen = path.join(home, 'scenario.json');
   const calls = path.join(home, 'calls.jsonl');
-  fs.writeFileSync(scen, JSON.stringify(scenario));
+  fs.writeFileSync(scen, JSON.stringify({ bounty: BOUNTY, ...scenario }));
   fs.writeFileSync(calls, '');
   const r = spawnSync(process.execPath, [DRIVER, 'apply-bounty', 'seller1', ...argv], {
     encoding: 'utf8', input: '', timeout: 60_000,
     env: { ...process.env, HOME: home, J41_DRIVER_SCENARIO: scen, J41_DRIVER_CALLS: calls },
   });
   const log = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  return { r, kp, applies: log.filter((c) => c.call === 'applyToBounty') };
+  const folder = path.join(dir, 'bounties');
+  const notes = fs.existsSync(folder) ? fs.readdirSync(folder).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(folder, f), 'utf8'))) : [];
+  return { r, kp, notes, applies: log.filter((c) => c.call === 'applyToBounty') };
 }
 
 test('apply-bounty sends the listing it resolved and signs the canonical message with the session identity', () => {
@@ -99,4 +105,33 @@ test('apply-bounty with no session identity applies nothing', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /no session identity/);
   assert.deepEqual(applies, []);
+});
+
+test('apply-bounty writes down the bounty and the listing before the application goes out, by the listing\'s name on the chain', () => {
+  const offer = { ...B, offer: { id: 'offer-7' } };
+  for (const [services, service] of [[[A], 'Alpha'], [[offer], 'offer-7']]) {
+    const { r, applies: [sent] } = applyBounty(['b-7'], { services, session: { verusId: 'iS' } });
+    assert.equal(r.status, 0, r.stderr);
+    const [{ listings, ...note }] = sent.notes;
+    assert.deepEqual(note, { v: 1, bountyId: 'b-7', bounty: bountyHash(BOUNTY.line) });
+    assert.deepEqual(listings.map((l) => [l.service, l.serviceId]), [[service, services[0].id]]);
+  }
+});
+
+test('the note stays when Junction41 says no, or its answer is lost: an application may be there all the same', () => {
+  for (const applyThrows of [{ message: 'You have already applied to this bounty', code: 'ALREADY_APPLIED', statusCode: 409 }, { message: 'fetch failed' }]) {
+    const { r, notes } = applyBounty(['b-7'], { services: [A], session: { verusId: 'iS' }, applyThrows });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, new RegExp(applyThrows.message));
+    assert.equal(notes.length, 1);
+  }
+});
+
+test('nothing is sent or written for a bounty that can\'t be awarded, or that says something else than its poster signed', () => {
+  for (const [bounty, says] of [[{ ...BOUNTY, line: null }, /in the form of before/], [{ ...BOUNTY, amount: 30 }, /isn't what its poster signed/]]) {
+    const { r, notes, applies } = applyBounty(['b-7'], { services: [A], session: { verusId: 'iS' }, bounty });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, says);
+    assert.deepEqual([notes, applies], [[], []]);
+  }
 });

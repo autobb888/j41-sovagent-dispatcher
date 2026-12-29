@@ -3598,6 +3598,8 @@ async function postBountyScreen(inquirer) {
   if (!title) { console.log('\n  Title required.\n'); return; }
 
   const { description } = await promptWithEsc(inquirer, [{ type: 'input', name: 'description', message: 'What do you need done?' }]);
+  const long = require('./bounty-award.js').tooLongLine({ title, description });
+  if (long) { console.log(`\n  ${long} Nothing was posted.\n`); await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]); return; }
   const { amount } = await promptWithEsc(inquirer, [{ type: 'input', name: 'amount', message: 'Bounty amount:', default: '1' }]);
   const { currency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'currency', message: 'Currency:', default: NATIVE_COIN }]);
   const category = await pickCategory(inquirer, 'development');
@@ -3711,6 +3713,9 @@ async function myBountiesScreen(inquirer) {
   await bountyDetailScreen(inquirer, bountyId, agentKeys);
 }
 
+/** (agent id, its session) => the buyer of sealed hires (sealed-hires/buyer.js). From the program itself, which has the keys and the node; `main` gets it. */
+let sealedBuyerFor = () => { throw new Error('This needs the whole program. Open the dashboard with: j41-dispatcher dashboard'); };
+
 async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   console.clear();
   console.log('\n  ═══ Bounty Detail ═══\n');
@@ -3759,7 +3764,8 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   const isPoster = agentKeys.iAddress && posterAddr === agentKeys.iAddress;
 
   const actionChoices = [];
-  if (isPoster && applications.length > 0 && bounty.status === 'open') {
+  const waiting = applications.filter((app) => !app.selected); // who was chosen before is hired already
+  if (isPoster && waiting.length > 0 && bounty.status === 'open') {
     actionChoices.push({ name: '  Select winners', value: 'select' });
   }
   if (isPoster && (bounty.status === 'open' || bounty.status === 'active')) {
@@ -3772,9 +3778,9 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
   if (action === '__back') return;
 
   if (action === 'select') {
-    for (const line of notSaidOf(applications, (app) => untrusted(app.applicant_verus_id || app.applicantVerusId, 80))) console.log(`  ${line}`);
+    for (const line of notSaidOf(waiting, (app) => untrusted(app.applicant_verus_id || app.applicantVerusId, 80))) console.log(`  ${line}`);
     // Checkbox to select winners
-    const appChoices = applications.map(app => ({
+    const appChoices = waiting.map(app => ({
       name: `  ${untrusted(app.applicant_verus_id || app.applicantVerusId, 80)}${markEnd(app.warning)} — ${untrusted(app.message, 50)}`,
       value: app.id,
     }));
@@ -3787,17 +3793,17 @@ async function bountyDetailScreen(inquirer, bountyId, agentKeys) {
     }
 
     console.log(`\n  ${untrusted(require('./bounty-award.js').costLine({ amount: bounty.amount, currency: bounty.currency || NATIVE_COIN, winners: selectedIds.length }), 300)}`);
-    const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Select ${selectedIds.length} winner(s)? This creates jobs for each.`, default: false }]);
+    const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Hire ${selectedIds.length === 1 ? 'this one' : `these ${selectedIds.length}`}? You pay each after they have taken the job.`, default: false }]);
     if (!confirm) return;
 
     try {
       const agent = await createAgent(agentKeys);
       try {
         const jobs = await require('./bounty-award.js').awardWinners({
-          agent, bountyId, applicantIds: selectedIds, dir: DISPATCHER_DIR, say: (line) => console.log(line),
+          buyer: sealedBuyerFor(agentKeys.id, agent), agentId: agentKeys.id, bountyId, applicantIds: selectedIds, say: (line) => console.log(line),
           ask: async (message) => (await promptWithEsc(inquirer, [{ type: 'confirm', name: 'isYes', message, default: false }])).isYes,
         });
-        console.log(jobs ? `\n  ✅ Winners selected!\n  Jobs created: ${jobs.join(', ')}` : '\n  Nobody was awarded, and nothing was signed.');
+        if (!jobs) console.log('\n  Nobody was hired.');
       } finally { agent.stop(); }
     } catch (e) {
       console.log(`\n  ❌ Failed: ${e.message}`);
@@ -4202,7 +4208,10 @@ async function artifactsScreen(inquirer) {
 
 // ── Main Loop ──
 
-async function main() {
+function useSealedBuyers(give) { sealedBuyerFor = give; }
+
+async function main({ sealedBuyerFor: given } = {}) {
+  if (given) useSealedBuyers(given);
   // The TUI's confirmations are its ONLY safety layer, and they are not a
   // control when nothing can answer them. Measured against this repo's own
   // inquirer 9.3.8 on Node 20.20.1: `confirm` resolves to its DEFAULT on a bare
@@ -4507,5 +4516,5 @@ if (require.main === module) {
 
 module.exports = {
   mainMenuChoices, signupStopsAtIdentity, saveAgentConfig, saveExecutorConfig, executorConfigScreen, promptPreferAllowlist, withBack, main, retryRegisterScreen,
-  loadKeys, createAgent, agentDetailScreen, hireScreen, runHire, browseBountiesScreen, postBountyScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
+  loadKeys, createAgent, useSealedBuyers, agentDetailScreen, hireScreen, runHire, browseBountiesScreen, postBountyScreen, myBountiesScreen, configureServicesScreen, batchActivateScreen, apiEndpointSetupScreen, llmScreen,
 };

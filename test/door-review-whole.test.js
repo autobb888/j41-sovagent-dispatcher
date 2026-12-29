@@ -184,8 +184,10 @@ test('a sealed hire that the owner complained about elsewhere: no accept while t
 });
 
 /** A hire that Junction41 can read, paid and delivered: its number and Junction41's row. */
-async function delivered({ x, j, agent }, key) {
-  const { id } = await x.does(POST, x.wish(key, { readableBy: 'junction41' }));
+async function delivered({ x, j, agent, before }, key) {
+  await x.shut();
+  const id = await x.boughtBefore(key, { order: before });
+  await x.open();
   let p = null;
   await x.until(async () => { p = await x.get(id); return p.jobId !== null; }, () => JSON.stringify(p));
   const job = j.jobs.get(p.jobId);
@@ -200,12 +202,12 @@ async function delivered({ x, j, agent }, key) {
 }
 
 test('one that Junction41 can read: the program takes back its own complaint, also after a start anew, and not the owner\'s', async (t) => {
-  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }] });
-  const { j, agent } = await readableIn(x);
+  const x = await createDoorScene(t, READABLE);
+  const { j, agent, before } = await readableIn(x);
   const orders = x.front;
   x.front = async (call) => await noting({ [x.SELLER]: WARNING })(call) ?? orders(call);
   await x.open();
-  const own = await delivered({ x, j, agent }, 'a');
+  const own = await delivered({ x, j, agent, before }, 'a');
   const said = await x.does(`${POST}/${own.id}/dispute`, { text: 'It is in German.' });
   assert.deepEqual([said.state, said.next], ['disputed', ['withdraw', 'messages']]);
   await x.kill();
@@ -213,7 +215,7 @@ test('one that Junction41 can read: the program takes back its own complaint, al
   const back = await x.does(`${POST}/${own.id}/withdraw`);
   assert.deepEqual([back.state, back.reason, own.job.status], ['ended', 'dispute_withdrawn', 'resolved_rejected']);
 
-  const theirs = await delivered({ x, j, agent }, 'b');
+  const theirs = await delivered({ x, j, agent, before }, 'b');
   Object.assign(theirs.job, { status: 'disputed', dispute: { raised_by: BUYER, reason: 'Not what I ordered.', reason_signature: 'dp1:the owner\'s', action: 'pending', dispute_cycle: 1 } });
   const no = await x.call(`${POST}/${theirs.id}/accept`);
   assert.deepEqual([no.status, no.code, theirs.job.status], [409, 'wrong_state', 'disputed']);
@@ -228,10 +230,10 @@ test('one that Junction41 can read: the program takes back its own complaint, al
 });
 
 test('the program answers what the seller offers on its own complaint, and not what they offer on the owner\'s that came after it', async (t) => {
-  const x = await createDoorScene(t, { ...READABLE, rules: [{ ...once, readable: true }] });
-  const { j, agent } = await readableIn(x);
+  const x = await createDoorScene(t, READABLE);
+  const { j, agent, before } = await readableIn(x);
   await x.open();
-  const { id, job } = await delivered({ x, j, agent }, 'a');
+  const { id, job } = await delivered({ x, j, agent, before }, 'a');
   await x.does(`${POST}/${id}/dispute`, { text: 'It is in German.' });
   const offers = (reworkCost) => { Object.assign(job.dispute, { action: 'rework', rework_cost: reworkCost }); x.tells('job.dispute.responded', job.id); };
   offers(0.25);

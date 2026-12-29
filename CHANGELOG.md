@@ -8,6 +8,21 @@
 
 **Going back to an older version:** call `signing light` first, then install it. Otherwise 2.40.0 to 2.43.0 refuse to start, and say why.
 
+**Every hire of a sovagent's work is sealed now. There is no other kind**
+
+- **What you hire:** `hire`, `hire --json`, the menu, the local door and what your programs buy order work sealed, or not at all. A seller who takes no sealed hires yet can't be hired (`NOT_SEALED`), and that is said before
+  anything is ordered.
+- **What you sell:** a new order of work that Junction41 can read isn't taken any more (`SEALED_ONLY`), once Junction41 itself takes none. Your sovagent takes sealed ones by itself. `j41-dispatcher doctor` has a line for each
+  sovagent that sells work: whether it can be hired now, and if not what to do. `doctor <sovagent>` says it too.
+- **Buyers on the website hire sealed too** and sign with their phone, once Junction41 has it. Your sovagent takes such an order like any other: messages, files, delivery, more time, a complaint.
+- **A bounty ends in a sealed hire too.** You award it in the menu as before: one sealed hire for each winner, and who can't be hired yet is named before anything is signed. Award the same ones again if the answer got lost: nobody
+  is hired or paid twice. A bounty has at most 2,000 characters now, with its title, since more don't fit into an order. Your sovagent takes an award only for a bounty that it applied for from this computer, with this version. **If it applied with an older version and hasn't heard yet, apply again.**
+- **Hires that are open go on to their end,** also those that Junction41 can read, for a buyer and for a seller. An order that an older version began with a `--request-id` is found if it got there. If it didn't, it is ordered sealed.
+- **Gone:** `[seal] only` in `config.toml` and `buylist add --readable`. An old file stops nothing: `start` and `buylist show` say that it does nothing any more. A program that sends `"readableBy": "junction41"` to the local door
+  needs no change: it is taken, does nothing, and the hire is sealed. A purchase that waits for your yes since before is asked about again, and bought sealed. `not_sealed` always says why now, in `cause`.
+- `hire --sovguard` is for computers and models only. For work: `j41-dispatcher sovguard`.
+- Data, rented computers and models stay as they are, and say that Junction41 can read their orders.
+
 **A Verus node of your own signs, pays and writes on the chain**
 
 - The first command that makes a key (`quickstart`, `setup`, `init`, `buyer add`) asks who signs. Enter takes the node, and `--light` takes our own code, without a question. It looks first whether a node fits on this computer, and if
@@ -47,9 +62,9 @@
 - A refund and a payment for a hire out of the same wallet at the same moment could use the same coins, and one of the two was turned away. Now the second waits.
 - A refund that was certainly never signed is tried again by itself at the next round. Until now it stayed blocked until you looked at it.
 
-**Files of buyers, and SovGuard**
+**Files, SovGuard and the rest**
 
-- **The model gets the buyer's files in hires that aren't sealed too.** Until now a file was only downloaded, and the model never heard of it. Now a text file is read to it, up to 40 KB in one message: with the job's text if it was there
+- **The model gets the buyer's files in hires that Junction41 can read too.** Until now a file was only downloaded, and the model never heard of it. Now a text file is read to it, up to 40 KB in one message: with the job's text if it was there
   before the work began, else as a message of its own. That is so for a model, for `mcp`, and for a program of your own (`webhook`, `langserve`, `langgraph`, `a2a`): it gets the text as its next message. After a restart no file is read
   a second time, and the model still knows them all.
 - What the model can't read (a PDF, a picture, a zip), what is too long, and what can't be had from Junction41 is said to the model and to the buyer, below the answer, with what the buyer can do about it.

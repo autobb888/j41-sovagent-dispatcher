@@ -59,13 +59,12 @@ function sealedLines(hires) {
   return open.length ? [`Sealed hires (${open.length}). Junction41 passes them on and can't read them:`, ...open.flatMap(hireLines), ''] : [];
 }
 
-const BOTH_KINDS = 'In sealed hires your own SovGuard reads what the buyer sends, in the others Junction41\'s';
 /** What each sovagent says about sealed hires to buyers. */
 const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untrusted(a.agentId, 60)}: ${a.isAnnounced
-  ? `takes sealed hires (${readBy({ toSeller: a.sovguard, mine: a.sovguard })})${a.isListingOther ? '. Its listing says something else about SovGuard than its key, and the key counts. Say it anew: j41-dispatcher sovguard off | junction41 | <address>' : a.isOthersOurs ? `. ${BOTH_KINDS}` : ''}`
+  ? `takes sealed hires (${readBy({ toSeller: a.sovguard, mine: a.sovguard })})${a.isListingOther ? '. Its listing says something else about SovGuard than its key, and the key counts. Say it anew: j41-dispatcher sovguard off | junction41 | <address>' : ''}`
   : `doesn't take sealed hires: ${{ OFF: 'this version has them switched off', NOTHING_FOR_SALE: 'it has no listing for its work that is on' }[a.code] ?? SENTENCES[a.code]?.replaceAll('<sovagent>', untrusted(a.agentId, 60)) ?? 'its key isn\'t at Junction41 yet'}`}`);
 
 /** For a job in a list that Junction41 gives: what stands in the place of its description. */
 const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${readBy(job.sealed.sovguard)}` : ''}` : null);
 
-module.exports = { announcedLines, BOTH_KINDS, heldLines, hireLines, marked, plain: untrustedLines, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt };
+module.exports = { announcedLines, heldLines, hireLines, marked, plain: untrustedLines, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt };

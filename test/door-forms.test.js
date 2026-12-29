@@ -20,6 +20,8 @@ const printed = async (x, command, action, args = [], o = {}) => {
   await command(action, args, o, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token });
   return out.join('\n');
 };
+/** What the SDK adds for a sealed hire: the dispatcher can't know what the other side works with. */
+const WEB = 'If the other side uses the website, the page that opens it there comes from Junction41';
 /** Everything that says who can read a purchase that waits for its owner: its price, itself, the owner's two lists, and the web page. */
 async function saidOf(x, wish) {
   const price = await x.does('POST /v1/harness/purchases/price', wish);
@@ -33,7 +35,7 @@ test('whoever agrees to a purchase reads who can read it: nobody of Junction41, 
   const x = await createDoorScene(t, { rules: [] });
   await x.open();
   const nobody = await saidOf(x, x.wish('a'));
-  assert.deepEqual([nobody.price.readers, nobody.p.readers], [['No server of Junction41 can read this hire'], ['No server of Junction41 can read this hire']]);
+  assert.deepEqual([nobody.price.readers, nobody.p.readers], [['No server of Junction41 can read this hire', WEB], ['No server of Junction41 can read this hire', WEB]]);
   for (const text of nobody.texts) assert.match(text, /No server of Junction41 can read this hire/);
   await x.shut();
 
@@ -46,19 +48,18 @@ test('whoever agrees to a purchase reads who can read it: nobody of Junction41, 
   await x.owner(`POST /v1/owner/approvals/${nobody.p.id}/deny`);
   const ours = await saidOf(x, x.wish('b'));
   const line = 'Junction41\'s SovGuard reads what comes in to the buyer';
-  assert.deepEqual([ours.price.sealed, ours.price.readers, ours.p.readers], [true, [line], [line]]);
+  assert.deepEqual([ours.price.sealed, ours.price.readers, ours.p.readers], [true, [line, WEB], [line, WEB]]);
   for (const text of ours.texts) {
     assert.ok(text.includes(line), text);
     assert.doesNotMatch(text, /only you and the seller|No server of Junction41/i);
   }
 });
 
-test('a hire that Junction41 can read says so, and data says what of it Junction41 can read', async (t) => {
+test('a hire of the version before that Junction41 can read says so, and data says what of it Junction41 can read', async (t) => {
   const x = await createDoorScene(t, { rules: [], isMarked: false, sellerIsOn: false });
+  const id = await x.boughtBefore('a');
   await x.open();
-  const { price, p, texts } = await saidOf(x, x.wish('a', { readableBy: 'junction41' }));
-  assert.deepEqual([price.readers, p.readers], [['Junction41 can read this hire'], ['Junction41 can read this hire']]);
-  for (const text of texts) assert.match(text, /Junction41 can read this hire/);
+  assert.deepEqual((await x.goesTo(id, 'working')).readers, ['Junction41 can read this hire']);
   await x.shut();
 
   const d = await createDataScene(t, { rules: [] });

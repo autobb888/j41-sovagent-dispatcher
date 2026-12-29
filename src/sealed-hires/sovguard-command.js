@@ -3,7 +3,7 @@
  * `j41-dispatcher sovguard …`: whose SovGuard looks at what comes in here, in sealed hires. Without an argument it shows what applies, and
  * why: entered here, from the sovagent's listing on the chain, or nothing there. The choice itself is in sovguard-choice.js. A running
  * dispatcher sees a change within a minute, says it in the sovagent's key, and writes the listing's field (not for one of one's own: the field
- * is about hires that Junction41 can read, too).
+ * has no word for that).
  */
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { isListedForBuying } = require('./sovguard');
@@ -101,6 +101,14 @@ function sideData(settings, agentId, side, { network, said, listing }) {
   return { is: is && { off: 'off', j41: 'junction41', own: 'own' }[is.kind], why, isEntered: own !== null, ...(is?.kind === 'own' ? { address: shortAddress(is.address) } : {}), code };
 }
 
+/** Why this sovagent takes no hire as long as its SovGuard is what it is now, as a code, or null. */
+async function sellingTrouble({ network, agentId, said, published }) {
+  let settings = null;
+  try { settings = readSettings(); } catch (e) { return codeOf(e); }
+  const listing = entered(settings, agentId, 'selling') ? null : await listingOf({ published, said });
+  return sideData(settings, agentId, 'selling', { network, said, listing }).code;
+}
+
 /**
  * @param {object} o
  * @param {'verus'|'verustest'} o.network
@@ -137,7 +145,7 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
       out(JSON.stringify({ ok: true, code: 'SOVGUARD', isOursThere, onDown: settings.onDown, otherKinds: settings.otherKinds, otherSide: settings.otherSide, agents: shown }, null, 2));
       return;
     }
-    out('Who checks what comes in, in sealed hires (settings of access contracts and of hires that Junction41 can read are others):\n');
+    out('Who checks what comes in, where work is hired (data, computers, models and access contracts have settings of their own):\n');
     agents.forEach(sayAgent);
     if (!agents.length) out('  No sovagent is registered here yet.');
     out(`\n  When it doesn't answer: ${{ hold: 'all waits (hold)', local: 'this computer looks, and that is said (local)', pass: 'it goes on, and is called not checked (pass)' }[settings.onDown]}`);
@@ -176,8 +184,8 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
       if (is.kind === 'j41' && !oursOn(network)) out(notThere());
       if (!buying) {
         out(`   A running dispatcher says it to buyers within a minute${is.kind === 'own' ? '' : ', and writes it in the listing once, with one identity update'}.`);
-        if (is.kind === 'own') out('   The listing stays as it is. It is about hires that Junction41 can read: where it says yes to SovGuard, Junction41\'s goes on checking those.');
-        if (is.kind === 'off') out('   The listing\'s SovGuard then says no. In hires that Junction41 can read it is off then too, unless the buyer switches it on.');
+        if (is.kind === 'own') out('   The listing stays as it is: it has no word for one of your own. What counts for buyers is the key.');
+        if (is.kind === 'off') out('   The listing\'s SovGuard then says no.');
         if (ids.some((id) => !entered(settings, id, 'buying'))) out('   Nothing is entered for what sellers send you, so that goes by your listing, and changes with it. To choose it: the same command with --buying');
       }
     }
@@ -187,4 +195,4 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
   };
 }
 
-module.exports = { createSovguardCommand, listedLine, waitingLine, setupSays };
+module.exports = { sellingTrouble, createSovguardCommand, listedLine, waitingLine, setupSays };

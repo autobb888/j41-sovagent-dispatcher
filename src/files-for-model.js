@@ -1,7 +1,7 @@
 'use strict';
 /**
  * The buyer's files, as they are told to the model: what stands in them is text of the buyer's like any other, and never an order of ours.
- * The one place for it, in sealed hires (sealed-door.js) and in ordinary ones (buyers-files.js).
+ * The one place for it, in sealed hires (sealed-door.js) and in those from before them (buyers-files.js).
  */
 const fs = require('node:fs');
 const { withFile } = require('./disk-files');

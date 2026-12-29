@@ -1321,7 +1321,7 @@ test('dashboard --web mints a code, prints the address, and opens a 0600 page fi
     assert.ok(!spawned[0].some((a) => /code=|127\.0\.0\.1/.test(a)));
   } finally { s.close(); }
   // the terminal dashboard stays the default
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8'), /if \(options\.web\) \{[\s\S]{0,700}\}\s*require\('\.\/dashboard\.js'\)\.main\(\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8'), /if \(options\.web\) \{[\s\S]{0,700}\}\s*require\('\.\/dashboard\.js'\)\.main\(\{ sealedBuyerFor \}\)/);
 });
 
 test('2B Task 5: the contract views and tables name a data contract\'s dataset; a model contract shows none', async () => {

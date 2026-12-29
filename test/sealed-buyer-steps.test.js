@@ -229,6 +229,26 @@ test('the seller\'s answer: the percentage and the price are the ones that they 
   assert.equal((await now()).code, 'HIRE_ANSWER_DIFFERS');
 });
 
+test('an answer that a version before kept in its own form still counts, and only with the numbers in it', async (t) => {
+  for (const [given, said, other] of [
+    [{ action: 'refund', refundPercent: 12.5 }, { action: 'refund', refundPercent: 12.5, reworkCost: null, currency: null }, { refundPercent: 100 }],
+    [{ action: 'rework', reworkCost: 0.5 }, { action: 'rework', refundPercent: null, reworkCost: '0.5', currency: 'VRSCTEST' }, { reworkCost: '0.4' }],
+    [{ action: 'rework', reworkCost: 0 }, { action: 'rework', refundPercent: null, reworkCost: '0', currency: null }, { reworkCost: '1', currency: 'VRSCTEST' }],
+    [{ action: 'rejected' }, { action: 'rejected', refundPercent: null, reworkCost: null, currency: null }, { action: 'refund', refundPercent: 1 }],
+  ]) {
+    const { s, hire, job } = await delivered(t);
+    await s.me.openDispute(hire, 'It is in German.');
+    await s.program.poll();
+    await answer(s, job, given);
+    await s.me.catchUp(hire, await s.me.view(hire));
+    const keptAs = (its) => hire.change((kept) => { kept.answers = kept.answers.map(({ no, commit }) => ({ no, commit, said: its })); });
+    await keptAs(said);
+    assert.equal((await s.me.dispute(hire)).code, null, JSON.stringify(said));
+    await keptAs({ ...said, ...other });
+    assert.equal((await s.me.dispute(hire)).code, 'HIRE_ANSWER_DIFFERS', JSON.stringify(other));
+  }
+});
+
 test('the seller has taken the hire and nobody here has looked since: what is written goes, and before that it is said why not', async (t) => {
   const s = await createBuyerScene(t);
   const { hire } = await s.orders();

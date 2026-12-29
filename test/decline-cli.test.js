@@ -92,7 +92,7 @@ async function picky(t, { then = null, after = 1, status = 'invite' } = {}) {
   x.s.job.status = 'requested';
   let read = 0;
   x.s.answers = ({ at, send }) => {
-    if (at === `GET /v1/agents/${SELLER}`) { send(200, { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status } }); return true; }
+    if (at === `GET /v1/agents/${SELLER}`) { send(200, { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'model', status } }); return true; }
     if (then && at === `GET /v1/jobs/${JOB}` && (read += 1) > after) Object.assign(x.s.job, then);
     return false;
   };

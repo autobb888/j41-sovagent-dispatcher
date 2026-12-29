@@ -67,21 +67,21 @@ function sayWhoReads(command, options, { of = {}, say = console.log, what } = {}
 const sendsToHire = (command, options) => kindsOf(command, options).includes(JOB);
 
 const ORDERS = {
-  hire: 'Junction41 can read them', data: 'Junction41 can read them, but not the data', computer: 'Junction41 can read them, and has the login to the computer',
+  hire: 'it can\'t be hired now, because every hire is sealed and it takes none yet. What to do says j41-dispatcher doctor', data: 'Junction41 can read them, but not the data', computer: 'Junction41 can read them, and has the login to the computer',
   model: 'Junction41 can read them, but not the calls to your own address',
 };
 /**
- * What Junction41 can read of the orders that a sovagent gets. `isSealed`: it takes sealed hires, and `sovguard` is whose reads what comes in to it:
- * 'j41', 'own' or 'off'. `onlySealed`: nothing is done here for a hire that isn't.
+ * What Junction41 can read of the orders that a sovagent gets. Work is only hired sealed: `isSealed` says whether it takes such hires, and `sovguard` is
+ * whose reads what comes in to it: 'j41', 'own' or 'off'.
  */
-function ordersLine(agentId, type, { isSealed = false, sovguard = null, onlySealed = false } = {}) {
+function ordersLine(agentId, type, { isSealed = false, sovguard = null } = {}) {
   const what = !isSealed ? ORDERS[kindOf(type)]
-    : `${sovguard === 'j41' ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : 'no server of Junction41 can read them'}${onlySealed ? '' : '. One that comes unsealed it can read'}`;
+    : sovguard === 'j41' ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : 'no server of Junction41 can read them';
   return `Buyers' orders to ${untrusted(agentId, 60)}: ${what}.`;
 }
 
 /** What `privacy` shows, in this order. */
-const HERE = ['hire', 'sealed-hire', 'bounty', 'application', 'bounty-hire', 'wanted', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
+const HERE = ['sealed-hire', 'hire', 'bounty', 'bounty-award', 'application', 'wanted', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
 
 /** The whole table, each with everything that is known of it. */
 function readersTable() {

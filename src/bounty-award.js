@@ -1,17 +1,16 @@
 'use strict';
 /**
- * The award of a bounty that one of the sovagents here posted. Each winner is hired with an order of their own that names the bounty, and all of
- * them are signed in one go (the SDK's awardBounty). A bounty that was posted in the form of before is awarded in it, and so is a winner whose
- * program doesn't read an order yet.
+ * The award of a bounty that one of the sovagents here posted, as a person sees it. Each winner is hired with a sealed order of their own
+ * (sealed-hires/award.js), so the poster's words to them, their work and every message are for the two sides alone.
  *
- * Who can't be hired any more is named before anything is signed, and the others are hired only after a yes to that. One who falls out after the
- * signature is named afterwards: the others are hired then. Either way the award ends the bounty, so that place in it is gone.
- *
- * Each hire is noted here with its seller and the price of the signed order, as one by "hire" is: a payment is held against that (seller-address.js).
+ * Who can't be hired is named before anything is signed, and the others are hired only after a yes to that. One who falls out after the signature is
+ * named afterwards. The bounty stays open until it has all its winners, so a place that is left can be awarded later.
  */
-const { readHireV1 } = require('@junction41/sovagent-sdk/dist/signing/hire-v1.js');
 const { hireFee } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { keepSeller } = require('./seller-address.js');
+const { HIRE_TEXT_MAX } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { bountyWords } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
+const { whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
+const { orderLines } = require('./sealed-hires/buyer-commands.js');
 const { untrusted } = require('./untrusted.js');
 
 const inSats = (coins) => BigInt(Math.round(Number(coins) * 1e8));
@@ -30,49 +29,43 @@ function costLine({ amount, currency, winners }) {
     : `Each winner is paid ${amount} ${currency}, and Junction41 gets ${fee} ${currency} for each: ${all} ${currency} for ${winners} winners.`;
 }
 
-/**
- * Notes whom this job is with, by the order that was signed here: who and how much is never taken from Junction41. Its answer only says which of the
- * `orders` the job was made for, with the very line, and each is there for one job.
- * @returns {Promise<boolean>} is it noted
- */
-async function noteSeller({ agent, dir, jobId, orders }) {
-  try {
-    const { hire } = await agent.client.getJob(jobId);
-    const at = orders.findIndex(({ line }) => line === hire?.text);
-    if (at < 0) return false;
-    const [{ line }] = orders.splice(at, 1);
-    const { to, amount } = readHireV1(line);
-    return keepSeller(dir, jobId, { who: to, amount: Number(amount), isUnseen: true });
-  } catch { return false; } // the payment shows a person the seller then, and asks
+/** Its title and its words go into the sealed order of each winner. '' where they fit, else what to say before it is posted. */
+function tooLongLine({ title, description }) {
+  const has = bountyWords(title, description || title).length;
+  const n = (x) => x.toLocaleString('en-US');
+  return has <= HIRE_TEXT_MAX ? '' : `A bounty can have at most ${n(HIRE_TEXT_MAX)} characters, and this one has ${n(has)}, with its title. With more nobody can be hired for it. Shorten it, and send the rest once somebody is hired.`;
 }
 
 /**
  * @param {object} o
- * @param {{awardBounty: Function, client: {getJob: Function}}} o.agent - the poster, signed in
+ * @param {object} o.buyer - the poster, as a buyer of sealed hires (sealed-hires/buyer.js)
+ * @param {string} o.agentId - as the commands name the poster
  * @param {string} o.bountyId
  * @param {string[]} o.applicantIds - the ids of the applications
- * @param {string} o.dir - the dispatcher's folder, with the notes
  * @param {(line: string) => void} o.say
  * @param {(question: string) => Promise<boolean>} o.ask
- * @returns {Promise<string[]|null>} the ids of the new jobs, or null when nobody was awarded
+ * @returns {Promise<string[]|null>} the ids of the jobs, or null when nobody was hired
  */
-async function awardWinners({ agent, bountyId, applicantIds, dir, say, ask }) {
-  const isSaid = new Set();
-  const name = ({ applicantId, message }) => { isSaid.add(applicantId); say(`  ✗ ${untrusted(message, 400)}`); };
-  const done = await agent.awardBounty(bountyId, applicantIds, {
-    look: async ({ winners, refused }) => {
-      refused.forEach(name);
-      return !refused.length || !winners.length || ask(`The award ends the bounty. Who isn't in it can be hired directly once they can be hired again. ${winners.length === 1 ? 'Hire the other one?' : `Hire the other ${winners.length}?`}`);
+async function awardWinners({ buyer, agentId, bountyId, applicantIds, say, ask }) {
+  const name = ({ message }) => say(`  ✗ ${untrusted(message, 400)}`);
+  const named = new Set();
+  const is = await buyer.award({
+    bountyId, applicantIds,
+    agree: async ({ plans, left }) => {
+      for (const one of left) { named.add(one); name(one); }
+      if (!plans.length) return false;
+      say(`  ${whoCanRead('bounty-award').short}. For all that follows:`);
+      for (const line of new Set(plans.flatMap(({ plan }) => orderLines(plan)))) say(line);
+      return !left.length || ask(`Whoever can't be hired now keeps their place, and you can award it later. ${plans.length === 1 ? 'Hire the other one?' : `Hire the other ${plans.length}?`}`);
     },
   });
-  if (!done) return null;
-  done.refused.filter((one) => !isSaid.has(one.applicantId)).forEach(name);
-  const jobs = done.jobsCreated.map((job) => job.id || job);
-  const orders = [...(done.orders ?? [])];
-  for (const jobId of jobs) {
-    if (!(await noteSeller({ agent, dir, jobId, orders }))) say(`  This computer has no note of whom job ${untrusted(jobId, 80)} is with. "pay" shows you the seller and asks.`);
+  if (!is) return null;
+  is.left.filter((one) => !named.has(one)).forEach(name);
+  for (const { applicant } of is.open) say(`  Junction41 didn't say what became of ${untrusted(applicant, 80)}. Award the same ones again to see it: nobody is hired twice.`);
+  for (const { applicant, jobId, isAgain } of is.hired) {
+    say(`  ✅ ${untrusted(applicant, 80)}: job ${untrusted(jobId, 80)}${isAgain ? ', from the award before' : ''}. Pay once they have taken it: j41-dispatcher pay ${agentId} ${untrusted(jobId, 80)}`);
   }
-  return jobs;
+  return is.hired.length ? is.hired.map(({ jobId }) => jobId) : null;
 }
 
-module.exports = { awardWinners, costLine };
+module.exports = { awardWinners, costLine, tooLongLine };

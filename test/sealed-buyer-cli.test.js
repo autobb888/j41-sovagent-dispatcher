@@ -179,21 +179,22 @@ test('the seller asks for more: what they wrote is what is agreed to and paid', 
 });
 
 test('no payment is left in this hour: nothing is ordered; and if the last one goes while it is being ordered, the answer says so and how to pay it', async (t) => {
-  const x = await createCliScene(t, { isMarked: false, sellerIsOn: false });
+  const x = await createCliScene(t);
+  x.sellsAtOnce = true;
   const sent = (n) => fs.writeFileSync(path.join(x.dir, 'send-history.json'), JSON.stringify({ perJob: {}, global: Array.from({ length: n }, () => ({ timestamp: Date.now() - 60_000, amount: 1 })) }), { mode: 0o600 });
   sent(10);
   const { out } = await x.hire(['--pay']);
-  assert.deepEqual([out.ok, out.code, out.retryable, out.jobId, x.ordered.length], [false, 'SPEND_DENIED', true, undefined, 0], JSON.stringify(out));
+  assert.deepEqual([out.ok, out.code, out.retryable, out.jobId, x.j41.jobs.size], [false, 'SPEND_DENIED', true, undefined, 0], JSON.stringify(out));
   assert.match(out.message, /^Hourly global limit \(10\)\..*max_sends_per_hour.* No job was made\.$/);
   sent(9);
   x.front = ({ at }) => { if (at === 'POST /v1/jobs') sent(10); }; // another program pays meanwhile
   const late = (await x.hire(['--pay'])).out;
-  assert.deepEqual([late.ok, late.code, late.ordered, x.ordered.length, x.broadcasts.length], [false, 'SPEND_DENIED', true, 1, 0], JSON.stringify(late));
+  assert.deepEqual([late.ok, late.code, late.ordered, x.j41.jobs.size, x.broadcasts.length], [false, 'SPEND_DENIED', true, 1, 0], JSON.stringify(late));
   assert.match(late.message, new RegExp(`^Job ${late.jobId} is created, but not paid\\. .*Do not hire again; pay it with: j41-dispatcher pay one ${late.jobId}$`));
   x.front = null;
   sent(0);
   assert.equal((await x.run(['pay', 'one', late.jobId])).out.code, 'PAID', 'which goes as soon as there is room');
-  assert.deepEqual([x.ordered.length, x.broadcasts.length], [1, 1]);
+  assert.deepEqual([x.j41.jobs.size, x.ordered.length, x.broadcasts.length], [1, 0, 1]);
 });
 
 test('too many commands in a minute: a program hears that it may try the same one again', async (t) => {

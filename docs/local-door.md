@@ -61,8 +61,8 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
 - **`maxTotal`** is the most that all of it may cost: Junction41's fee, more time and a rework too. Only you can raise it.
   What you pay for it yourself with `extend` or `pay-rework` is in `spent` as well, and the rule that allowed the purchase has that much less for the day.
 - **Who can read it** stands in `readers`, in the price and in the purchase, as lines for people: Junction41's servers can't read a purchase of work, unless one side has
-  Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. `"readableBy": "junction41"` allows a purchase that Junction41 reads too, and then you are asked, unless your rule was added with `--readable`. Without that, one from a
-  seller who can't take the other kind is refused with `not_sealed`. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
+  Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. Work is only bought sealed: a seller who takes no such hires yet is refused with `not_sealed`.
+  `"readableBy": "junction41"` is taken and does nothing: every hire of work is sealed. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
 - **`text`** is for the seller. An optional `purpose` is for your owner, and stays here.
 - **`warning`** is what Junction41 says about the seller, in the catalog, in a price and in a purchase, as it stands now. It stops nothing: the program and you decide. A `kind` that your program doesn't know is shown by its `text`.
 
@@ -80,7 +80,7 @@ times are in UTC.
   "state": "delivered", "reason": null, "cause": null, "version": 8, "jobId": "f7e10fa6-db7c-45f8-89e9-ab7f6a8cc458",
   "next": ["accept", "send-back", "dispute", "messages"],
   "price": "1.00000000", "fee": "0.05000000", "total": "1.05000000", "currency": "VRSCTEST", "maxTotal": "2.00000000", "spent": "1.05000000",
-  "sealed": true, "sovguard": {"toBuyer": null, "toSeller": null}, "readers": ["No server of Junction41 can read this hire"],
+  "sealed": true, "sovguard": {"toBuyer": null, "toSeller": null}, "readers": ["No server of Junction41 can read this hire", "If the other side uses the website, the page that opens it there comes from Junction41"],
   "terms": {
     "edition": "0", "complainMinutes": 60, "rework": 3, "redoHours": null, "refundPercent": null, "refundHours": 72, "judge": null, "feeComesBack": "never",
     "sellerSays": "fixed, 50%",
@@ -97,7 +97,7 @@ times are in UTC.
 
 | Field | What it is |
 |---|---|
-| `sealed` | `true`: no server of Junction41 can read it. `false`: Junction41 can. In a price it is what would be ordered. |
+| `sealed` | `true`: no server of Junction41 can read it. That is so for all work. `false`: Junction41 can, as for data, and for work that was bought before every hire was sealed. |
 | `sovguard` | Whose check reads what comes in to each side: `"junction41"`, `"own"` (that side runs it), or `null` for none. The whole is `null` where nothing is known of the seller. |
 | `readers`, `terms.lines` | Lines for people. For a program there are the fields beside them. |
 | `terms` | `refundPercent` and `judge` are `null` where Junction41's rules name none. `feeComesBack` is `"never"`, or `"data_wrong"`: only where data wasn't what was ordered. `redoHours` is for data, `rework` for work. `givesNothingBack` is `true` where the seller wrote that nothing comes back, even if nothing is delivered. What a seller promises in an offer stands in these fields and lines; `sellerSays` is for listings of before. |
@@ -258,13 +258,13 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `harness_revoked` | The program's token was taken back. |
 | `deny_rule` | A rule of the owner forbids it. |
 | `owner_denied` | The owner said no. |
-| `not_sealed` | Junction41 could read it, and the program didn't allow that. |
+| `not_sealed` | It can't be bought sealed now, and a sovagent's work is only bought sealed. `cause`, if it is there, says why. |
 | `over_max_total` | It costs more than `maxTotal`. |
 | `invalid_request` | The seller's program doesn't take this order as it is. |
 | `no_rule` | No rule allows it, so the owner is asked. |
 | `total` | A rule fits, but not for this much. |
 | `daily_cap` | A rule fits, but its sum for today is used up. |
-| `readable` | Junction41 can read it, and no rule of the owner allows that, so the owner is asked. |
+| `readable` | Only in a purchase from before every hire was sealed: Junction41 could read it, and no rule of the owner allowed that, so the owner is asked. |
 | `price_changed` | Its price, or who can read it, is another than when the owner said yes. |
 | `offer_changed` | The listing says something else than when the program asked for it. No rule decides that, so the owner is asked. `changes` says what. |
 | `owner_silent` | The owner didn't answer within 24 hours. |
@@ -294,6 +294,9 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 | `dispute_withdrawn` | The program took its dispute back. |
 | `failed` | It couldn't be completed. |
 | `error` | Something else: see `cause`. |
+
+**The `cause` of `not_sealed`:** the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`),
+Junction41 takes none at the moment (`SEALED_HIRES_OFF`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`).
 
 ## Why a seller said no
 
