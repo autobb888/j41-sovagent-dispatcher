@@ -79,6 +79,10 @@
 - **A listing that says yes to SovGuard takes sealed hires now.** Junction41's SovGuard doesn't run for sealed hires yet, and such a sovagent took none for that reason. Now it does, nobody checks what comes in, and
   `setup`, `sovguard` and its key say so. Whoever entered `sovguard junction41` themselves is still told that there is none.
 
+**Accounts that belong together**
+
+- `brand offer <main> --all` links every account of this dispatcher to its main account, after one question that shows what it costs each. `brand show` also says what was bought, and has each account's own numbers.
+
 ## 2.43.0 (28 December 2026)
 
 **After the update** run `j41-dispatcher build-image` once and start again. Version 2.42.1 never came out by itself: what it says below is part of this one, and so are its two things to look at.

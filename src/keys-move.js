@@ -586,4 +586,4 @@ async function renew({ agent, client, deps }) {
   return true;
 }
 
-module.exports = { RENEW_AT, isRenewalDue, nextUpdate, offersFrom, renew, runKeysMove };
+module.exports = { RENEW_AT, isRenewalDue, nextUpdate, offersFrom, renew, runKeysMove, updatesOf, writtenIn };

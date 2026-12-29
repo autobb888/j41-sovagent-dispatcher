@@ -130,11 +130,11 @@ async function meanwhile({ door, needsBox }) {
   ];
 }
 
-/** Commands that a person calls: what they need the node for. A list has the actions of a command that need it for money, and the others wait for nothing. */
+/** Commands that a person calls: what they need the node for. A list has the actions of a command that need it for money, one with "--all" only then, and the others wait for nothing. */
 const NEEDS = {
   finalize: 'money', 'update-profile': 'money', 'set-authorities': 'money', deactivate: 'money', activate: 'money', 'activate-all': 'money', 'deactivate-all': 'money',
   'service-price': 'money', 'service-remove': 'money', 'listing terms': 'money', 'api-setup': 'money', 'rental-setup': 'money', 'data-setup': 'money', 'tunnel-setup': 'money',
-  'datasets publish': 'money', 'skill publish': 'money', offer: ['set', 'retire'], packs: ['add', 'remove'], keys: ['move'], brand: ['sign', 'leave', 'end'],
+  'datasets publish': 'money', 'skill publish': 'money', offer: ['set', 'retire'], packs: ['add', 'remove'], keys: ['move'], brand: ['sign', 'leave', 'end', 'offer --all'],
   pay: 'money', extend: 'money', 'pay-rework': 'money', wallet: ['sweep', 'send', 'pass-on'], 'buyer empty': 'money', 'guest pass-on': 'money', 'hosted pay': 'money',
   hire: 'texts', 'guest add': 'texts', 'hosted agree': 'texts', 'hosted answer': 'texts',
 };
@@ -144,11 +144,11 @@ const nameOf = (command) => (command.parent?.parent ? `${nameOf(command.parent)}
 
 /** 'texts', 'money' or null. With `--json` none waits: a program reads that, and the error that comes instead says what is missing. */
 function needOf(command) {
-  const { json, dryRun, pay, platformOnly } = command.opts();
+  const { json, dryRun, pay, platformOnly, all } = command.opts();
   const name = nameOf(command);
   if (json || dryRun || !Object.hasOwn(NEEDS, name)) return null;
   const need = NEEDS[name];
-  if (Array.isArray(need)) return need.includes(command.args[0]) ? 'money' : null;
+  if (Array.isArray(need)) return need.includes(command.args[0]) || (all && need.includes(`${command.args[0]} --all`)) ? 'money' : null;
   if (name === 'hire' && pay) return 'money';
   return platformOnly ? 'texts' : need;
 }
