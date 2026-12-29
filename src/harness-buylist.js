@@ -32,6 +32,7 @@ const crypto = require('crypto');
 // A dataset id is the catalog's; never "-" (the contract text's "no dataset").
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { soldModes, modeSold, unsoldModes, soldText, modeNotSold } = require('./contract-modes');
+const { sovagentOf } = require('./helpers/door-calls');
 const { untrusted } = require('./untrusted');
 
 /** What Junction41 answers about an id that nothing has. */
@@ -274,7 +275,8 @@ function createRuleSpend({ dir = DEFAULT_DIR() } = {}) {
  * @param {{isHarness: (id: string) => boolean, client: object}} there - `client`: Junction41's, which needs no sign-in for this
  */
 async function checkNamed(harnessId, { kind, seller, listing, dataset }, { isHarness, client }) {
-  if (!isHarness(harnessId)) throw new Error(`There is no harness ${harnessId} here, so no rule was added. Yours: j41-dispatcher harness list`);
+  const sovagent = sovagentOf(harnessId);
+  if (!isHarness(harnessId)) throw new Error(sovagent ? `There is no sovagent ${sovagent} here, so no rule was added.` : `There is no harness ${harnessId} here, so no rule was added. Yours: j41-dispatcher harness list`);
   const asks = [[seller, 'seller', () => client.getAgent(seller)], [listing, 'listing', () => client.getService(listing)], kind === 'skill' ? [dataset, 'skill of that seller', () => client.getSkill(seller, dataset)] : [dataset, 'dataset of that seller', () => client.getDataset(seller, dataset)]];
   for (const [id, what, ask] of asks) {
     if (!id || id === 'any') continue;
@@ -291,10 +293,11 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, { ther
   const bl = createBuyLists(opts);
   const harnessId = args[0];
   if (!harnessId) throw new Error('Name the harness: buylist show|add|remove <harness-id>');
+  const sovagent = sovagentOf(harnessId); // what this one hires for its own hires (src/helpers)
   switch ((action || 'show').toLowerCase()) {
     case 'show': {
       const rules = bl.get(harnessId);
-      if (!rules.length) io.log(`No rules for ${harnessId}: every request goes to the approval queue.`);
+      if (!rules.length) io.log(sovagent ? `No rules for the helpers of ${sovagent}: it may hire anybody, within the sums in its listings.` : `No rules for ${harnessId}: every request goes to the approval queue.`);
       rules.forEach((r, i) => {
         io.log(r.effect === 'deny'
           ? `${i + 1}. ${r.id}  deny ${r.kind} seller:${r.seller} listing:${r.listing}${r.dataset ? ` dataset:${r.dataset}` : ''}`
@@ -306,6 +309,7 @@ async function runBuylistCommand(action, args = [], o = {}, io = console, { ther
       return rules;
     }
     case 'add': {
+      if (sovagent && !o.deny) throw new Error(`What ${sovagent} may spend on helpers stands in its listings, so here you can only forbid it somebody, with --deny. For the sums: j41-dispatcher helpers ${sovagent}. No rule was added.`);
       if (o.readable) throw new Error(`--readable isn't there any more: ${NO_READABLE}. No rule was added. Give the same command without it.`);
       const rule = o.deny ? { effect: 'deny', kind: o.kind, seller: o.seller, listing: o.listing, dataset: o.dataset } : {
         effect: 'allow', kind: o.kind, seller: o.seller, listing: o.listing, dataset: o.dataset,

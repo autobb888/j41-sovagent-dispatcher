@@ -30,7 +30,7 @@ test('every command is sorted, and none is sorted that isn\'t there', () => {
 
 const SELLS = [
   ...['register', 'setup', 'finalize', 'activate', 'allowlist', 'sales-mode', 'availability', 'accept-job', 'seller-seal-address', 'update-profile', 'api-setup', 'service-price', 'listing terms', 'data-setup',
-    'datasets publish', 'skill publish', 'rental-setup', 'tunnel-setup', 'apply-bounty'].map((name) => [name, ['shop', 'x']]),
+    'datasets publish', 'skill publish', 'rental-setup', 'tunnel-setup', 'apply-bounty', 'helpers'].map((name) => [name, ['shop', 'x']]),
   ['offer', ['set', 'shop', 'o']], ['packs', ['add', 'shop', 'l']], ['site', ['add', 'shop', 'l']], ['keys', ['move', 'shop']], ['wanted', ['answer', 'shop', 'card', 'data']],
 ];
 const FINE = [

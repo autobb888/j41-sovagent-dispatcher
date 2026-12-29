@@ -10,6 +10,7 @@
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { NEW_WORDS, OFFER_KINDS, addUp, newWord, offerHash, offerMinutes, readOffer, sinceNow, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { canonicalize } = require('json-canonicalize');
+const { wrongSum } = require('./helpers/offer');
 const { REPLACED, hasMoved, networkOf, valuesOf } = require('./key-names');
 const { formatRentalPeriod, periodMinFromTurnaround } = require('./rental-period');
 const { currencies } = require('./rules/defaults.json');
@@ -178,6 +179,7 @@ const OFFER_WORDS = new Set(['v', 'id', 'text', 'terms', 'contract', ...OFFER_KI
 const characters = (text) => [...String(text ?? '')].length;
 /** What is wrong with an offer, for its seller. */
 function wrongAt(field, offer) {
+  if (field.startsWith('agent.helpers')) return wrongSum(field);
   const [top] = field.split(/[.[]/);
   const words = {
     size: 'it is too long for one value on the chain (5,000 bytes)',
@@ -307,4 +309,4 @@ function percentOf(identity) {
   return percent > 0 ? percent : null;
 }
 
-module.exports = { REPLACED, amountText, contentIn, contentOf, entriesOf, entryAdditions, entryOf, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerNamed, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, wrongAt };
+module.exports = { REPLACED, amountText, coinOf, contentIn, contentOf, entriesOf, entryAdditions, entryOf, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerNamed, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, wrongAt };

@@ -15,7 +15,7 @@ const all = (names, then) => Object.fromEntries(names.map((name) => [name, then]
 
 const SORTED = {
   ...all(['register', 'setup', 'finalize', 'activate', 'allowlist', 'sales-mode', 'availability', 'accept-job', 'seller-seal-address', 'update-profile', 'api-setup', 'service-price', 'listing terms',
-    'data-setup', 'datasets publish', 'skill publish', 'rental-setup', 'tunnel-setup', 'apply-bounty'], sells(0)),
+    'data-setup', 'datasets publish', 'skill publish', 'rental-setup', 'tunnel-setup', 'apply-bounty', 'helpers'], sells(0)),
   offer: by('set', 1),
   packs: by('add', 1),
   site: by('add', 1),

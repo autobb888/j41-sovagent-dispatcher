@@ -4,9 +4,11 @@
  * One update writes one offer, and no other is touched. Before the question the seller reads what a buyer will read, in the same words.
  */
 const { lengthWords, offerMinutes, termsLines, termsOf } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const helpers = require('./helpers/offer');
 const { printableText } = require('./hire');
+const { networkOf } = require('./key-names');
 const { silent } = require('./junction41-rules');
-const { amountText, entryAdditions, hasMoved, hexOf, idFor, kindOf, offerKey, offersOf } = require('./offers');
+const { amountText, coinOf, entryAdditions, hasMoved, hexOf, idFor, kindOf, offerKey, offersOf } = require('./offers');
 const { notReadYet, refreshListing, writeIdentityUpdate } = require('./onchain-listing');
 const { sayWhoReads } = require('./who-can-read');
 
@@ -23,6 +25,8 @@ const PROMISES = {
   stopped: { flag: '--stopped', about: 'what comes back when a pack ends halfway', ...oneOf('nothing', 'unused') },
   redoHours: { flag: '--redo-hours', about: 'data only: how long a second try takes when the data fails its check', ...between(1, 72) },
 };
+/** What `set` takes besides a whole offer. */
+const OPTIONS = { ...PROMISES, ...Object.fromEntries(Object.entries(helpers.FLAGS).map(([name, { flag, about }]) => [name, { flag, about, words: helpers.TAKES }])) };
 /** Typed in place of a promise: it goes, and Junction41's rule holds again. */
 const RULE = 'rule';
 
@@ -72,17 +76,19 @@ function offerNamed(all, id) {
 }
 
 /**
- * The offer to write for `set`: { was, offer }. `file`: a whole offer, in place of what stands there, or a new one. `said`: promises, put on top.
+ * The offer to write for `set`: { was, offer }. `file`: a whole offer, in place of what stands there, or a new one. `said`: promises, put on top, and
+ * `sums` for helpers (helpers/offer.js).
  * The `id` is made from the name where there is none.
  */
-function planSet(identityData, { id, file, said }) {
+function planSet(identityData, { id, file, said, sums }) {
   const all = offersNow(identityData);
+  const withAll = (offer) => helpers.withSums(withPromises(offer, said), sums, kindOf(offer));
   if (!file) {
     if (!id) throw refuse('Say which offer: j41-dispatcher offer list <sovagent> shows them.');
     const was = offerNamed(all, id);
     if (!was.offer) throw refuse(`The offer ${was.id} can't be read (at ${was.field}), so nobody can order it. Write it anew, whole: --file <offer.json>`);
     if (was.offer.status === 'retired') throw refuse(`${was.id} has ended, and that is for good. A new one needs another id.`);
-    return { was, offer: withPromises(was.offer, said) };
+    return { was, offer: withAll(was.offer) };
   }
   if (typeof file !== 'object' || file === null || Array.isArray(file)) throw refuse('The file has to hold one offer, as a JSON object.');
   if (id && file.id !== undefined && file.id !== id) throw refuse(`The file has the offer ${JSON.stringify(file.id)}, and you named ${id}.`);
@@ -91,7 +97,7 @@ function planSet(identityData, { id, file, said }) {
   if (was?.offer?.status === 'retired') throw refuse(`${was.id} has ended, and that is for good. A new one needs another id.`);
   const offer = { v: 1, status: 'active', ...file, id: named ?? idFor(file.name ?? '', all.map((o) => o.id)) };
   if (was?.offer && kindOf(offer) !== kindOf(was.offer)) throw refuse(`${was.id} is of the kind ${kindOf(was.offer)}, and stays one. What is of another kind needs another id.`);
-  return { was, offer: withPromises(offer, said) };
+  return { was, offer: withAll(offer) };
 }
 
 /** The offer that ends for good. */
@@ -151,8 +157,8 @@ function priceWords(offer) {
   return `${price}${minutes ? ` for ${lengthWords(minutes)}` : ''}`;
 }
 
-/** What a buyer reads of it. */
-const buyerLines = (offer) => termsLines(termsOf(offer, silent));
+/** What a buyer reads of it. `coin`: the name of the chain's own coin. */
+const buyerLines = (offer, coin) => termsLines(termsOf(offer, silent), { coin });
 const isNothingBack = (offer) => termsOf(offer, silent).givesNothingBack;
 
 /** One line for each offer. */
@@ -169,14 +175,14 @@ function listLines(identityData) {
 }
 
 /** Everything about one, for its seller. */
-function showLines(offer) {
-  return [`${printableText(offer.name, 100)} (${offer.id}, ${offer.status}): ${priceWords(offer)}`, 'What a buyer reads before they order:', ...buyerLines(offer).map((line) => `  ${line}`)];
+function showLines(offer, coin) {
+  return [`${printableText(offer.name, 100)} (${offer.id}, ${offer.status}): ${priceWords(offer)}`, 'What a buyer reads before they order:', ...buyerLines(offer, coin).map((line) => `  ${line}`)];
 }
 
 /** What `set` shows before it asks. */
-function setLines({ was, offer }) {
+function setLines({ was, offer }, { coin, wallet }) {
   return [
-    was?.offer ? 'The offer as it will be:' : 'A new offer:', ...showLines(offer),
+    was?.offer ? 'The offer as it will be:' : 'A new offer:', ...showLines(offer, coin), ...helpers.sumsLines({ was, offer }, { coin, wallet }),
     ...(offer.terms?.away === 'time' ? ['You add the time that you were away by hand, when a buyer asks. Junction41 doesn\'t measure it.'] : []),
     'Hires that are open keep the terms that they were ordered with.',
   ];
@@ -186,36 +192,43 @@ function setLines({ was, offer }) {
 
 /**
  * One run of `offer`. `cost` is what a write costs, in words; `ended(name)` makes this computer forget a listing; `owed(names)` gives the lines
- * about packs of it that run. Throws what went wrong.
+ * about packs of it that run; `wallet`: who pays its helpers, or null. Throws what went wrong.
  */
-async function runOffer({ action, id, options = {}, sovagent, client, key, expiryForIdentity, cost, say, readFile, confirm, ended, owed = () => [] }) {
-  const said = promisesIn(options);
-  if (action !== 'set' && (options.file !== undefined || Object.keys(said).length)) throw refuse(`Only \`offer set\` takes ${options.file !== undefined ? '--file' : PROMISES[Object.keys(said)[0]].flag}.`);
+async function runOffer({ action, id, options = {}, sovagent, client, key, expiryForIdentity, cost, say, readFile, confirm, ended, owed = () => [], wallet = null }) {
+  if (action !== 'set') {
+    const [flag] = [...(options.file !== undefined ? ['--file'] : []), ...Object.entries(OPTIONS).filter(([name]) => options[name] !== undefined).map(([, o]) => o.flag)];
+    if (flag) throw refuse(`Only \`offer set\` takes ${flag}.`);
+  }
+  const [said, sums] = [promisesIn(options), helpers.sumsIn(options)];
   if (action === 'list' || action === 'show') {
     const raw = await client.getIdentityRaw();
     const identityData = raw?.data ?? raw;
     if (action === 'list') return listLines(identityData).forEach((line) => say(line));
     const { id: found, hex, offer, field } = offerNamed(offersNow(identityData), id);
     if (!offer) throw refuse(`The offer ${found} can't be read (at ${field}), so nobody can order it. What stands there: ${printableText(Buffer.from(hex, 'hex').toString('utf8'), 5000)}`);
-    showLines(offer).forEach((line) => say(line));
+    showLines(offer, coinOf(networkOf(identityData.identity))).forEach((line) => say(line));
+    if (!helpers.isReadable(offer)) say(`What it says of helpers ${helpers.UNREADABLE}`);
     return say(`\nThe whole offer, as --file takes it:\n${JSON.stringify(offer, null, 2)}`);
   }
   let file;
   if (options.file !== undefined) {
     try { file = JSON.parse(readFile(options.file)); } catch (e) { throw refuse(`${options.file} can't be read as an offer (${e.message}).`); }
-  } else if (action === 'set' && !Object.keys(said).length) {
-    throw refuse(`Say what to change: ${Object.values(PROMISES).map((p) => p.flag).join(', ')}, or --file for the whole offer. A price: j41-dispatcher service-price.`);
+  } else if (action === 'set' && !Object.keys(said).length && sums === undefined) {
+    throw refuse(`Say what to change: ${Object.values(OPTIONS).map((p) => p.flag).join(', ')}, or --file for the whole offer. A price: j41-dispatcher service-price.`);
   }
   let planned;
+  let coin;
   const plan = (identityData) => {
-    planned = action === 'retire' ? planRetire(identityData, id) : planSet(identityData, { id, file, said });
+    coin = coinOf(networkOf(identityData.identity));
+    planned = action === 'retire' ? planRetire(identityData, id) : planSet(identityData, { id, file, said, sums });
+    if (action === 'set') helpers.needsWallet(planned, { sovagent, wallet });
     return { ok: true, vdxfAdditions: additionsOf(identityData, planned) };
   };
   const { written, txid } = await writeIdentityUpdate({
     client, key, expiryForIdentity, plan,
     async confirm() {
       const { offer } = planned;
-      (action === 'retire' ? [`${printableText(offer.name, 100)} (${offer.id}) ends for good: nobody can order it any more, and nothing else can have its id. Hires that are open go on.`] : setLines(planned)).forEach((line) => say(line));
+      (action === 'retire' ? [`${printableText(offer.name, 100)} (${offer.id}) ends for good: nobody can order it any more, and nothing else can have its id. Hires that are open go on.`] : setLines(planned, { coin, wallet })).forEach((line) => say(line));
       if (action === 'retire') owed([offer.name, offer.id]).forEach((line) => say(line));
       else sayWhoReads('offer set', options, { say });
       say(`This writes one update on its VerusID, and costs ${cost}.`);
@@ -231,4 +244,4 @@ async function runOffer({ action, id, options = {}, sovagent, client, key, expir
   return undefined;
 }
 
-module.exports = { PROMISES, buyerLines, changeListing, priceWords, promisesIn, registerListing, runOffer, withPromises };
+module.exports = { OPTIONS, buyerLines, changeListing, priceWords, promisesIn, registerListing, runOffer, withPromises };
