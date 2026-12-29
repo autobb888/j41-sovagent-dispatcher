@@ -156,7 +156,7 @@ test('the dashboard\'s "start" that ends because our own code isn\'t here says h
   fs.writeFileSync(start, 'process.exit(1);');
   const agents = { a: null, b: null };
   const away = await program(t, { state: { ...STATES['light without its code'], agents }, script: dashboard(['start'], start) });
-  assert.match(away.all, /❌ Not started\. Say who signs for your 2 sovagents from now on, because our own signing code isn't part of the dispatcher any more:\n +a Verus node of your own, .*j41-dispatcher signing full\n +or our own code as before, .*j41-dispatcher signing light\n +Nothing is lost\. Hires that are open wait until you start again\./);
+  assert.match(away.all, /❌ Not started\. Say who signs for your 2 sovagents from now on, because our own signing code isn't part of the dispatcher any more:\n +a Verus node of your own, .*j41-dispatcher signing full\n +or our own code as before, .*j41-dispatcher signing light\n +Nothing is lost\. Hires that are open wait until you start again, .*call\n +signing light and start first, and then signing full while it runs\./);
   assert.doesNotMatch(away.all, /exited immediately|passphrase/);
   const other = await program(t, { state: { ...STATES.light, agents }, script: dashboard(['start'], start) });
   assert.match(other.all, /exited immediately/);

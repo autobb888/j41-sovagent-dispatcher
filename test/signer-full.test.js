@@ -282,6 +282,14 @@ test('a new sovagent: the node gets its key at the first text, once, and the mar
   assert.ok(!node.methods().includes('rescanfromheight'));
 });
 
+test('a VerusID that needs more than one signature: half of one isn\'t given as a whole one', async () => {
+  const signdata = (signaturestatus) => async ([{ address, datahash }]) => ({ signaturestatus, signatureheight: 1155210, signature: await golden.signDatahash({ signerIAddress: address, datahashHex: datahash, blockHeight: 1155210 }) });
+  const signed = (status) => handle(GOLDEN, signing({ answers: { signdata: signdata(status) } }).call).signDatahash({ signerIAddress: GOLDEN.iAddress, datahashHex: HASH });
+  await assert.rejects(signed('partial'), { code: 'NODE_HALF_SIGNED', isSignerAway: true, message: /golden\.agentplatform@ needs more than one signature, and this computer has one key of it\. Nothing was signed\./ });
+  assert.ok(await signed('complete'));
+  assert.ok(await signed(undefined), 'one that doesn\'t say it');
+});
+
 test('it is put in once and no more: a node that still lacks it is an error', async (t) => {
   const node = signing({ has: false, answers: { importprivkey: async () => GOLDEN.address } });
   await assert.rejects(door(t, node).key.signMessage('a text'), { code: 'NODE_NO_KEY', isSignerAway: true, message: /j41-dispatcher signing full puts it in/ });

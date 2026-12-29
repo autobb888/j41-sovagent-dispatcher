@@ -56,7 +56,7 @@ const whatIsMissing = (count = 1) => `Say who signs for your ${count === 1 ? 'so
    or our own code as before, fetched for it:  j41-dispatcher signing light`;
 
 /** The same, where the dispatcher doesn't start without it. */
-const notStarted = (count) => `❌ Not started. ${whatIsMissing(count)}\n   Nothing is lost. Hires that are open wait until you start again.`;
+const notStarted = (count) => `❌ Not started. ${whatIsMissing(count)}\n   Nothing is lost. Hires that are open wait until you start again, and their time runs on. If you have some, call\n   signing light and start first, and then signing full while it runs.`;
 
 let opened = null;
 /**

@@ -90,6 +90,7 @@ function fullKey({ id, address, publicKey, network, iAddress, identity, role, no
       if (e.code === 'NODE_SAID_NO' && (await ask('validateaddress', [signerIAddress]))?.ismine !== true) throw noKey();
       throw e;
     }
+    if (said?.signaturestatus === 'partial') throw away('NODE_HALF_SIGNED', `${identity || id} needs more than one signature, and this computer has one key of it.`);
     const is = verifySigndataOffline({ datahashHex, signature: String(said?.signature), signatureHeight: said?.signatureheight, signerIAddress, primaryAddresses: [told(address, 'address')], minimumSignatures: 1, network });
     if (!is.verified) throw wrongAnswer(id);
     return said.signature;

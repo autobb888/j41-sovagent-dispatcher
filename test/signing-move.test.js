@@ -44,6 +44,23 @@ test('the keys go in, the node looks back once and as far as the oldest coin, an
   assert.ok((await pay(s, 'helper', s.keys.helper.address, 1 * COIN)).rawhex, 'money from before it had a name');
 });
 
+test('hires that are open: they go on only while something can sign, and it says which way that is', async (t) => {
+  const goesOn = /Hires that are open go on\. Your dispatcher has to stop for a moment at the end\./;
+  const s = await moving(t, THREE);
+  s.yes = false;
+  assert.equal(await signFull(s.d), 1);
+  assert.match(s.text(), goesOn);
+  s.said.length = 0;
+  s.hasLight = false; // after an update
+  assert.equal(await signFull(s.d), 1);
+  assert.doesNotMatch(s.text(), /go on\. Your|for a moment/);
+  assert.match(s.text(), /Until it's done your dispatcher can't start.*\n.*Hires that are open wait that long, and their time runs on.*\n.*Do you have some\? Then say no here, and call these: j41-dispatcher signing light, then j41-dispatcher start\n.*And signing full while that runs\./);
+  const none = await moving(t, { new: {} });
+  [none.hasLight, none.mode, none.yes] = [false, 'full', false];
+  await signFull(none.d);
+  assert.doesNotMatch(none.text(), /can't start|for a moment/, 'the node signs here already, so nothing stops');
+});
+
 test('looking back only from the last change of a VerusID would miss its older money', async (t) => {
   const s = await moving(t, { writer: { ...THREE.writer, coins: [['i', 5, 2000]] } });
   s.wallet.answers.rescanfromheight = () => { s.wallet.from = 3000; return {}; };

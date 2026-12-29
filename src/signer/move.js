@@ -86,7 +86,15 @@ function guestLines(all) {
   ];
 }
 
-const toNodeText = (all, d) => {
+/** What becomes of the hires that are open. Without our own code nothing signs until the node does, so after an update the way back comes first. */
+const openHires = (d) => (d.light.has() ? ['  · Hires that are open go on. Your dispatcher has to stop for a moment at the end.'] : [
+  '  ⚠️  Until it\'s done your dispatcher can\'t start, because our own signing code isn\'t here.',
+  '    Hires that are open wait that long, and their time runs on.',
+  '    Do you have some? Then say no here, and call these: j41-dispatcher signing light, then j41-dispatcher start',
+  '    And signing full while that runs.',
+]);
+
+const toNodeText = (all, d, isNew) => {
   const goes = all.filter((s) => !s.isDone);
   return `
 Your Verus node will sign for ${goes.length ? `${count(goes.length)}: ${namesOf(goes)}` : 'your sovagents. None here has a key yet'}.
@@ -99,7 +107,7 @@ ${[
     ...(d.isEncrypted() ? ['    Your passphrase then protects keys.json, but not that copy. Use an encrypted disk.'] : []),
     '  · Private payments are off until they can go through the node safely.',
     '  · A copy of this folder on another computer must not run at the same time.',
-    '  · Hires that are open go on. Your dispatcher has to stop for a moment at the end.',
+    ...(isNew && goes.length ? openHires(d) : []),
     '  · Our own signing code is deleted from this computer then. signing light fetches it again.',
   ].join('\n')}
 `;
@@ -125,7 +133,7 @@ async function signFull(d, { isYes = false } = {}) {
   const isNew = d.door.state().mode !== 'full';
   if (!goes.length && !isNew) { say('Your Verus node signs here. No sovagent has a key yet that it could sign with.'); return 0; }
   if (!goes.length || goes.some((s) => ['light', 'broken'].includes(s.mark.state))) {
-    say(toNodeText(all, d));
+    say(toNodeText(all, d, isNew));
     if (!isYes && await d.ask('Go on? (y/N) ') !== true) return 1;
   } else if (isNew) say('Going on with the move to your Verus node.');
   if (!goes.length) { // as in the first command that makes a key: nobody waits for the node

@@ -40,9 +40,11 @@
 - Work that needs a signature then asks again for 15 minutes. After that the hire is set aside with all that was done, and goes on by itself once the node signs.
 - What the node signed goes out through the node first, and Junction41 gets a copy.
 - The node also says what is on the chain, on mainnet too, unless you named another one under `[chain]`.
+- A VerusID that needs more than one signature gets none from this computer, which has one key of it (`NODE_HALF_SIGNED`).
 - **How your VerusID is now, your own node says and nobody else.** Before anything is written on it, what Junction41 says of it is held against the node, byte for byte: its addresses, who may revoke or recover it, and what stands on it. If the two don't say
   the same (`NODE_IDENTITY_DIFFERS`), nothing is written, and the log, `status` and `signing` say what is different.
 - Private payments are off with a node, until they can go through it safely. Workers without containers (`--dev-unsafe`) aren't possible with a node.
+- **Have you hires open at the update? Then call `signing light` and `start` first, and `signing full` while that runs.** They go on meanwhile. The other way round they wait until the node is ready, and their time runs on. `start` and `signing full` say so.
 - `signing full` and `signing light` change who signs, also later. Until its last step the old way signs on, and wherever such a command is cut off, the same one goes on. The node looks back at the chain once, so money from before it had
   the keys can be spent too, and it has to show for each sovagent that it can sign. A payment or a refund that is on its way has to be through first: the command names it. While `signing light` puts the node's keys away, no dispatcher starts.
 - A sovagent that you run for somebody else goes along. One whose hosting is over (its name was taken back, it never took hires, or the end is 60 days ago) stays out of the node.
