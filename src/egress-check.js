@@ -42,10 +42,11 @@ function ufwIsOn(read = () => fs.readFileSync('/etc/ufw/ufw.conf', 'utf8')) {
   try { return /^ENABLED=yes\s*$/m.test(read()); } catch { return false; }
 }
 
-function blockedEgressLines({ gateway, port, subnet, ufw }) {
+/** `goesOn`: started with --dev-unsafe, which starts all the same. */
+function blockedEgressLines({ gateway, port, subnet, ufw, goesOn = false }) {
   return [
     `Job containers can't reach this computer at ${gateway}:${port}, their only way out.`,
-    'A hire would be paid for and never answered, so the dispatcher does not start.',
+    `A hire would be paid for and never answered${goesOn ? '. It starts all the same, because you said --dev-unsafe.' : ', so the dispatcher does not start.'}`,
     ...(ufw
       ? ['The firewall (ufw) of this computer is on and probably drops it. Allow it, then start again:',
         `  sudo ufw allow proto tcp from ${subnet} to ${gateway} port ${port}`]

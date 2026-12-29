@@ -507,7 +507,7 @@ function getVersionStamp() {
   if (now - _imgAt > 60000) {
     try {
       _imgId = require('child_process')
-        .execSync("docker image inspect j41/job-agent:latest --format '{{.Id}}'", { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500 })
+        .execSync(`docker image inspect ${require('./job-image').jobImage()} --format '{{.Id}}'`, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500 })
         .toString().trim() || 'unknown';
     } catch { _imgId = 'unknown'; }
     _imgAt = now;

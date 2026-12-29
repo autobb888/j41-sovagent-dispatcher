@@ -37,6 +37,9 @@ test('no answer means blocked; a docker that fails means unknown, never blocked'
 test('the way out is named: the exact ufw command where ufw is on, the network and port everywhere', () => {
   const ufw = blockedEgressLines({ gateway: '172.18.0.1', port: 9847, subnet: '172.18.0.0/16', ufw: true }).join('\n');
   assert.match(ufw, /sudo ufw allow proto tcp from 172\.18\.0\.0\/16 to 172\.18\.0\.1 port 9847$/m);
+  assert.match(ufw, /never answered, so the dispatcher does not start\./);
+  const dev = blockedEgressLines({ gateway: '172.18.0.1', port: 9847, subnet: '172.18.0.0/16', ufw: true, goesOn: true }).join('\n');
+  assert.match(dev, /never answered\. It starts all the same, because you said --dev-unsafe\./);
   const other = blockedEgressLines({ gateway: '172.18.0.1', port: 9847, subnet: '172.18.0.0/16', ufw: false }).join('\n');
   assert.doesNotMatch(other, /ufw/);
   assert.match(other, /172\.18\.0\.0\/16.*172\.18\.0\.1.*9847/s);
@@ -54,5 +57,6 @@ test('start asks once the proxy listens, only for jobs that go through it and wh
   const part = cli.slice(listening, cli.indexOf('// ── Load on-chain capabilities', listening));
   assert.match(part, /RUNTIME === 'docker' && !buysOnly && getDispatcherNetworkMode\(\) !== 'bridge'/);
   assert.match(part, /await checkContainerEgress\(\{ image: JOB_IMAGE, gateway: state\.gatewayIp, port: EGRESS_PROXY_PORT \}\)/);
+  assert.match(part, /blockedEgressLines\(\{[^\n]*goesOn: state\._devUnsafe \}\)/);
   assert.match(part, /state === 'blocked'[\s\S]*if \(!state\._devUnsafe\) process\.exit\(1\)/);
 });

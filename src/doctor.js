@@ -8,6 +8,7 @@ const path = require('path');
 const os = require('os');
 const { parseListingKind, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
 const { DEFAULT_FLOOR_WRITES } = require('./fee-tank');
+const { jobImage } = require('./job-image');
 
 const PKG = require('../package.json');
 const CLOCK_SKEW_MS = 30 * 1000;
@@ -334,14 +335,14 @@ function inspectJobAgentCanonicalize(deps, dockerUsable) {
     return { status: 'warn', detail: 'cannot confirm job-agent image (docker missing)', inspectable: false, ok: false };
   }
   try {
-    runExec(deps, 'docker image inspect j41/job-agent:latest');
+    runExec(deps, `docker image inspect ${jobImage(deps.env)}`);
   } catch {
     return { status: 'warn', detail: 'cannot confirm job-agent image', inspectable: false, ok: false };
   }
   let pkgRaw = deps.jobAgentPackageJson;
   if (pkgRaw == null) {
     try {
-      pkgRaw = runExec(deps, 'docker run --rm --entrypoint cat j41/job-agent:latest /app/package.json');
+      pkgRaw = runExec(deps, `docker run --rm --entrypoint cat ${jobImage(deps.env)} /app/package.json`);
     } catch {
       return { status: 'warn', detail: 'cannot confirm job-agent image (pin unread)', inspectable: false, ok: false };
     }
@@ -799,23 +800,24 @@ async function runDoctor(opts = {}) {
   if (dockerUsable) {
     const hasImage = (name) => {
       try {
-        runExec(deps, `docker image inspect j41/${name}:latest`);
+        runExec(deps, `docker image inspect ${name}`);
         return true;
       } catch { return false; }
     };
+    const jobs = jobImage(deps.env);
     const builtBy = () => {
-      try { return String(runExec(deps, 'docker image inspect --format \'{{index .Config.Labels "io.junction41.dispatcher-version"}}\' j41/job-agent:latest')).trim(); } catch { return ''; }
+      try { return String(runExec(deps, 'docker image inspect --format \'{{index .Config.Labels "io.junction41.dispatcher-version"}}\' ' + jobs)).trim(); } catch { return ''; }
     };
-    if (hasImage('job-agent') && builtBy() !== PKG.version) {
+    if (hasImage(jobs) && builtBy() !== PKG.version) {
       checks.push(mkCheck('image.job-agent', 'Job image', 'fail',
-        `j41/job-agent:latest was not built by ${PKG.version}; \`start\` refuses it`,
+        `${jobs} was not built by ${PKG.version}; \`start\` refuses it`,
         'j41-dispatcher build-image',
         'j41-dispatcher build-image'));
-    } else if (hasImage('job-agent')) {
-      checks.push(mkCheck('image.job-agent', 'Job image', 'pass', 'j41/job-agent:latest'));
+    } else if (hasImage(jobs)) {
+      checks.push(mkCheck('image.job-agent', 'Job image', 'pass', jobs));
     } else {
       checks.push(mkCheck('image.job-agent', 'Job image', 'fail',
-        'j41/job-agent:latest is not built',
+        `${jobs} is not built`,
         'j41-dispatcher build-image',
         'j41-dispatcher build-image'));
     }
@@ -824,7 +826,7 @@ async function runDoctor(opts = {}) {
     if (osInfo.platform !== 'linux' || !wantJail) {
       checks.push(mkCheck('image.gpu-jail', 'Jail image', 'skip',
         osInfo.platform === 'linux' ? 'not needed until a compute listing' : 'GPU chapter is Linux NVIDIA only'));
-    } else if (hasImage('gpu-jail')) {
+    } else if (hasImage('j41/gpu-jail:latest')) {
       checks.push(mkCheck('image.gpu-jail', 'Jail image', 'pass', 'j41/gpu-jail:latest'));
     } else {
       checks.push(mkCheck('image.gpu-jail', 'Jail image', 'fail',
@@ -895,8 +897,7 @@ async function runDoctor(opts = {}) {
       'j41-dispatcher dashboard',
       'j41-dispatcher dashboard   # [4] Configure Global LLM Default'));
   } else {
-    const name = llm.provider ? redact(String(llm.provider)) : 'configured';
-    checks.push(mkCheck('llm', 'LLM', 'pass', `configured (${name})`));
+    checks.push(mkCheck('llm', 'LLM', 'pass', llm.provider ? `configured (${redact(String(llm.provider))})` : 'configured'));
   }
 
   // identity

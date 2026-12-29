@@ -325,6 +325,18 @@ test('a folder that the worker closed is deleted all the same, and what a link i
   assert.deepEqual([hasWork(w.dir), fs.readdirSync(outside), fs.statSync(outside).mode & 0o777], [false, ['kept'], fs.statSync(outside).mode & 0o777]);
 });
 
+test('a worker that ends before it has begun: the log of the dispatcher has its last words, and nothing in them that a screen would act on', async (t) => {
+  const { createStartWork } = require('../src/sealed-hires/worker');
+  const { dir, sealed } = setUp(t);
+  const lines = [];
+  let goes;
+  const launch = async () => ({ ended: new Promise((go) => { goes = go; }), end: async () => {} });
+  await createStartWork({ launcher: { launch }, log: (line) => lines.push(line), lookMs: 5 })({ ref: 'r', jobId: 'j', agentId: 'agent-1', dir, text: 'Translate this.', amount: 1, round: 1, by: 'order' }, { ...sealed, gone: () => {} });
+  goes({ code: 1, said: ['Error: EACCES: permission denied\u001b[2J'] });
+  for (let i = 0; i < 100 && lines.length < 2; i += 1) await new Promise((go) => { setTimeout(go, 10); });
+  assert.deepEqual(lines.map((line) => line.replace(/^.*sealed: /, '')), ['its worker ended with the code 1.', 'before it began it said: Error: EACCES: permission denied [2J']);
+});
+
 test('a worker reads what its round is: which one, why, and what its buyer paid for it', async (t) => {
   const { createStartWork } = require('../src/sealed-hires/worker');
   const { dir, sealed } = setUp(t);

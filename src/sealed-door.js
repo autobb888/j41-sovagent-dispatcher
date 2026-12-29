@@ -453,7 +453,8 @@ class SealedDoor extends EventEmitter {
 
 /**
  * What this worker prints has words of the hire in it. It stays in the hire's folder, for the seller who looks for a fault, and goes
- * with it: nothing of it reaches the dispatcher or a log of the machine.
+ * with it: nothing of it reaches the dispatcher or a log of the machine. The first line goes there at once: until then the dispatcher takes what is printed
+ * for the reason why this worker couldn't begin (sealed-hires/launch.js).
  */
 function printHere(work, most = 1024 * 1024) {
   const file = path.join(work, 'worker.log');
@@ -467,6 +468,7 @@ function printHere(work, most = 1024 * 1024) {
     (typeof encoding === 'function' ? encoding : done)?.();
     return true;
   };
+  print(`${new Date().toISOString()} This worker begins.\n`);
   process.stdout.write = print;
   process.stderr.write = print;
 }

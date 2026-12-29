@@ -131,11 +131,14 @@ RUN chmod +x container-entry.sh
 # SECURITY HARDENING
 # ─────────────────────────────────────────
 
-# Run as the non-root `node` user that the node:22-slim base already ships
-# (uid 1000). We use it instead of creating a custom user — `useradd -r`
-# silently no-ops in some build environments, and the dispatcher pins no
-# specific uid, so the stock node user is the robust choice.
-RUN chown -R node:node /app
+# Without a user of its own a container runs as the non-root `node` user that
+# the node:22-slim base already ships (uid 1000). We use it instead of
+# creating a custom user — `useradd -r` silently no-ops in some build
+# environments.
+# The dispatcher starts every job container as the user that it runs as itself,
+# which is any number (501 on a Mac), and its umask gives the files here to
+# their owner alone. So everybody may read /app: there is only the program in it.
+RUN chown -R node:node /app && chmod -R a+rX /app
 
 # Drop to non-root
 USER node

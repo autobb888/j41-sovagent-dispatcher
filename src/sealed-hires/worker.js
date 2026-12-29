@@ -6,6 +6,7 @@
  * A worker gets the order and the settings of its model, and nothing else: no way to Junction41, no VerusID, no key.
  */
 const { HireError, codeOf } = require('./errors');
+const { untrusted } = require('../untrusted');
 const { createWay } = require('./worker-way');
 
 /** So long a worker has to end by itself. After that it is ended. */
@@ -16,7 +17,7 @@ const FINISH_MS = 18_000;
 /**
  * @param {object} o
  * @param {{launch: (o: {hire: object, work: string, way: string}) => Promise<{ended: Promise<object>, end: () => Promise<void>}>, box: string}} o.launcher -
- *   launch.js. `ended` resolves when it has ended, whatever the reason; `end` ends it
+ *   launch.js. `ended` resolves when it has ended, whatever the reason, with { code, said }; `end` ends it
  * @param {(agentId: string, jobId: string, terms: object|null) => object} o.termsOf - { soul, disputePolicy, agentMarkup } of that sovagent for this hire: the text that says who it is, its
  *   rules, and what more time costs on top. `terms`: what was said at the hire, as Junction41 has it
  */
@@ -43,6 +44,7 @@ function createStartWork({ launcher, termsOf = () => ({}), log = (line) => conso
     ended.then((is) => {
       if (isStopping) return;
       if (is.code) say(`its worker ended with the code ${Number(is.code)}${is.code === 137 ? ': it was killed, which also happens when it needs too much memory' : ''}.`);
+      for (const line of is.said ?? []) say(`before it began it said: ${untrusted(line, 200)}`);
       sealed.gone({ code: why ?? 'WORKER_ENDED', ...way.ending() });
     });
 
