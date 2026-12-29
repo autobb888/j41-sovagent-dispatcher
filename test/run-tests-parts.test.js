@@ -14,8 +14,8 @@ const work = (files) => files.reduce((sum, f) => sum + (SLOW[path.basename(f)] ?
 test('each file is in one part, and the slow ones are spread', () => {
   const all = parts(here);
   assert.deepEqual(all.flat().sort(), [...here].sort());
-  const slowest = Math.max(...Object.values(SLOW));
-  assert.ok(Math.max(...all.map(work)) <= slowest * 1.3, `minutes of slow files: ${all.map(work).join(', ')}`);
+  const minutes = all.map(work);
+  assert.ok(Math.max(...minutes) <= work(here) / 8 * 1.25, `minutes of slow files: ${minutes.join(', ')}`);
   const counts = all.map((p) => p.length);
   assert.ok(Math.max(...counts) - Math.min(...counts) < here.length / 8, counts.join(', '));
 });

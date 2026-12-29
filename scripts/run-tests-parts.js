@@ -4,7 +4,7 @@
 
 /** Minutes that a slow file took on a busy computer. They only have to be right beside each other. */
 const SLOW = {
-  'sealed-hires-kill.test.js': 15, 'sealed-buyer-kill.test.js': 11, 'sealed-buyer-cli.test.js': 10, 'sealed-sovguard-kill.test.js': 10, 'dataset-sale-seller.test.js': 8,
+  'sealed-buyer-kill.test.js': 11, 'sealed-hires-kill.test.js': 10, 'sealed-buyer-cli.test.js': 10, 'sealed-sovguard-kill.test.js': 10, 'dataset-sale-seller.test.js': 8,
   'dataset-sale-pay-cli.test.js': 8, 'pay-cli.test.js': 8, 'sealed-seller-kill.test.js': 7, 'stop-sets-hires-aside.test.js': 7, 'dataset-sale-buyer.test.js': 5,
   'dataset-sale-kill.test.js': 5, 'pay-upgrade.test.js': 5, 'decrypt-keys.test.js': 4, 'sealed-sovguard-whole.test.js': 4, 'order-pairs.test.js': 4,
   'dataset-sale-open-cli.test.js': 3, 'dataset-sale-open.test.js': 3, 'door-data.test.js': 3, 'pay-shielded.test.js': 3, 'send-back-worker.test.js': 3,

@@ -13,6 +13,7 @@ const { once } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createScene, reader, BUYER } = require('./helpers/sealed-scene');
+const { inboxOf, sellerWork } = require('./helpers/sealed-hire-work');
 
 /** Junction41's limits for a minute have a test of their own. */
 const UNLIMITED = { perHire: 1e6, inAll: 1e6, reads: 1e6 };
@@ -42,8 +43,8 @@ function snapshot(s, name) {
   };
 }
 
-/** Kills the work at its first step, its second … until it comes through. `check(why)` after each second life. */
-async function killEverywhere(t, s, name, work, o, check) {
+/** Kills the work at its first step, its second … until it comes through. `check(why)` after each second life, which is a program too, or `goOn()`. */
+async function killEverywhere(t, s, name, work, o, check, goOn = null) {
   const back = snapshot(s, name);
   let killed = 0;
   for (let killAt = 1; ; killAt++) {
@@ -55,9 +56,12 @@ async function killEverywhere(t, s, name, work, o, check) {
       return killed;
     }
     killed++;
-    const second = await run(s, name, work, o);
-    assert.equal(second.code, 0, `killed at ${killAt}: ${JSON.stringify(second.last)}`);
-    await check(`killed at ${killAt}`, second);
+    if (goOn) await goOn().catch((e) => assert.fail(`killed at ${killAt}: ${e.stack}`));
+    else {
+      const second = await run(s, name, work, o);
+      assert.equal(second.code, 0, `killed at ${killAt}: ${JSON.stringify(second.last)}`);
+    }
+    await check(`killed at ${killAt}`);
   }
 }
 
@@ -84,7 +88,7 @@ test('a seller\'s program, killed at each step: every message is sent once and h
     assert.deepEqual(fs.readdirSync(path.join(seller.dir, 'up')), [], why);
     const left = await s.again('seller').open(seller.ref).status();
     assert.deepEqual([left.unsent, left.troubles], [0, []], why);
-  });
+  }, () => sellerWork(s.again('seller'), { ref: seller.ref, file }, inboxOf(s.root, 'seller'))); // 67 programs less to start
   assert.ok(killed > 40, String(killed));
 });
 
