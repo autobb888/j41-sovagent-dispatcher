@@ -19022,7 +19022,7 @@ function doorPartsOf(state) {
     paymentOnFile: ({ jobId, buyerAgent }) => paymentOnFile({ dir: PAYMENT_NOTES_DIR, jobId, buyer: buyerAgent }),
     paidOnTop: ({ jobId }) => paidOnTop({ dir: PAYMENT_NOTES_DIR, jobId }),
     enter: () => (state.contractGate ? state.contractGate.enter({ always: true }) : () => {}),
-    reviews: () => loadDispatcherConfig().door.reviews,
+    reviews: () => loadDispatcherConfig().door.reviews, most: () => loadDispatcherConfig().door,
     // A chat that stands says nothing of these hires: Junction41 tells it only of those whose room it is in, and it is in those that are sold here.
     hasNews: (id) => Boolean(state.webhooksOn?.has(id)),
     identityOf: (id) => { const { identity, iAddress } = infoOf(id) ?? {}; return { agentId: id, identity: identity ?? null, iAddress: iAddress ?? null }; },

@@ -43,7 +43,7 @@ function world(t) {
   x.spend = createRuleSpend({ dir });
   x.door = createDoor({
     dir, buylists, ruleSpend: x.spend, registry: null, buyerAgentOf: () => 'wallet', harnessRevoked: () => x.revoked, audit: (e) => x.audit.push(e), emit: (type, { state, reason }) => x.told.push([type, reason ?? state]), tools,
-    payMore: null, paymentOnFile: async () => null, makeData: ({ move }) => { x.move = move; return null; }, enter: () => (x.pays ? () => {} : null), now: () => x.time,
+    payMore: null, paymentOnFile: async () => null, makeData: ({ move }) => { x.move = move; return null; }, most: () => { if (x.most instanceof Error) throw x.most; return x.most; }, enter: () => (x.pays ? () => {} : null), now: () => x.time,
     helpers: { tellBuyer: async () => { x.onTell?.(); }, look: async (q) => { x.looked = q; x.onLook?.(); if (x.limits instanceof Error) throw x.limits; return x.limits; }, textOf: () => 'Translate this letter.' },
   });
   t.after(() => { x.door.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -114,6 +114,20 @@ test('the purchase names the hire, and none of its words lie in it', async (t) =
   assert.equal((await x.buy('1', 'a', { text: 'Another part.' })).id, p.id, 'the same key is the same purchase, and no hash of its words is kept either');
   assert.equal(x.door.book.list(() => true).length, 1);
   assert.deepEqual([x.asked.at(-1).isForHelper, x.asked.at(-1).text], [true, 'Translate this letter.']);
+});
+
+test('how many of one sovagent may be open, and new within an hour, is its owner\'s to set', async (t) => {
+  const x = world(t);
+  x.limits = { perHire: '100', perDay: '100' };
+  x.most = { open: 2, new_in_an_hour: 60 };
+  assert.deepEqual([x.door.limits(), x.today()], [{ open: 2, newInAnHour: 60 }, {}]);
+  await x.buy('1');
+  await x.buy('2');
+  await assert.rejects(x.buy('3'), (e) => e.code === 'too_many_purchases' && /At most 2 /.test(e.message));
+  x.most = { open: 50, new_in_an_hour: 3 };
+  await x.buy('4');
+  await assert.rejects(x.buy('5'), (e) => e.code === 'too_many_new' && /At most 3 /.test(e.message));
+  for (const odd of [undefined, {}, { open: 0, new_in_an_hour: '9' }, { open: -1, new_in_an_hour: 1.5 }, new Error('no file')]) { x.most = odd; assert.deepEqual(x.door.limits(), { open: 50, newInAnHour: 60 }); }
 });
 
 test('no program says from outside that it buys for a hire', async (t) => {

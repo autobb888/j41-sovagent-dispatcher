@@ -179,7 +179,7 @@ function doorRoutes({ door, registry, harnessName: nameOf = (id) => { try { retu
       method: 'GET', path: '/v1/harness/about', handler: guard(({ auth }) => {
         const id = harnessOf(auth);
         const buyer = buyerAgentOf(id);
-        return { data: { door: door.door, version, program: { id, name: registry.get(id).name ?? null }, buysAs: buyer ? identityOf(buyer) : null, currency: coin, kinds: door.kinds(), allowed: allowed(id), limits: LIMITS, sellersWords: SELLERS_WORDS } };
+        return { data: { door: door.door, version, program: { id, name: registry.get(id).name ?? null }, buysAs: buyer ? identityOf(buyer) : null, currency: coin, kinds: door.kinds(), allowed: allowed(id), limits: { ...LIMITS, ...door.limits() }, sellersWords: SELLERS_WORDS } };
       }),
     },
     { method: 'POST', path: '/v1/harness/purchases/price', handler: guard(({ auth, body }) => priced(harnessOf(auth), body)) },

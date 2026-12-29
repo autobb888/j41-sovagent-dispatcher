@@ -72,11 +72,12 @@ test('no wallet, no helper: one that isn\'t here, sells itself, or is named for 
   assert.deepEqual(x.purchases(), []);
 });
 
-test('unpaid, or not in a block yet: nobody is hired', async (t) => {
+test('unpaid, or not in a block yet: nobody is hired, and it is asked again', async (t) => {
   const y = await running(t);
   setWallet(folderOf('writer'), 'wallet');
   y.payment = { ok: false };
-  assert.equal((await y.x.engage()).code, 'HELPERS_UNPAID');
+  assert.equal((await y.x.engage()).isDone, false);
+  assert.deepEqual(y.x.purchases(), []);
 });
 
 test('a search asks for Junction41\'s public list, without saying who asks, and shows what can be bought here', async (t) => {
@@ -92,4 +93,16 @@ test('a search asks for Junction41\'s public list, without saying who asks, and 
   assert.deepEqual(heard.map(({ url }) => new URL(url).pathname).sort(), ['/v1/services', '/v1/services/categories']);
   assert.deepEqual(Object.fromEntries(new URL(heard.find(({ url }) => url.includes('?')).url).searchParams), { category: 'content-media', limit: '100', offset: '0' });
   for (const { headers } of heard) assert.deepEqual([headers.get('cookie'), headers.get('authorization'), JSON.stringify([...headers]).includes(WRITER)], [null, null, false]);
+});
+
+test('the owner sets under [door] how many purchases one program, or one sovagent\'s helpers, may have', async (t) => {
+  const { state } = await running(t);
+  const file = path.join(HOME, '.j41', 'dispatcher', 'config.toml');
+  const { invalidateConfigCache } = require('../src/config-loader');
+  t.after(() => { fs.rmSync(file, { force: true }); invalidateConfigCache(); });
+  const { open, new_in_an_hour: inAnHour } = doorPartsOf(state).most();
+  fs.writeFileSync(file, '[door]\nopen = 7\nnew_in_an_hour = 200\n');
+  invalidateConfigCache(); // it is read again after some seconds
+  const now = doorPartsOf(state).most();
+  assert.deepEqual([open, inAnHour, now.open, now.new_in_an_hour, now.reviews], [50, 60, 7, 200, 'ask']);
 });

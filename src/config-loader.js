@@ -4,7 +4,7 @@ const path = require('path');
 const os = require('os');
 const TOML = require('@iarna/toml');
 const { keyNameFor } = require('./executors/llm-presets.js');
-const { doorSetting } = require('./junction41-rules.js');
+const { doorNumber, doorSetting } = require('./junction41-rules.js');
 
 const CONFIG_DIR = () => path.join(os.homedir(), '.j41', 'dispatcher');
 const CONFIG_FILE = () => path.join(CONFIG_DIR(), 'config.toml');
@@ -67,7 +67,8 @@ const DEFAULTS = Object.freeze({
   // the docs took their own fleet down.
   poll: { interval_ms: 0 },
   // The local door. `reviews`: a review that a program of yours writes waits for your yes ('ask'), or goes out at once ('send').
-  door: { reviews: doorSetting('reviews') },
+  // `open`: so many purchases of one program may be open at a time; `new_in_an_hour`: so many new ones of it are taken within an hour. The helpers of one sovagent count as one program.
+  door: { reviews: doorSetting('reviews'), open: doorNumber('open'), new_in_an_hour: doorNumber('new-in-an-hour') },
   // Sovagents that are run here for their owners (hosting/). `host`: which of your own runs them, needed where you have several; `at_once`: hires that one
   // of them works on at the same time; `fees_from`: which of your own pays what they write on the chain.
   guests: { host: '', at_once: 2, fees_from: '' },

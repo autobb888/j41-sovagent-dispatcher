@@ -35,11 +35,9 @@ const SELLER = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
 const KINDS = ['agent', 'data', 'skill'];
 const TEXT_MAX = lengthOf('text');
 const PURPOSE_MAX = doorNumber('purpose');
-const OPEN_MAX = doorNumber('open');
 const PENDING_MAX = doorNumber('waiting');
 const PENDING_MS = doorTime('yes');
 const ORDER_MS = doorTime('order');
-const NEW_MAX = doorNumber('new-in-an-hour');
 const HOUR_MS = 3600_000;
 /** What doesn't get on for so long is the owner's to know, and a payment that nobody can say anything about theirs to look into. */
 const UNSURE_MS = doorTime('unsure');
@@ -108,10 +106,11 @@ function readRequest(body, { isPrice = false } = {}) {
  * @param {() => (() => void)|null} [o.enter] - counts a payment, so that a stop waits for it
  * @param {(agentId: string) => boolean} [o.hasNews] - does Junction41 tell this sovagent of changes by itself now?
  * @param {() => string} [o.reviews] - `[door] reviews` of config.toml: see reviews.js
+ * @param {() => {open: number, new_in_an_hour: number}} [o.most] - `[door]` of config.toml: so many purchases of one program at a time, and new ones in an hour
  * @param {{look: Function, textOf: Function, tellBuyer: Function}} [o.helpers] - for the purchases with `forHire`: may this one be bought now, its words, and that the buyer of that hire knows of it (helpers/host.js)
  */
 function createDoor({
-  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, paidOnTop, enter, hasNews, reviews: setting, helpers = null, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
+  dir, registry, buylists, ruleSpend, buyerAgentOf, harnessRevoked, audit, emit, tools, payMore, paymentOnFile, paidOnTop, enter, hasNews, reviews: setting, most = () => ({}), helpers = null, makeData = null, now = Date.now, log = () => {}, runner: ofRunner = {},
 }) {
   const book = createBook({ dir, now, log });
   const files = createFiles({ book, now });
@@ -278,7 +277,15 @@ function createDoor({
     };
   }
 
+  /** So many the owner lets one program have. A setting that is no whole number above 0 counts as none. */
+  function mostNow() {
+    let said = {};
+    try { said = most() ?? {}; } catch { /* a file that can't be read says nothing */ }
+    const of = (name, standard) => (Number.isInteger(said[name]) && said[name] > 0 ? said[name] : doorNumber(standard));
+    return { open: of('open', 'open'), newInAnHour: of('new_in_an_hour', 'new-in-an-hour') };
+  }
   function room(harnessId, state) {
+    const { open: OPEN_MAX, newInAnHour: NEW_MAX } = mostNow();
     const its = book.open().filter((p) => p.harnessId === harnessId);
     const inTheHour = book.list((p) => p.harnessId === harnessId && now() - Date.parse(p.createdAt) < HOUR_MS);
     if (inTheHour.length >= NEW_MAX) {
@@ -657,7 +664,7 @@ function createDoor({
   }
 
   return {
-    door: DOOR, book, files, filesOf, fileOf, closeFiles, spend, kinds: () => Object.keys(kinds), place, price, owner, program, rows: data?.rows ?? null,
+    door: DOOR, book, files, filesOf, fileOf, closeFiles, spend, kinds: () => Object.keys(kinds), limits: mostNow, place, price, owner, program, rows: data?.rows ?? null,
     /** One of this program's, or a 404 that says no more than for one that isn't there. */
     ofProgram(harnessId, id) {
       const p = book.get(String(id));
@@ -685,4 +692,4 @@ function createDoor({
   };
 }
 
-module.exports = { createDoor, readRequest, PENDING_MAX, OPEN_MAX };
+module.exports = { createDoor, readRequest, PENDING_MAX };
