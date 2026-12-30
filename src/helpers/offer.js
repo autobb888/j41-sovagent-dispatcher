@@ -4,6 +4,7 @@
  * buyers read them. Without both it hires nobody, and none of the two has a number of ours.
  */
 const { helperLimits, lengthWords, offerMinutes, readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { satsOf } = require('../door/money');
 
 const refuse = (message, code = 'OFFER_REFUSED') => Object.assign(new Error(message), { code, exitCode: 1 });
 const OFF = 'off';
@@ -63,10 +64,22 @@ function needsWallet({ was, offer }, { sovagent, wallet }) {
 
 const isFree = (offer) => !(offer.price ?? []).some((p) => Number(p.amount) > 0);
 
-/** What its seller reads of the sums that this offer has, or has no more. Nothing where they stay as they are. */
+/**
+ * Can a buyer who owns a helper get their money back that way? Who owns what can only be looked for where it stands on the chain. With a sum for a hire that is as
+ * high as the price, all but the two fees comes back to them.
+ */
+function givesBack(offer, coin) {
+  const sum = offer && helperLimits(offer)?.perHire;
+  const price = sum && (offer.price ?? []).find((p) => p.currency === coin)?.amount;
+  return Boolean(price) && satsOf(sum) >= satsOf(price);
+}
+const GIVES_BACK = 'A buyer who also owns a helper can get back nearly all that they paid for a hire of this listing, or more than that.';
+
+/** What its seller reads of the sums that this offer has, or has no more. Where they stay as they are, only what another price makes of them. */
 function sumsLines({ was, offer }, { wallet, coin }) {
   const [before, now] = [was?.offer?.agent?.helpers, offer.agent?.helpers];
-  if (JSON.stringify(before) === JSON.stringify(now)) return [];
+  const back = givesBack(offer, coin) ? [GIVES_BACK] : [];
+  if (JSON.stringify(before) === JSON.stringify(now)) return givesBack(was?.offer, coin) ? [] : back;
   if (now === undefined) return ['It hires no helpers any more. Those that are hired already go on.'];
   if (isFree(offer)) return ['This listing costs nothing, so it hires no helpers: one is hired only once the buyer\'s payment is in a block. The two sums count when the listing has a price.'];
   const { perHire, perDay } = helperLimits(offer);
@@ -74,8 +87,9 @@ function sumsLines({ was, offer }, { wallet, coin }) {
     `It may hire other sovagents as helpers, in a hire whose buyer allows it: for at most ${perHire} ${coin} in one hire, all its helpers together, and for at most ${perDay} ${coin} a day in this listing, over all its hires.`,
     'Junction41\'s fee is in both. A day goes from midnight to midnight by the clock of this computer. Each computer counts its own day: where a sovagent runs on two, it can spend the sum twice.',
     `${wallet} pays them, from its own money. Helpers can cost more than a hire brings in.`,
+    ...back,
     `One hire of this listing takes ${lengthWords(offerMinutes(offer) ?? 60)}. A helper is hired only if its own time is over before that.`,
   ];
 }
 
-module.exports = { FLAGS, TAKES, UNREADABLE, isReadable, needsWallet, sumsIn, sumsLines, withSums, wrongSum };
+module.exports = { FLAGS, GIVES_BACK, TAKES, UNREADABLE, givesBack, isReadable, needsWallet, sumsIn, sumsLines, withSums, wrongSum };

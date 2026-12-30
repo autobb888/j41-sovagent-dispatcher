@@ -87,8 +87,9 @@ test('a program that is reached over the web gets no tools to hire with: that is
 });
 
 test('without an option it shows who pays, and the sums of each listing as the chain has them', async () => {
+  const dear = withSums(REVIEW, { id: 'dear', name: 'A dear one', price: [{ currency: 'VRSCTEST', amount: '9' }] });
   const free = withSums(REVIEW, { id: 'gift', name: 'A gift', price: [{ currency: 'VRSCTEST', amount: '0' }] });
-  const x = await here({ offers: [withSums(REVIEW), TRANSLATE, free, COMPUTE, withSums(REVIEW, { id: 'old', name: 'Old one', status: 'retired' })] });
+  const x = await here({ offers: [withSums(REVIEW), TRANSLATE, dear, free, COMPUTE, withSums(REVIEW, { id: 'old', name: 'Old one', status: 'retired' })] });
   const nobody = await x.run();
   assert.equal(nobody.said[0], 'Nobody pays helpers of maple, so it hires none. To name who does: j41-dispatcher helpers maple --wallet <buyer>. Its listings:');
   setWallet(x.dir, 'till');
@@ -96,7 +97,9 @@ test('without an option it shows who pays, and the sums of each listing as the c
   assert.deepEqual(said, [
     'till pays the helpers of maple. Its listings:',
     '  code-review  at most 3 VRSCTEST in one hire for all its helpers together, and 10 VRSCTEST a day over all its hires, both with Junction41\'s fee',
+    '               A buyer who also owns a helper can get back nearly all that they paid for a hire of this listing, or more than that.',
     '  translate    no helpers',
+    '  dear         at most 3 VRSCTEST in one hire for all its helpers together, and 10 VRSCTEST a day over all its hires, both with Junction41\'s fee',
     '  gift         costs nothing, so it hires none',
     '  To change that: j41-dispatcher offer set maple <offer> --helpers-per-hire <sum> --helpers-per-day <sum>',
     '  At most 50 of its helpers are open at a time, over all its hires, and one hire can ask for at most 60 new ones within an hour. To change that: open and new_in_an_hour under [door] in config.toml',

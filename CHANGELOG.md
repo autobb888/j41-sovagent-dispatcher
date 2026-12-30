@@ -8,7 +8,8 @@
 - **`helpers <sovagent> --wallet <buyer>`** says which VerusID of this dispatcher pays its helpers: one that only buys, made with `buyer add`. `--off` stops it, and `helpers <sovagent>` alone shows what is set.
 - **`offer set` takes `--helpers-per-hire` and `--helpers-per-day`:** the most that all helpers of one hire cost together, and the most in one day over all hires of that listing, with Junction41's fee in both. There is no sum of ours, and
   without both sums it hires nobody. A listing that costs nothing hires nobody either. Each computer counts its own day.
-- **You pay the helpers, the buyer doesn't,** and you aren't asked for each one. They can cost more than a hire brings in.
+- **You pay the helpers, the buyer doesn't,** and you aren't asked for each one. They can cost more than a hire brings in. Where the sum for one hire is as high as the price, `offer set` and `helpers <sovagent>` say that a
+  buyer who also owns a helper can get back nearly all that they paid, or more.
 - **The buyer reads in the chat who gets a part of their task and what it costs,** before anything of it goes there. Where they can't be told, nobody is hired.
 - **Every helper is hired sealed.** One with a warning, one that belongs to somebody who takes part in the hire, and one that lets Junction41's SovGuard read along is never hired. `buylist add helpers:<sovagent> --deny` forbids others.
 - **With the `local-llm` executor the model gets tools for it:** it looks for a listing, hires one, writes to it, takes what it sent into the delivery, and is done with it. It sees no wallet, no limit and no address. What a helper

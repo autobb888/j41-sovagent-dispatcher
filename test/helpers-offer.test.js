@@ -75,6 +75,18 @@ test('without a wallet no sums go into a listing, also not out of a file: a buye
   assert.deepEqual(sumsOf(chain), SUMS);
 });
 
+test('its seller hears where a buyer who owns a helper gets their money back: once the sum for a hire reaches the price, also when the price is what changes', async () => {
+  const line = 'A buyer who also owns a helper can get back nearly all that they paid for a hire of this listing, or more than that.';
+  const chain = movedChain([{ ...REVIEW, price: [{ currency: 'VRSCTEST', amount: '5' }] }], mine);
+  const says = async (options, more) => { const { said, wrong } = await run(chain, 'set', 'code-review', options, more); assert.equal(wrong, null); return said.includes(line); };
+  assert.equal(await says({ helpersPerHire: '4.99999999', helpersPerDay: '10' }), false);
+  assert.equal(await says({ helpersPerHire: '5' }), true);
+  assert.equal(await says({ rework: '2' }), false, 'it was told, and nothing of it changes');
+  const at = (amount) => says({ file: 'offer.json' }, { file: JSON.stringify({ ...chain.offers()['code-review'], price: [{ currency: 'VRSCTEST', amount }] }) });
+  assert.equal(await at('6'), false);
+  assert.equal(await at('4'), true);
+});
+
 test('a listing that costs nothing hires no helper, and its seller is told so in place of all the rest', async () => {
   const chain = movedChain([{ ...REVIEW, price: [{ currency: 'VRSCTEST', amount: '0' }] }], mine);
   const { text, wrong } = await run(chain, 'set', 'code-review', { helpersPerHire: '3', helpersPerDay: '10' });

@@ -8,7 +8,7 @@ const { isBuyer } = require('../buying/role');
 const { calledSo } = require('../hosting/commands');
 const { mostOf } = require('../door/most');
 const { hasMoved, offersOf } = require('../offers');
-const { FLAGS, isReadable } = require('./offer');
+const { FLAGS, GIVES_BACK, givesBack, isReadable } = require('./offer');
 const { isWithoutTools, purseOf, setWallet, walletOf } = require('./setting');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
@@ -37,7 +37,7 @@ async function limitLines(id, { client, coin, most }) {
     if (!isReadable(offer)) return 'what it says of helpers can\'t be read here, so it hires none';
     return offer.agent.helpers ? 'costs nothing, so it hires none' : 'no helpers';
   };
-  return [...own.map((o) => `  ${o.id.padEnd(width)}  ${saysOf(o)}`), `  To change that: ${set}`, brakeLine(most)];
+  return [...own.flatMap((o) => [`  ${o.id.padEnd(width)}  ${saysOf(o)}`, ...(givesBack(o.offer, coin) ? [`  ${' '.repeat(width)}  ${GIVES_BACK}`] : [])]), `  To change that: ${set}`, brakeLine(most)];
 }
 
 async function ofListings(id, { openAs, coin, most }) {
