@@ -82,7 +82,7 @@
   "hire-least": { "value": 0.0001, "unit": "VRSCTEST", "rule": "5.2" },
   "more-least": { "value": 0.001, "unit": "VRSCTEST", "rule": "5.2" },
   "data-decimals": { "value": 4, "unit": "decimals", "rule": "5.2" },
-  "startup-fund": { "value": 0.02, "unit": "VRSCTEST", "rule": "5.7" },
+  "startup-fund": { "value": 1, "unit": "VRSCTEST", "rule": "5.7" },
   "at-once-below": { "value": 2, "unit": "VRSCTEST", "rule": "5.3" },
   "one-block-up-to": { "value": 10, "unit": "VRSCTEST", "rule": "5.3" },
   "blocks-above": { "value": 6, "unit": "blocks", "rule": "5.3" },
