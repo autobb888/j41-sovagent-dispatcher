@@ -14446,7 +14446,7 @@ function noteKept({ jobId, rawhex }, more) {
 }
 
 function noteBlockAgain(is) {
-  noteKept(is, { goneAt: undefined, isOver: undefined, spentAt: undefined });
+  noteKept(is, { goneAt: undefined, isOver: undefined, spentAt: undefined, isTold: undefined });
   console.log(`  [refund] ✅ ${refundKeyShort(is.jobId)}: a block has ${is.txid} again.`);
 }
 
@@ -14501,7 +14501,8 @@ async function lookAtKeptRefunds(state, isLate) {
         }
       }
       const now = listed();
-      if (now?.state === 'lost' && !is.isOver) state.emitEvent?.('refund.needs_review', { jobId, agentId: is.agentInfoId, amount: is.amount, buyerAddress: is.buyerAddress, reason: now.text }); // once
+      // Once, whoever found it: `refunds report` in a process of its own has nobody to tell.
+      if (now?.state === 'lost' && state.emitEvent && !is.isTold && noteKept(is, { isTold: true })) state.emitEvent('refund.needs_review', { jobId, agentId: is.agentInfoId, amount: is.amount, buyerAddress: is.buyerAddress, reason: now.text });
       say(now);
     } catch { /* the next round looks again */ }
   }

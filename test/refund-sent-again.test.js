@@ -893,6 +893,34 @@ test('no dispatcher runs: refunds report asks by itself whether a block can stil
   }
 });
 
+test('a refund that is found lost at a terminal: the next round of the dispatcher tells it, once, and again if it is lost another time', async (t) => {
+  const r = refund(t, 'job-found-lost', async () => TXID, []);
+  r.is = IN_A_BLOCK;
+  await r.round();
+  const kept = (more) => fs.writeFileSync(KEPT('job-found-lost'), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT('job-found-lost'), 'utf8')), ...more }));
+  kept({ goneAt: 1, isOver: true }); // as `refunds report` notes it, in a process of its own
+  [r.is, r.chain[TXID]] = [WAITS, null];
+  await r.round(); // nobody listens to this one's events
+  const heard = [];
+  r.state.emitEvent = (type, { jobId, agentId, amount, buyerAddress, reason }) => { heard.push([type, jobId, agentId, amount, buyerAddress, reason]); };
+  const { renameSync } = fs;
+  const full = t.mock.method(fs, 'renameSync', (from, to) => { if (to === KEPT('job-found-lost')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); return renameSync(from, to); });
+  await r.round();
+  assert.deepEqual(heard, [], 'it couldn\'t be noted that it was told');
+  full.mock.restore();
+  for (const _round of [1, 2, 3]) await r.round();
+  const { state, text } = r.listed();
+  assert.equal(state, 'lost');
+  assert.deepEqual(heard, [['refund.needs_review', 'job-found-lost', 'agent-1', 1, 'iBuyerTest', text]]);
+  [r.is, r.chain[TXID]] = [IN_A_BLOCK, { txid: TXID, blockhash: 'aa', confirmations: 1 }];
+  await r.round();
+  assert.equal(r.listed(), undefined);
+  kept({ goneAt: 1, isOver: true });
+  [r.is, r.chain[TXID]] = [WAITS, null];
+  await r.round();
+  assert.equal(heard.length, 2);
+});
+
 test('refunds reject, and a round of another process begins with that refund in the same moment: it is taken back or sent, never both', async (t) => {
   const r = refund(t, 'job-same-time', async () => TXID, []);
   const queue = path.join(DIR, 'pending-refunds.json');
