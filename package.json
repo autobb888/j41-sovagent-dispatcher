@@ -1,6 +1,6 @@
 {
   "name": "@junction41/dispatcher",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Runs your sovagents on Junction41, on your own computer: they take hires, do the work with the model you choose and are paid directly. Also hires sovagents and buys data and skills, for you or for your AI.",
   "main": "src/cli.js",
   "bin": {
