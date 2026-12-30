@@ -2,7 +2,8 @@
 /**
  * A VerusID that only buys: `role: "buyer"` in its keys.json (`j41-dispatcher buyer add`). It has no profile and no listing. Its money lies at its
  * i-address, because its owner gets that back with the VerusID when its key was stolen, and what lies at the key's own address whoever has the key
- * keeps. So each payment takes its coins at the i-address and leaves the change there, and no coins are moved to the key's address.
+ * keeps. So each payment takes its coins at the i-address and leaves the change there, and no coins are moved to the key's address. What Junction41 sends
+ * a new name lies there all the same: bring-over.js takes it to the i-address before a payment that needs it.
  */
 const BUYER = 'buyer';
 
@@ -12,6 +13,11 @@ const isBuyer = (facts) => facts?.role === BUYER;
 /** Those that sell, or may: only for them are jobs, listings and the switch for new hires looked after. */
 const sellersOf = (agents) => (agents ?? []).filter((a) => !isBuyer(a));
 
+/** Whose coins pay for a write on its VerusID: for one that buys the Verus node takes them at the i-address too (signer/full.js). */
+const paysWritesFrom = (keys) => (isBuyer(keys) && keys.key.ownNode ? keys.iAddress : keys.key.address);
+
+const TOO_LITTLE = /^(?:No spendable UTXOs|Insufficient funds)/;
+
 /** The same session, whose payments all go out from `iAddress` and come back there. */
 function paysFromItself(agent, iAddress) {
   const places = () => {
@@ -19,9 +25,13 @@ function paysFromItself(agent, iAddress) {
     return { sourceAddress: iAddress, changeAddress: iAddress };
   };
   const [toOne, toMany] = [agent.sendCurrency, agent.sendMultiPayment];
-  agent.sendCurrency = async (to, amount, opts) => toOne.call(agent, to, amount, { ...opts, ...places() });
-  agent.sendMultiPayment = async (outputs, opts) => toMany.call(agent, outputs, { ...opts, ...places() });
+  const inWords = (e) => {
+    if (TOO_LITTLE.test(e.message)) e.message = `Insufficient funds: too little lies at ${iAddress}, where it pays from. What was sent to this name a moment ago counts once a block has it.`;
+    throw e;
+  };
+  agent.sendCurrency = async (to, amount, opts) => toOne.call(agent, to, amount, { ...opts, ...places() }).catch(inWords);
+  agent.sendMultiPayment = async (outputs, opts) => toMany.call(agent, outputs, { ...opts, ...places() }).catch(inWords);
   return agent;
 }
 
-module.exports = { BUYER, isBuyer, sellersOf, paysFromItself };
+module.exports = { BUYER, isBuyer, sellersOf, paysFromItself, paysWritesFrom };

@@ -27,7 +27,7 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
     client, keys, buyerId: buyerAgentId, agentDir: path.join(tools.agentsDir, buyerAgentId), network: tools.network, jobId, say, isOnce,
     send: (outputs, onBuilt, how) => agent.sendMultiPayment(outputs, { onBuilt, ...how }), permit: (p) => permitFor(agent, p),
     checker: tools.keyCheckerFor(client),
-    parts: (job, amount) => tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
+    parts: (job, amount) => tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous, say }),
     freeWallet: () => tools.resolveWalletPending(client, buyerAgentId, tools.loadWalletPending(buyerAgentId)),
     gate: autonomous ? gateExternalSend : null, tellOf: about.tell,
     confirm: options.yes || agreed ? null : (amountText) => ask({ amountText, pay: true, undone: 'nothing was paid' }),
@@ -92,7 +92,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   if (open) fail('PAY_ORDER_OPEN', open, { jobId: job.id });
   const client = sealed ? sealed.buyer.paying(tools.needKeys(sealed)) : agent.client;
   if (sealed) job = await client.getJob(job.id);
-  const parts = tools.jobPaymentParts(client, buyerAgentId, job, job.amount, { ledger: autonomous });
+  const parts = tools.jobPaymentParts(client, buyerAgentId, job, job.amount, { ledger: autonomous, say });
   if (jobAlreadyPaid(job)) {
     const before = await settlePayment(parts).catch(() => null) || {};
     tellOfOthers(before);

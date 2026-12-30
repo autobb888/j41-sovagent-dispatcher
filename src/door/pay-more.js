@@ -15,7 +15,7 @@ function createPayMore({ tools, notesDir }) {
   return async function payMore({ what, isOnlyAsked = false, hire: { agent, keys, client }, buyerAgentId, jobId, amount, extensionId }) {
     const job = isOnlyAsked ? await client.getJob(jobId) : null;
     const common = {
-      client, agent, keys, jobId, buyerAgentId, node: tools.ownNode(agent.client), yes: true, autonomous: true, stamps: tools.walletStamps(buyerAgentId), say: null,
+      client, agent, keys, jobId, buyerAgentId, node: tools.ownNode(agent.client), yes: true, autonomous: true, stamps: tools.walletStamps(buyerAgentId, agent.client), say: null,
       confirm: async () => false, gateExternalSend, recordSendOutcome, payeeFor: tools.payeeFor({ jobId, options: { yes: true }, client: agent.client }),
     };
     if (what === 'extension') {

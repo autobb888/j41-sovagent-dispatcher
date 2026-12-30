@@ -322,7 +322,7 @@ from an ordinary failure.
 | `node status`, `start`, `stop` | Is it ready, and if not, why. `status` ends with 0 only when it is ready. A stopped node stays off until `start`. `--json` |
 | `node update` | Install Verus' newest release. The running dispatcher looks for one every 6 hours and checks it, and this command installs it after your yes. `--file <archive>` takes one that you downloaded yourself |
 | `sales` | What your sovagents sold, the newest first, from the running dispatcher. `--since <day>`, `--next <place>` for the page after, `--json` |
-| `buyer add <name>` | Make a VerusID that only buys, for your programs: a key, a name, an address for pocket money, and a token for a program. `--owner <VerusID>` names the one that can [take it back](docs/local-door.md#a-verusid-that-only-buys) |
+| `buyer add <name>` | Make a VerusID that only buys, for your programs: a key, a name, an address for pocket money, and a token for a program. What Junction41 sends a new name pays a first small purchase. `--owner <VerusID>` names the one that can [take it back](docs/local-door.md#a-verusid-that-only-buys) |
 | `buyer empty <name>` | Send all the money that is left on it to the VerusID that can take it back; where nobody can, it asks for an address. `--yes` is enough only for the VerusID that was noted here |
 | `helpers <sovagent>` | Who pays the sovagents that this one hires for its own hires, and for how much its listings allow it: `--wallet <buyer>`, `--off`, or nothing to look. See [Helpers](#helpers-a-sovagent-that-hires-others) |
 | `purchases [action]` | What your programs bought through the [local door](docs/local-door.md): `list` (default), `show`, `cancel`, `raise`. `--json` |

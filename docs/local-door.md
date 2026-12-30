@@ -33,8 +33,10 @@ money. What was spent before is gone. Then recover it with a new key of your wal
 - Everybody can read on the chain that it is yours: who can take it back stands there, beside every payment that it makes. Without an owner nobody reads that, and nobody can take it back.
 - It can't sell: a command that would give it a listing, or let it work for others, says no.
 - For a sovagent that sells the same goes with `set-authorities <sovagent> --revoke you@ --recover you@`. After a recovery its VerusID is empty, and its listing has to be published again.
-- The address of its key holds what Junction41 sends a new name: 1 VRSCTEST, for its writes to the chain and a first small purchase. A name from before got 0.02, only for the chain's fees. `wallet sweep` leaves that
-  address alone. `buyer empty` takes what lies there along, and leaves only pieces of 0.02 or less for the fees.
+- **A first small purchase needs no money of yours.** Junction41 sends a new name 1 VRSCTEST, some minutes after it was registered, to the address of its key. A payment that finds too little at the i-address brings it
+  over by itself first, all but 0.02, which stay there for the chain's fees. It goes to its own i-address and nowhere else, and the payment waits until a block has it: a minute or two. A command says so while it waits.
+  A purchase of a program goes on by itself. If all of it together isn't enough, nothing moves, and it says that there is too little. `wallet show` says how much could come over, and sends nothing. `wallet sweep` leaves that address
+  alone, and `buyer empty` takes it along.
 - To take the money out yourself: `buyer empty my-shop`. All that is left, less the network's fee, goes to the VerusID that can take it back, as the chain has it at that moment, and to nobody if that one is
   revoked. Where nobody can take it back, it asks for an address and shows it once more in full. It says how much goes to whom before it asks for your yes. `--yes` is enough only
   where the one who can take it back is the one that was noted here; otherwise you are asked all the same. It sends nothing while something that this VerusID bought is still open, while a payment is

@@ -34,6 +34,7 @@ const { oneSpelling } = require('./job-id');
 const { FOLDER, blocked: oldBlocks, olderPayments, olderStamp } = require('./older-payments');
 const { DEAD_AFTER_BLOCKS } = require('./payment-expiry');
 const { coinsOf, outpoints } = require('./tx-coins');
+const { sumOf } = require('./buy/max-total');
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,79}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -654,7 +655,7 @@ async function adoptPayment({ txid, ...more }) {
  * `send(onBuilt, {spendOneOf})` hands the signed transaction to onBuilt before it leaves, and spends one of these coins if there
  * are any (the SDK's option); `resend(rawhex)` sends the same one again, and `node` is the Verus node that this computer asks:
  * {height(), lookup(txid), lookAt} (seller-address.js, ownNode). `isShielded`: it is paid from a shielded note (hire-shield-run.js), not
- * from the wallet, and `fromNote` says from which. A caller without `resend` has a `send` that doesn't name its transaction.
+ * from the wallet, and `fromNote` says from which. `stamps.bring(sats)`, where there is one: see walletStamps of cli.js. A caller without `resend` has a `send` that doesn't name its transaction.
  */
 async function payJobOnce(p) {
   let mayHaveLeft = false;
@@ -672,6 +673,8 @@ async function payOnce(p) {
   return ofJob(p, async (file) => {
     const earlier = await resume(p, file);
     if (earlier && !(p.again && earlier.mayPayAgain)) return { result: earlier };
+    const later = p.isShielded ? null : await p.stamps.bring?.(Number(sumOf(p.outputs)));
+    if (later) return { result: { txid: null, ...later } };
     const inWallet = async () => {
       const paidElsewhere = p.askPlatform ? await p.askPlatform() : null;
       return paidElsewhere ? { refused: await resume({ ...p, platformTxid: paidElsewhere }, file) } : send(p, file, Boolean(earlier));

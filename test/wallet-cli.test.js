@@ -69,7 +69,7 @@ function agent(id, over = {}) {
 function makeState(opts = {}) {
   const calls = { broadcast: [], build: [] };
   /** The same sovagent, whose key writes down what it is asked to build. */
-  const listening = (a) => (a.key ? { ...a, key: keyOf({ wif: SRC_KEYS.wif, id: a.id }, { buildPayment: async (args) => { calls.build.push(args); await opts.signs?.(); return { rawhex: 'deadbeef'.repeat(20) }; } }) } : a);
+  const listening = (a) => (a.key ? { ...a, key: keyOf({ wif: SRC_KEYS.wif, id: a.id }, { ...(a.hasNode && { ownNode: {} }), buildPayment: async (args) => { calls.build.push(args); await opts.signs?.(); return { rawhex: 'deadbeef'.repeat(20) }; } }) } : a);
   const state = {
     agents: (opts.agents || [agent('agent-2'), agent('agent-11', { address: R_DST, iAddress: I_DST, identity: 'agent-11@' })]).map(listening),
     agentSessions: new Map(),
@@ -526,6 +526,44 @@ test('show of one that only buys: first where coins for buying go, by its own ke
   const noFees = await read([iUtxo(300000000)]);
   assert.match(noFees, /Status: +can buy, but nothing is there for writes on its VerusID: j41-dispatcher wallet send <from-agent> agent-2 <amount>/);
   for (const text of [full, empty, noFees, await read([], walletList), await read([iUtxo(300000000)], walletList)]) assert.doesNotMatch(text, /receives pay|sweep |sweepable\)|earn|iSaidByTheServer/, text);
+});
+
+test('one that only buys, and whose money still lies at the address of its key: show, list and a send there say what comes of it, and nothing moves', async () => {
+  clearStamps();
+  const purse = (more = {}) => agent('agent-2', { role: 'buyer', ...more });
+  const read = async (one, utxos, how = walletShow) => {
+    const { state, calls } = makeState({ agents: [one], utxos });
+    const { text } = await capture(() => (how === walletShow ? walletShow(state, 'agent-2', {}) : walletList(state, {})));
+    assert.deepEqual([calls.build.length, calls.broadcast.length], [0, 0], 'who only looks sends nothing');
+    return text;
+  };
+  const first = await read(purse(), [rUtxo(100000000)]);
+  assert.match(first, /To spend: +0\.00000000 VRSCTEST, and 0\.9799 more from the address of its key: a payment that needs it brings it over by itself\n/);
+  assert.match(first, /For fees: +0\.02000000 VRSCTEST \(200 writes\)/);
+  const can = /can buy: a payment that needs it brings 0\.9799 VRSCTEST over from the address of its key/;
+  assert.match(first, can);
+  assert.match(await read(purse(), [rUtxo(100000000)], walletList), can);
+  const both = await read(purse(), [iUtxo(300000000), rUtxo(100000000)]);
+  assert.match(both, /To spend: +3\.00000000 VRSCTEST, and 0\.9799 more/);
+  assert.match(both, /Status: +ok/);
+  // What stays there for the fees is nothing to buy with.
+  const old = await read(purse(), [rUtxo(2000000)]);
+  assert.match(old, new RegExp(`To spend: +0\\.00000000 VRSCTEST\\n[^]*Status: +nothing to buy with: send coins to ${I_SRC}`));
+  const fresh = await read(purse({ registeredAt: new Date(Date.now() - 60_000).toISOString() }), []);
+  assert.match(fresh, new RegExp(`Status: +nothing there yet: what Junction41 sends a new name takes some minutes\\. Or send coins to ${I_SRC}`));
+  assert.match(await read(purse({ registeredAt: new Date(Date.now() - 2 * 3600_000).toISOString() }), []), /nothing to buy with/);
+
+  // Where the Verus node signs, a write on its VerusID is paid at the i-address.
+  const node = await read(purse({ hasNode: true }), [iUtxo(300000000)]);
+  assert.match(node, new RegExp(`Fees from: +${I_SRC} too, since your Verus node signs`));
+  assert.match(node, /Status: +ok/);
+  assert.doesNotMatch(node, /For fees|wallet send/);
+
+  const { state, calls } = makeState({ agents: [agent('agent-2'), agent('agent-11', { address: R_DST, iAddress: I_DST, identity: 'agent-11@', role: 'buyer' })], utxos: [rUtxo(500000000)] });
+  const { text } = await capture(() => walletSend(state, 'agent-2', 'agent-11', '1', { yes: true }));
+  assert.match(text, new RegExp(`agent-11 only buys\\. This goes to the address of its key: 0\\.02 stay there for the chain's fees, and a payment that needs it brings the rest to ${I_DST}, where it pays from\\.`));
+  assert.equal(calls.broadcast.length, 1);
+  clearStamps();
 });
 
 test('show of an unknown agent returns null', async () => {

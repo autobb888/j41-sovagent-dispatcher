@@ -98,7 +98,7 @@ const setAside = require('./set-aside.js');
 const hireOrRefund = require('./hire-or-refund.js');
 const warnings = require('./warnings');
 const guestsRunning = require('./hosting/running');
-const { isBuyer, sellersOf } = require('./buying/role');
+const { isBuyer, paysWritesFrom, sellersOf } = require('./buying/role');
 const { SET_ASIDE_MARK, OVER_MARK } = require('./answer-journal.js');
 const { attestGone, isAttested } = require('./attest-gone');
 const { LEFT_SIGNER_AWAY } = require('./sign-channel-client.js');
@@ -4932,7 +4932,7 @@ program
       txid: options.txid,
       buyerAgentId,
       notesDir: extensionNotes(PAYMENT_NOTES_DIR, jobId),
-      stamps: walletStamps(buyerAgentId),
+      stamps: walletStamps(buyerAgentId, agent.client, { say }),
       resolvePending: (stamp) => resolveWalletPending(agent.client, buyerAgentId, stamp),
       waitUnlink: (opts) => waitWalletPendingUnlink(agent.client, buyerAgentId, {
         intervalMs: process.env.NODE_ENV === 'test' ? 0 : PAY_WAIT_INTERVAL_MS,
@@ -5323,7 +5323,7 @@ program
       force: !!options.force,
       txid: options.txid,
       notesDir: reworkNotes(PAYMENT_NOTES_DIR, jobId),
-      stamps: walletStamps(buyerAgentId),
+      stamps: walletStamps(buyerAgentId, agent.client, { say }),
       freeWallet: () => resolveWalletPending(agent.client, buyerAgentId, loadWalletPending(buyerAgentId)),
       say,
       confirm: ({ amount, fee, total, legs, payee }) => askYes(`Pay ${legs.agent && legs.fee ? `${total} (${amount} to ${payee.text}, and a fee of ${fee})`
@@ -19207,7 +19207,7 @@ function agentContractWallet(state, agentInfo) {
       return held();
     },
     // W3 (M2): asked when a send finds no money to spend.
-    unconfirmed: async () => walletChangeUnconfirmed((await getAgentSession(state, agentInfo)).client, agentInfo.id),
+    unconfirmed: async () => Boolean(loadWalletPending(agentInfo.id)) || walletChangeUnconfirmed((await getAgentSession(state, agentInfo)).client, agentInfo.id),
     // Counted while it runs (contract-gate.js), so a stop waits until the transaction's id is known and kept.
     send: async (outputs) => {
       const leave = state.contractGate ? state.contractGate.enter({ always: true }) : () => {};
@@ -19217,6 +19217,9 @@ function agentContractWallet(state, agentInfo) {
   async function send(outputs) {
     const agent = await getAgentSession(state, agentInfo);
     assertContractOutputs(outputs);
+    // One that only buys, and whose money still lies at the address of its key: it is on its way then, and the engine tries again, as for unconfirmed change.
+    const later = await walletStamps(agentInfo.id, agent.client, { isOnce: true }).bring?.(Number(require('./buy/max-total').sumOf(outputs)));
+    if (later) throw new Error(`Insufficient funds: ${later.message}`);
     const takeBack = permitFor(agent, { by: 'gate', purpose: 'contract', outputs }); // access-contract-buyer.js has just asked it
     let txid;
     try { txid = await agent.sendMultiPayment(outputs); } finally { takeBack(); }
@@ -19247,10 +19250,12 @@ function doorPartsOf(state) {
   const infoOf = (id) => (state.agents || []).find((a) => a.id === id && a.key && a.iAddress) || null;
   /** The session as it is: `authenticate` was done by whoever opened it. */
   const opened = (agent) => new Proxy(agent, { get: (of, name) => (name === 'authenticate' ? async () => {} : Reflect.get(of, name)) });
+  /** Money that has to come over first is on its way then, and the purchase looks again soon: nothing waits for a block in here. */
+  const stampsOf = (id, client) => walletStamps(id, client, { isOnce: true });
   /** The sealed hires that this dispatcher has open already: two programs over one folder would wait for each other. */
   const partsOf = (id) => readableParts(id, sealedHiresOf(state).of(infoOf(id)));
   const tools = {
-    ...buyTools(), unlock: async () => {}, ensureDirs: () => {}, note: () => {}, loadAgentKeys: infoOf, signedBy: (keys, _agent, o) => hireChecksOf(state).signedBy(keys, o),
+    ...buyTools(), walletStamps: stampsOf, jobPaymentParts: (client, id, ...of) => ({ ...jobPaymentParts(client, id, ...of), stamps: stampsOf(id, client) }), unlock: async () => {}, ensureDirs: () => {}, note: () => {}, loadAgentKeys: infoOf, signedBy: (keys, _agent, o) => hireChecksOf(state).signedBy(keys, o),
     sealedBuyerOf: (id, agent, say) => sealedBuyerOf(id, agent, say, partsOf(id)), sealedBuy: (id, agent, jobId, o) => sealedBuy(id, agent, jobId, { ...o, partsOf }), orderOpenHere: (id, agent, jobId) => orderOpenHere(id, agent, jobId, partsOf),
     sessionOf: (keys) => {
       const agent = (process.env.NODE_ENV === 'test' && state._testAgentSession) || state.agentSessions.get(keys.id)?.agent;
@@ -23918,9 +23923,19 @@ const payeeFor = ({ jobId, options, client }) => (job) => payeeOf({
 /** Data that was ordered from here, whatever Junction41 calls that job. */
 const isBoughtHere = (buyerAgentId, jobId) => require('./data-purchase-files').readPurchases(path.join(AGENTS_DIR, buyerAgentId)).some((s) => s?.jobId === jobId);
 
-/** An agent's wallet stamp, as payJobOnce (src/hire-payment.js) uses it. */
-function walletStamps(agentId) {
+/**
+ * An agent's wallet stamp, as payJobOnce (src/hire-payment.js) uses it. With `client`, a VerusID that only buys has `bring(sats)` too: it sees to it that so much, and the
+ * chain's fee, lies where it pays from (buying/bring-over.js). `isOnce`: it doesn't wait for a block.
+ */
+function walletStamps(agentId, client = null, { say, isOnce = false } = {}) {
+  const buys = client && isBuyer(door.facts(agentId));
   return {
+    ...(buys && {
+      bring: (sats) => require('./buying/bring-over').bringOver({
+        keys: loadAgentKeys(agentId), client, need: sats + FEE_SATS, hold: () => holdWallet(agentId, client), settle: () => resolveWalletPending(client, agentId, loadWalletPending(agentId)),
+        coin: NATIVE_COIN, network: J41_NETWORK, say, isOnce,
+      }),
+    }),
     load: () => loadWalletPending(agentId),
     save: (rec) => saveWalletPending(agentId, rec),
     clear: () => fs.rmSync(walletPendingPath(agentId), { force: true }),
@@ -23932,14 +23947,14 @@ function walletStamps(agentId) {
 const warnOfOthers = (r) => { const text = besides(r); if (text) console.warn(`⚠️  ${text}`); };
 
 /** What payJobOnce and resumeJobPayment need from this machine for one job. */
-function jobPaymentParts(client, agentId, job, amount, { ledger = false } = {}) {
+function jobPaymentParts(client, agentId, job, amount, { ledger = false, say } = {}) {
   return {
     dir: PAYMENT_NOTES_DIR,
     jobId: job.id,
     buyer: agentId,
     amount,
     platformTxid: (job.payment && job.payment.txid) || null,
-    stamps: walletStamps(agentId),
+    stamps: walletStamps(agentId, client, { say }),
     askPlatform: () => paidByNow(client, job.id),
     lookup: (txid) => client.getTxStatus(txid),
     resend: (rawhex) => client.broadcast(rawhex),
@@ -24110,10 +24125,17 @@ function walletShortIdentity(identity) {
  * is empty"; null means "we could not look", and printing 0 for the second is
  * how a second, unnecessary transfer gets sent.
  */
-/** The rows of `wallet list` and `wallet show`. `onlyBuys`: it has other words, for it earns nothing (buying/role.js). */
+/**
+ * The rows of `wallet list` and `wallet show`. `onlyBuys`: it has other words, for it earns nothing (buying/role.js). `comes`: what a payment would bring over from the
+ * address of its key (buying/bring-over.js), `isNew`: its first money may still be on its way.
+ */
 async function walletCollect(state) {
   const rows = await walletRows(state);
-  rows.forEach((r, i) => { if (isBuyer(state.agents[i])) r.onlyBuys = true; });
+  const { isNew, toBring } = require('./buying/bring-over');
+  rows.forEach((r, i) => {
+    const a = state.agents[i];
+    if (isBuyer(a)) Object.assign(r, { onlyBuys: true, isNew: isNew(a), comes: toBring(r.utxos, r.rAddress), paysWritesAtI: Boolean(a.key) && paysWritesFrom(a) === a.iAddress });
+  });
   return rows;
 }
 async function walletRows(state) {
@@ -24187,11 +24209,15 @@ async function walletRows(state) {
   return rows;
 }
 
+const plainCoins = (sats) => require('./buying/empty').coins(sats);
+
 /** Last column of the fleet table: what this row means and what to do about it. */
 function walletStatusText(r) {
   if (r.onlyBuys && ['ok', 'low', 'empty-sweepable', 'empty-unfunded'].includes(r.status)) {
-    if (!(r.sweepableSats > 0)) return `nothing to buy with: send coins to ${r.iAddress || '(no address)'}`;
-    return r.status === 'ok' ? 'ok' : `can buy, but ${r.status === 'low' ? 'little' : 'nothing'} is there for writes on its VerusID: j41-dispatcher wallet send <from-agent> ${r.agentId} <amount>`;
+    const to = `send coins to ${r.iAddress || '(no address)'}`;
+    if (!(r.sweepableSats > 0) && r.comes) return `can buy: a payment that needs it brings ${plainCoins(r.comes.sats)} ${walletCoin()} over from the address of its key`;
+    if (!(r.sweepableSats > 0)) return r.isNew && !(r.feeSats > 0) ? `nothing there yet: what Junction41 sends a new name takes some minutes. Or ${to}` : `nothing to buy with: ${to}`;
+    return r.status === 'ok' || r.paysWritesAtI ? 'ok' : `can buy, but ${r.status === 'low' ? 'little' : 'nothing'} is there for writes on its VerusID: j41-dispatcher wallet send <from-agent> ${r.agentId} <amount>`;
   }
   switch (r.status) {
     case 'ok':
@@ -24333,9 +24359,13 @@ async function walletShow(state, agentId, opts = {}) {
   if (r.onlyBuys) {
     console.log('  Only buys. What it buys is paid from its i-address: send the coins for buying there.');
     console.log(`  Pays from: ${r.iAddress || '(none)'}`);
-    console.log(`  To spend:  ${walletSats(r.sweepableSats)} ${walletCoin()}`);
-    console.log(`  Fees from: ${r.rAddress || '(none)'}, the address of its key. Only what the chain takes for a write on its VerusID is paid there.`);
-    console.log(`  For fees:  ${walletSats(r.feeSats)} ${walletCoin()} (${walletWrites(r.writes)} writes)`);
+    console.log(`  To spend:  ${walletSats(r.sweepableSats)} ${walletCoin()}${r.comes ? `, and ${plainCoins(r.comes.sats)} more from the address of its key: a payment that needs it brings it over by itself` : ''}`);
+    const forFees = r.comes?.stays ?? r.feeSats;
+    if (r.paysWritesAtI) console.log(`  Fees from: ${r.iAddress} too, since your Verus node signs. At the address of its key, ${r.rAddress}, ${walletSats(forFees)} ${walletCoin()} stay.`);
+    else {
+      console.log(`  Fees from: ${r.rAddress || '(none)'}, the address of its key. Only what the chain takes for a write on its VerusID is paid there.`);
+      console.log(`  For fees:  ${walletSats(forFees)} ${walletCoin()} (${walletWrites(r.comes ? writesAffordable(forFees) : r.writes)} writes)`);
+    }
   } else {
     console.log(`  R-address (pays fees):    ${r.rAddress || '(none)'}`);
     console.log(`  i-address (receives pay): ${r.iAddress || '(none)'}`);
@@ -24644,7 +24674,7 @@ async function walletSend(state, fromId, toId, amountStr, opts = {}) {
     out.reason = 'only-buys';
     return out;
   }
-  if (isBuyer(to)) console.log(`${to.id} only buys. This goes to the address of its key, which pays the chain's fees. Money to buy with goes to ${to.iAddress}, from a wallet of yours.`);
+  if (isBuyer(to)) console.log(`${to.id} only buys. This goes to the address of its key: 0.02 stay there for the chain's fees, and a payment that needs it brings the rest to ${to.iAddress}, where it pays from.`);
   if (!to.address) {
     console.error(`❌ ${to.id} has no R-address in its keys — it cannot be a destination.`);
     out.reason = 'no-destination-address';

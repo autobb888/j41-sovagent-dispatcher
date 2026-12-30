@@ -118,12 +118,15 @@ function piecesOf(utxos, { iAddress, address }) {
   return { pieces: pieces.filter((p) => p.sats >= LEAST_SATS), left: coinsLeftAlone(there) };
 }
 
-async function send({ utxos, sats }, to, { key, iAddress, client, held, coin, network, say }) {
-  const outputs = [{ address: to.address, amount: sats / 1e8 }];
-  const expiryHeight = await lastBlockFor(client);
+/** Sends one piece, and gives its transaction. `stays`: so much of it stays at the address of the key (bring-over.js). */
+async function send({ utxos, sats, stays = 0 }, to, { key, iAddress, client, held, coin, network, say }) {
+  const outputs = [{ address: to.address, amount: sats / 1e8 }, ...(stays ? [{ address: key.address, amount: stays / 1e8 }] : [])];
+  const how = { utxos, fee: FEE_SATS, changeAddress: iAddress, expiryHeight: await lastBlockFor(client) };
   const takeBack = key.permit({ by: 'typed', purpose: 'own', outputs });
   let rawhex;
-  try { ({ rawhex } = await key.buildPayment({ toAddress: to.address, amount: sats / 1e8, utxos, fee: FEE_SATS, changeAddress: iAddress, expiryHeight })); } finally { takeBack(); }
+  try {
+    ({ rawhex } = stays ? await key.buildMultiPayment({ outputs, ...how }) : await key.buildPayment({ toAddress: to.address, amount: sats / 1e8, ...how }));
+  } finally { takeBack(); }
   const txid = Transaction.fromHex(rawhex, networks[network]).getId();
   try { await client.broadcast(rawhex); } catch (e) {
     const isUnknown = sendFailure(e).ambiguous;
@@ -134,6 +137,7 @@ async function send({ utxos, sats }, to, { key, iAddress, client, held, coin, ne
   }
   held.stamp(txid);
   say(`  ✓ ${coins(sats)} ${coin} are on their way to ${to.shown}: ${txid}`);
+  return txid;
 }
 
 const BUSY = {
@@ -202,4 +206,4 @@ async function emptyBuyer(name, { yes = false }, d) {
   }
 }
 
-module.exports = { BUSY, LEAST_SATS, coins, emptyBuyer, ownerNow, piecesOf, refuse, send, whileNothingIsOpen };
+module.exports = { BUSY, KEPT_FOR_FEES_SATS, LEAST_SATS, MOST, coins, emptyBuyer, ownerNow, piecesOf, refuse, send, whileNothingIsOpen };

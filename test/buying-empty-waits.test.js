@@ -107,6 +107,6 @@ test('it is only for one that buys, and the other ways out of its wallet name it
     const { out } = await w.run(...args);
     assert.match(out, /j41-dispatcher buyer empty newbie/, args.join(' '));
   }
-  assert.match((await w.run('wallet', 'send', 'agent-2', 'newbie', '1', '--yes')).out, new RegExp(`Money to buy with goes to ${I}`));
+  assert.match((await w.run('wallet', 'send', 'agent-2', 'newbie', '1', '--yes')).out, new RegExp(`a payment that needs it brings the rest to ${I}, where it pays from`));
   assert.deepEqual(w.sent, []);
 });

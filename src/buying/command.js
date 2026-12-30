@@ -42,6 +42,7 @@ async function registered(name, { agentsDir, door, network, sessionOf, say, choo
     door.saveFacts(id, { pendingName: id, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
     throw refuse('BUYER_LATER', `The name isn't there yet. Junction41 goes on with it. Run the same command again in a few minutes: j41-dispatcher buyer add ${id}`);
   }
+  door.saveFacts(id, { registeredAt: new Date().toISOString() }); // its first money may still be on its way (bring-over.js)
   return door.load(id);
 }
 
@@ -80,7 +81,8 @@ async function addBuyer(name, { owner, light }, d) {
   await d.unlock();
   const { id, identity, iAddress } = await registered(name, d, light);
   d.say(`\n  ✓ ${identity} is there to buy. Its pocket money goes to its i-address, in ${d.coin}:\n\n    ${iAddress}\n`);
-  d.say('  Send it no more than your programs may spend. It pays from there, and gets its change there. Its other address, the one of its key, only holds the small sum for the chain\'s fees.');
+  d.say('  Send it no more than your programs may spend. It pays from there, and gets its change there.');
+  d.say('  What Junction41 sends a new name comes some minutes after it was registered, to the address of its key. A payment that needs it brings it over by itself, all but 0.02 for the chain\'s fees.');
   await ownerFor(id, { owner, d });
   const program = String(await d.ask('\n  What is the program called that buys with it? Enter: later. ') ?? '').trim();
   if (program) await d.addProgram(program, id);

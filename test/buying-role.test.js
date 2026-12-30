@@ -17,6 +17,8 @@ const { createDoor } = require('../src/signer');
 const { newAgent } = require('../src/signer/session');
 const { permitFor } = require('../src/signer/permits');
 const { isBuyer } = require('../src/buying/role');
+const { reasonOf } = require('../src/door/codes');
+const { isFundingFailure } = require('../src/inbox-deadletter');
 const g = require('./helpers/signing-goldens');
 
 const ID = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg';
@@ -96,6 +98,19 @@ test('its key builds nothing that leaves the rest at the key\'s own address, or 
   keys.key.permit({ by: 'typed', purpose: 'hire', outputs });
   await assert.rejects(keys.key.buildMultiPayment({ outputs, changeAddress: g.GOLDEN_ADDRESS, utxos: [] }), { code: 'NO_PERMIT' });
   await assert.rejects(keys.key.buildPayment({ toAddress: g.GOLDEN_ADDRESS, amount: 1, changeAddress: ID, utxos: [] }), { code: 'NO_PERMIT' });
+});
+
+test('too little to pay with is said with the address where it lies, and in words that every caller knows', async () => {
+  for (const coins of [[[g.GOLDEN_ADDRESS, '88', 5]], [[ID, '77', 1]]]) {
+    const { pay, sent } = world('shop', { role: 'buyer' }, { coins });
+    await assert.rejects(pay(2), (e) => {
+      assert.equal(e.message, `Insufficient funds: too little lies at ${ID}, where it pays from. What was sent to this name a moment ago counts once a block has it.`);
+      return isFundingFailure(e) && reasonOf({ message: e.message }) === 'not_enough_money';
+    });
+    assert.deepEqual(sent, []);
+  }
+  const { agent } = world('shop', { role: 'buyer' });
+  await assert.rejects(agent.sendMultiPayment([{ address: SELLER, amount: 1 }]), { code: 'NO_PERMIT' }, 'any other reason stays as it is');
 });
 
 test('a buyer that has no VerusID yet pays nothing', async () => {

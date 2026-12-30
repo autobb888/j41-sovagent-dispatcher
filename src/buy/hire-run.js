@@ -401,6 +401,12 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (!isAgreed) end({ ok: false, code: 'CANCELLED', message: 'Cancelled.' });
     };
     if (!orderedBefore) await agree();
+    if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) { // the first money of a VerusID that only buys comes over before anything is ordered
+      const least = Number(withFee(options.amount));
+      const later = await tools.walletStamps(buyerAgentId, agent.client, { say }).bring?.(least)
+        .catch((e) => fail('PAY_FAILED', `${e.message} Nothing was ordered.`, e.code === 'MONEY_TOO_LITTLE' ? {} : { retryable: true }));
+      if (later) fail(later.code, `${later.message} Nothing was ordered.`, { retryable: true });
+    }
 
     noteOrder(agent.client, at, { buyer: keys.iAddress });
     if (sealedPlan?.isAgain) knownOrder(at, sealedPlan.jobId);
@@ -554,7 +560,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       let paid;
       try {
         paid = await payJobOnce({
-          ...tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous }),
+          ...tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous, say }),
           outputs,
           send: (onBuilt, more) => {
             assertPaysJobAddress(outputs, job); // once more, right before the money leaves
@@ -563,7 +569,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
           force: !!options.force,
         });
       } catch (e) {
-        fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${e.message || e}. Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
+        fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${String(e.message || e).replace(/\.?$/, '.')} Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
       } finally { takeBack(); }
       if (!paid.ok) {
         const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;

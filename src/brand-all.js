@@ -9,7 +9,7 @@
 const { BRAND_LINK_DEEP, BRAND_LINK_LASTS, endedAt, endedIn, readBrandLink, writeBrandLink } = require('@junction41/sovagent-sdk/dist/brands/index.js');
 const { signBrandLink } = require('@junction41/sovagent-sdk/dist/signing/brand-link.js');
 const { account, asked, effectOf, membersOf, needsNewNames, refuse, rightOffer, saysOf, stateOf } = require('./brand-commands');
-const { isBuyer } = require('./buying/role');
+const { paysWritesFrom } = require('./buying/role');
 const { coinsForFee, planIdentityWrite } = require('./identity-update');
 const { keptWords } = require('./kept-coins');
 const { keyAddress, valuesOf } = require('./key-names');
@@ -97,7 +97,7 @@ async function linkAll({ client, key, network, sovagent, expiryForIdentity, cost
 
   /** What its write costs, in satoshis. Throws where the identity has no room for it, or the account can't pay. */
   async function feeOf(a, its, identityData) {
-    const pays = isBuyer(a) && a.key.ownNode ? a.iAddress : a.key.address;
+    const pays = paysWritesFrom(a);
     const { utxos } = await its.getUtxos();
     if (!utxos?.length) throw new Error(`it has no coins to pay for the write with. ${keptWords(utxos, network === 'verus' ? 'VRSC' : 'VRSCTEST') || `Send some to ${pays}.`}`);
     const value = writeBrandLink({ v: 1, brand: main, signature: STAND_IN, form: 'signdata' });

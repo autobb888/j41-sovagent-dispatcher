@@ -18,6 +18,8 @@ test('a new one: registered, taken back by its owner\'s VerusID in one write, an
   assert.equal(code, 0, out);
   const facts = w.rig.facts('newbie');
   assert.deepEqual([facts.role, w.j41.kind, facts.identity, facts.iAddress], ['buyer', 'general', 'newbie.agentplatform@', I]);
+  assert.ok(Math.abs(Date.now() - Date.parse(facts.registeredAt)) < 60_000, 'its first money may still be on its way');
+  assert.match(out, /What Junction41 sends a new name comes some minutes after it was registered, to the address of its key\. A payment that needs it brings it over by itself, all but 0\.02 for the chain's fees\./);
   assert.equal(fs.statSync(path.join(w.rig.home, '.j41', 'dispatcher', 'agents', 'newbie', 'keys.json')).mode & 0o777, 0o600);
   assert.equal(w.j41.broadcasts.length, 1, 'both rights in one write');
   assert.deepEqual(w.authorities(), { revocationauthority: BOB, recoveryauthority: BOB });
