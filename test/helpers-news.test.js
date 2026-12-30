@@ -156,6 +156,53 @@ test('what a helper writes reaches the worker as a helper\'s words, and never as
   assert.equal(x.hire.kept().helpers[0].heard, 2);
 });
 
+/** The helper writes this. `isTold`: and the hire hears that there is something. */
+function writes(x, texts, { isTold = true } = {}) {
+  for (const text of texts) x.entries.push({ no: x.entries.length + 1, by: 'seller', kind: 'chat', text });
+  x.door.book.change(last(x).id, { lastNo: x.entries.length });
+  if (isTold) x.host.heard({ purchaseId: last(x).id });
+}
+const saysIn = (x) => x.got().filter((e) => e.what === 'helper_says').map((e) => [e.key, e.text]);
+
+test('a helper can\'t keep the model busy: after one word the next comes once the worker wrote to it, or it delivered. All that came meanwhile is one message', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  x.job = { status: 'in_progress' };
+  const isQuiet = async (n) => { await x.s.program.poll(); await x.s.program.poll(); assert.equal(saysIn(x).length, n); };
+  writes(x, ['One.']);
+  await x.until(() => saysIn(x).length === 1);
+  writes(x, ['Two.', 'Three.']);
+  await isQuiet(1);
+  assert.equal((await x.asks({ what: 'tell', id: 't1', no: 1, text: 'Go on.' })).code, null);
+  await x.until(() => saysIn(x).length === 2);
+  writes(x, ['Four.']);
+  await isQuiet(2);
+  await x.delivered();
+  await x.until(() => saysIn(x).length === 3);
+  writes(x, ['Five.']);
+  await isQuiet(3);
+  assert.deepEqual(saysIn(x), [['helper-1-m1', 'One.'], ['helper-1-m3', 'Two.\n\nThree.'], ['helper-1-m4', 'Four.']]);
+});
+
+test('cut off while a helper\'s word is handed on: the same one comes again, and what was written since isn\'t lost', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  const { news } = x.host.of('writer');
+  writes(x, ['One.'], { isTold: false });
+  await news(x.hire, async (key, { what }) => { if (what === 'helper_says') throw new Error('killed'); });
+  writes(x, ['Two.'], { isTold: false });
+  const got = [];
+  const put = async (key, step) => { if (step.what === 'helper_says') got.push([key, step.text]); };
+  await news(x.hire, put);
+  await news(x.hire, put);
+  await x.asks({ what: 'tell', id: 't1', no: 1, text: 'Go on.' });
+  const all = () => [...new Map([...got, ...saysIn(x)])]; // the hire itself may be faster than this
+  await x.until(async () => { await news(x.hire, put); return all().length === 2; });
+  assert.deepEqual(all(), [['helper-1-m1', 'One.'], ['helper-1-m2', 'Two.']]);
+});
+
 test('a helper that asks for more money hears no, without anybody being asked', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();

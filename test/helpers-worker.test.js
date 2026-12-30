@@ -251,6 +251,15 @@ test('the checker of texts finds nothing in our own frame. A trick in a helper\'
   assert.match(trick, /^\(A remark of the program[^]*\n=== ([0-9a-f]{16}) ===\n[^]*\n=== \1 ===\n\(Go on with your work/);
 });
 
+test('the model hears that a helper is only heard again once it wrote to it, where it can still write to it', async (t) => {
+  const w = setUp(t);
+  await hired(w);
+  await w.step('helper-1-m1', { what: 'helper_says', no: 1, name: 'Translations', state: 'working', text: 'Which tone?' });
+  await w.step('helper-1-m2', { what: 'helper_says', no: 1, name: 'Translations', state: 'delivered', text: 'Done.' });
+  await until(() => w.heard.length === 2);
+  assert.deepEqual(w.heard.map((m) => m.content.includes('You hear from it again once you have written to it with tell_helper, or when it has delivered.')), [true, false]);
+});
+
 test('that one works is no message; that one doesn\'t go on is, with the reason and what to do', async (t) => {
   const w = setUp(t);
   const helpers = await hired(w);

@@ -334,6 +334,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     tell: (hire, { id, no, text }) => asAnswer(hire, id, async () => {
       const { note, p } = helperOf(hire, no);
       await calls.say(p, id, text); // the door says no where it isn't at work
+      await hire.change((kept) => { kept.helpers[no - 1].wrote = id; });
+      hiresOf(sovagent)?.seller.heard(hire.jobId); // what it wrote meanwhile may come now
       return shown(note, calls.get(p.id));
     }),
     /** Done with it. With a rating it is reviewed too, once it is accepted; whether that goes out is the owner's to say, as for every program. */
@@ -351,20 +353,31 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /** Not what the worker had as the answer to its ask: that it is ordered, or that the door said no at once. */
   const isToTell = (note, p) => (p.begun || note.isTaken) && !['placed', 'paying'].includes(p.state);
 
+  /**
+   * What a helper wrote. Each message is a run of the model, so after one the next comes only once the worker wrote to it, or it delivered: then all that came
+   * meanwhile, as one. How far it goes is noted before it is handed on, so that nothing is lost or said twice where this is cut off.
+   */
+  async function saidBy(hire, note, p, put) {
+    const its = (change) => hire.change((kept) => change(kept.helpers[note.no - 1]));
+    const since = `${note.wrote ?? ''} ${p.delivery?.round ?? 0}`;
+    const heard = note.heard ?? 0;
+    if (!note.says && ((p.lastNo ?? 0) <= heard || note.heardSince === since)) return;
+    const all = (await calls.messages(p, heard)).filter((m) => !note.says || m.no <= note.says);
+    const to = Math.max(heard, ...all.map((m) => m.no));
+    const words = all.filter((m) => m.by === 'seller' && m.kind === 'chat' && m.text);
+    if (!words.length) { await its((is) => { is.heard = to; delete is.says; }); return; }
+    if (!note.says) await its((is) => { is.says = to; });
+    await put(`helper-${note.no}-m${to}`, { what: 'helper_says', ...shown(note, p), text: words.map((m) => m.text).join('\n\n'), flagged: words.some((m) => m.flagged) });
+    await its((is) => { is.heard = to; is.heardSince = since; delete is.says; });
+  }
+
   /** What is new of one helper, handed to `put(key, step)`, and noted once that has it. The same thing has the same key each time. */
   async function newsOf(hire, note, put) {
     let p = calls.get(note.purchase);
     if (!p) return;
     await takeBackWord(hire, note, p);
     for (const ask of p.asks.filter((a) => !a.code && a.what !== 'rework')) p = await calls.decline(p, ask.id); // the owner's sums are for what was agreed to
-    if (isToTell(note, p) && p.jobId && (p.lastNo ?? 0) > (note.heard ?? 0)) {
-      let last = note.heard ?? 0;
-      for (const m of await calls.messages(p, last)) {
-        last = Math.max(last, m.no);
-        if (m.by === 'seller' && m.kind === 'chat' && m.text) await put(`helper-${note.no}-m${m.no}`, { what: 'helper_says', ...shown(note, p), text: m.text, flagged: Boolean(m.flagged) });
-      }
-      await hire.change((kept) => { kept.helpers[note.no - 1].heard = last; });
-    }
+    if (isToTell(note, p) && p.jobId) await saidBy(hire, note, p, put);
     const is = [p.state, p.reason, p.cause, p.delivery?.round ?? 0].join(' ');
     if (!isToTell(note, p) || note.told?.is === is) return;
     const files = calls.files(p).map((f) => ({ stored: storedAs(p, f), name: f.name, type: 'application/octet-stream', size: f.size, no: f.no }));
