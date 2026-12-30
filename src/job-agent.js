@@ -1941,7 +1941,10 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   }
   const idsWithWork = withWork.map((f) => files.idOf(f));
   const unansweredIds = resume ? resume.unanswered.map((m) => m.id) : [];
-  if (agent.helpers) executor.setHelpers?.(agent.helpers);
+  if (agent.helpers) {
+    agent.helpers.isLeak = checkCanaryLeak;
+    executor.setHelpers?.(agent.helpers);
+  }
   await executor.init(job, agent, soulPrompt, {
     isReconnect: greeted,
     unansweredIds,

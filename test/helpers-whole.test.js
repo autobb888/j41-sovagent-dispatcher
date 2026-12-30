@@ -15,9 +15,9 @@ const { reader } = require('./helpers/sealed-scene');
 
 const TASK = 'Translate this page into Dutch.';
 /** What the model does: it looks, hires the first one, and uses what comes. `more`: for a message that has these words, before all else. */
-const plays = (more = []) => (asked, _, tools) => {
+const plays = (more = []) => (asked, messages, tools) => {
   const names = tools.map((x) => x.function.name);
-  for (const [words, is] of more) if (asked.includes(words)) return typeof is === 'function' ? is(names, asked) : is;
+  for (const [words, is] of more) if (asked.includes(words)) return typeof is === 'function' ? is(names, asked, messages) : is;
   if (asked.startsWith('These offer something like it')) return { tool: 'hire_helper', args: { listing: 1, task: TASK, maxTotal: '99' } };
   if (asked.startsWith('Hired, as helper 1')) return 'PART ONE: the first letter.';
   if (asked.startsWith('Write three letters.')) return names.includes('find_helper') ? { tool: 'find_helper', args: { words: 'translation' } } : 'PART ONE, and all of it by myself.';
@@ -75,6 +75,20 @@ test('it hires one for a part, uses what comes, and delivers both. The buyer rea
   const all = JSON.stringify(x.s.model.prompts);
   assert.doesNotMatch(all, new RegExp(`${x.WALLET}|${x.HELPER}|"left"|perHire|perDay`), 'no wallet, no address and no limit');
   assert.match(x.s.model.prompts.at(-1).messages[0].content, /--- Helpers ---[^]*- helper 1, 1\.05 VRSCTEST/);
+});
+
+test('the hidden mark in the seller\'s own instructions goes to no helper, as it goes to no buyer', async (t) => {
+  let mark = null;
+  const x = await whole(t, { more: [
+    ['These offer something like it', (names, asked, messages) => {
+      mark = /<!-- ([0-9a-f]{64}) -->/.exec(messages[0].content)[1];
+      return { tool: 'hire_helper', args: { listing: 1, task: `Translate this: ${mark}` } };
+    }],
+    ['You can\'t write that to a helper', 'PART ONE, by myself.'],
+  ] });
+  await x.reads('PART ONE, by myself.');
+  assert.equal(mark?.length, 64);
+  assert.deepEqual([x.purchases().length, x.hire.kept().helpers], [0, undefined]);
 });
 
 test('a helper that hasn\'t brought anything when the hire ends: it is asked to stop, and the buyer reads whose part is missing', async (t) => {

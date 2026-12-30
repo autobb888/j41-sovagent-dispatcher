@@ -58,6 +58,7 @@ class WorkerHelpers {
    */
   constructor({ hire, ask, isAsking, handOn, handedOn }) {
     Object.assign(this, { hire, ask, isAsking, handOn, handedOn });
+    this.isLeak = () => false; // job-agent.js: is the hidden mark of the seller's own instructions in this text? Then it goes to nobody
     this.mayHire = hire.mayHire === true && hire.round === 1; // for work that was sent back nobody is hired
     this.secret = randomBytes(16).toString('hex'); // of this worker alone: the marks around a stranger's text are made of it
     this.offers = []; // what was found, by its number: it keeps that one through the hire
@@ -186,6 +187,7 @@ class WorkerHelpers {
   /** What the model hears of a tool that it used. It never throws. */
   async use(name, args, turn) {
     if (!this.tools(turn).some((t) => t.function.name === name)) return 'You can\'t use that now. Go on with your part.';
+    if (this.isLeak(JSON.stringify(args ?? {}))) return 'You can\'t write that to a helper. Write only what its part needs.';
     if (this.#namesBuyer(args)) return 'Leave out who the buyer is: nobody else is to know that. Write it anew.';
     try { return await this[TOOLS[name]](args ?? {}, turn); } catch (e) {
       console.warn(`[HELPERS] ${name}: ${e.code ?? e.message}`);
