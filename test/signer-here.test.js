@@ -198,3 +198,18 @@ test('a command on a full installation without a node: it runs, says so, and sig
   assert.match(stdout, /Signing: your own Verus node\. There is no Verus node here\. j41-dispatcher node setup/);
   assert.deepEqual(w.counted(), {});
 });
+
+test('who pays a sovagent\'s helpers is set, read and taken back on a full installation with no code of ours that knows keys', (t) => {
+  const w = installation(t, 'full'); // its writer only buys
+  const maple = path.join(w.dir, 'agents', 'maple');
+  fs.cpSync(path.join(w.dir, 'agents', 'writer'), maple, { recursive: true });
+  const { role: _, ...keys } = JSON.parse(fs.readFileSync(path.join(maple, 'keys.json'), 'utf8'));
+  fs.writeFileSync(path.join(maple, 'keys.json'), JSON.stringify({ ...keys, identity: 'maple.agentplatform@' }));
+  // Its listings are Junction41's to say, and there is none here: so the look ends with an error, after it was said who pays.
+  for (const [args, code, says] of [[['--wallet', 'writer'], 0, /writer pays the helpers of maple/], [[], 1, /writer pays the helpers of maple/], [['--off'], 0, /maple hires no helpers any more/]]) {
+    const { status, stdout, stderr } = w.run([path.join(SRC, 'cli.js'), 'helpers', 'maple', ...args]);
+    assert.equal(status, code, `${stdout}${stderr}`);
+    assert.match(stdout, says);
+  }
+  assert.deepEqual(Object.keys(w.counted()).filter((call) => call !== 'fullKey'), []);
+});
