@@ -202,12 +202,12 @@ test('one that its seller hasn\'t answered yet is taken back at Junction41, and 
 });
 
 test('a sum that was lowered before anything was ordered counts too, also where the helper\'s listing is as it was', async (t) => {
-  for (const limits of [{ perHire: '1', perDay: '10' }, { perHire: '3', perDay: '1' }]) {
+  for (const [limits, later] of [[{ perHire: '1', perDay: '10' }, 2 * 60_000], [{ perHire: '3', perDay: '1' }, 2 * 60_000], [{ perHire: '1', perDay: '10' }, 0]]) {
     const x = world(t);
     const p = await x.buy('1');
     await new Promise((go) => { setTimeout(go, 20); });
     const asked = x.asked.length;
-    x.time += 2 * 60_000; // what was looked at then counts no more
+    x.time += later; // also at the same moment
     Object.assign(x, { limits, pays: true, onTell: () => assert.fail('nobody is told of one that isn\'t hired') });
     x.door.heard('job-h');
     x.door.start();

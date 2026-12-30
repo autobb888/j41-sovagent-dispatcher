@@ -336,7 +336,7 @@ function createDoor({
   /** Before the first order: is it still what somebody said yes to? Gives null if it isn't bought now. */
   async function stillGood(p) {
     if (harnessRevoked(p.harnessId)) { move(p.id, { state: 'refused', reason: 'harness_revoked' }); return null; }
-    if (!p.isOwners && now() - p.judgedAt < FRESH_MS && isAllowed(p)) return p;
+    if (!p.isOwners && !p.forHire && now() - p.judgedAt < FRESH_MS && isAllowed(p)) return p; // the sums for helpers hold at once
     const is = await look(p.harnessId, p);
     p = book.get(p.id);
     const differs = (k) => JSON.stringify(is.offer[k]) !== JSON.stringify(p.offer[k]);
