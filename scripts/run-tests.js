@@ -33,7 +33,10 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => FO
 Object.assign(env, { HOME: home, USERPROFILE: home });
 // Node would start as many files at once as there are cores, less one. Many tests start several dispatchers of their own, and some have a time to keep.
 const atOnce = `--test-concurrency=${Math.max(1, Math.floor(os.availableParallelism() / 2))}`; // one of yours comes after it, and counts
-const tests = spawn(process.execPath, ['--require', './test/helpers/no-network.js', '--test', atOnce, ...options, ...files], { env, stdio: 'inherit' });
+// On GitHub a red test also writes a note, which anyone can read without signing in.
+const noted = process.env.GITHUB_ACTIONS === 'true' && !options.some((o) => o.startsWith('--test-reporter'));
+const reporters = noted ? ['spec', './scripts/run-tests-github.js'].flatMap((r) => [`--test-reporter=${r}`, '--test-reporter-destination=stdout']) : [];
+const tests = spawn(process.execPath, ['--require', './test/helpers/no-network.js', '--test', atOnce, ...reporters, ...options, ...files], { env, stdio: 'inherit' });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => tests.kill(signal));
 tests.on('close', (code) => {
   fs.rmSync(home, { recursive: true, force: true });

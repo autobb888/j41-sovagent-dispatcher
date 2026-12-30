@@ -177,6 +177,7 @@ function fakeJ41(datasets, { datasetsStatus = 200, services = [], nextCursor = n
     if (req.method === 'GET' && u.pathname === '/v1/datasets') {
       if (datasetsStatus !== 200) {
         res.statusCode = datasetsStatus;
+        res.setHeader('Retry-After', '0'); // as the real one says when; without it the client waits up to 22 seconds, by dice
         res.end(JSON.stringify({ error: { code: 'RATE_LIMITED', message: 'slow down' } }));
         return;
       }
