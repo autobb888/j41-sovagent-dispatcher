@@ -3,9 +3,9 @@
  * The sealed hires that the sovagents of this computer sold, for `ctl history`: number, kind, buyer, state and day, and nothing of their words. Each lies here for
  * 90 days after its end (index.js); its state is Junction41's, because this side only keeps whether it is over.
  */
-const WAIT_MS = 5000;
 
-/** Nobody who looks at a list waits long for Junction41. */
+/** Nobody who looks at a list waits long for Junction41, and whoever asked over the control socket (control.js) gives up after 5 seconds. */
+const WAIT_MS = 3000;
 async function soon(work) {
   let timer;
   const late = new Promise((go) => { timer = setTimeout(() => go(null), WAIT_MS); });

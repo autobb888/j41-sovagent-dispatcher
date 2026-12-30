@@ -21,7 +21,11 @@ async function buyerCalled(typed, { chain, junction41 }) {
   const who = spelled(typed);
   if (isIAddress(who)) return { who, iAddress: who };
   const isOurs = chain.describe().state !== 'not_configured';
-  const find = isOurs ? async (name) => (await chain.getIdentityNow(name))?.iAddress ?? null : junction41;
+  const ofNode = async (name) => {
+    if (typeof chain.getIdentityNow !== 'function') throw new Error(chain.describe().reason); // the settings name one that isn't used
+    return (await chain.getIdentityNow(name))?.iAddress ?? null;
+  };
+  const find = isOurs ? ofNode : junction41;
   const shown = JSON.stringify(untrusted(who, 80));
   try {
     const iAddress = await find(who);

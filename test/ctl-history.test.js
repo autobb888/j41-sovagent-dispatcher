@@ -34,5 +34,8 @@ test('sealed hires are listed, the newest first: number, kind, sovagent, buyer, 
   const away = (await ask({}, { statesOf: async () => { throw new Error('away'); } })).sealed;
   assert.deepEqual(away.map((h) => h.state), [null, null]);
   assert.match(historyLines(away)[0], / not known now /);
+  const began = Date.now();
+  assert.equal((await ask({}, { statesOf: () => new Promise(() => {}) })).sealed.length, 2, 'and one that says nothing at all');
+  assert.ok(Date.now() - began < 4500, 'before the socket gives up, after 5 seconds');
   assert.deepEqual((await handleCommand({ action: 'history' }, {}, {}, 0)).sealed, []);
 });

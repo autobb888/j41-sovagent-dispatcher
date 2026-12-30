@@ -42,4 +42,6 @@ test('without a node of its own Junction41 is asked, and an i-address needs nobo
   await assert.rejects(buyerCalled('eve@', { chain, junction41 }), { code: 'ALLOWLIST_NOT_FOUND' });
   await assert.rejects(buyerCalled('eve@', { chain, junction41: async () => { throw new Error('away'); } }), { code: 'ALLOWLIST_NOT_CHECKED', message: /asked of Junction41 \(away\)/ });
   assert.deepEqual(await buyerCalled(SELLER, { chain }), { who: SELLER, iAddress: SELLER });
+  const refused = { describe: () => ({ state: 'refused', reason: 'its address carries a password' }) };
+  await assert.rejects(buyerCalled('bob@', { chain: refused, junction41 }), { code: 'ALLOWLIST_NOT_CHECKED', message: /its address carries a password/ }, 'Junction41 isn\'t asked in place of a node that is named');
 });
