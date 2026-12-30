@@ -62,6 +62,55 @@ test('where the buyer can\'t be told, nothing goes to the helper. It is tried ag
   assert.deepEqual((await chatOf(x)).filter(([, text]) => text === SAID || text === TASK).map(([, text]) => text), [SAID, TASK]);
 });
 
+test('the model hears that a helper was asked once both lines are out, so nothing that it says of it can stand before or between them', async (t) => {
+  const x = await createHelpersScene(t);
+  const { say } = x.hire;
+  const holds = [];
+  x.hire.say = async (m) => { if (holds.length < 2) await new Promise((go) => { holds.push(go); }); return say(m); };
+  x.pays = true;
+  const wish = x.wish();
+  const isDone = async () => { const is = await x.asks(wish); assert.ok(is.isDone || is.laterMs <= 1000, 'it is asked again soon'); return is.isDone; };
+  assert.equal(await isDone(), false);
+  for (const lines of [1, 2]) {
+    await x.until(() => holds.length === lines);
+    assert.equal(await isDone(), false, `line ${lines} isn't out`);
+    holds[lines - 1]();
+  }
+  await x.until(async () => (await x.asks(wish)).isDone);
+  assert.equal(x.purchases().length, 1);
+  assert.deepEqual((await chatOf(x)).map(([, text]) => text), [SAID, TASK]);
+});
+
+test('the lines can\'t be sent, or the door doesn\'t get to them: the model has its answer all the same, and nothing is ordered', async (t) => {
+  const x = await createHelpersScene(t);
+  const at = watchOrders(x);
+  x.s.j41.lie.answer = ({ method, path: to, stage }) => (stage === 'before' && method === 'POST' && to.endsWith('/frames') ? { status: 503, code: 'UNAVAILABLE' } : null);
+  x.pays = true;
+  const from = Date.now();
+  const is = await x.engage();
+  assert.deepEqual([is.code, is.result.state, at], [null, 'placed', []]);
+  assert.ok(Date.now() - from < 15_000, 'at once, and not when its time is over');
+
+  const y = await createHelpersScene(t);
+  assert.equal((await y.asks(y.wish())).isDone, false);
+  y.later = 19_000;
+  assert.equal((await y.asks({ ...y.wish(), id: 'h1' })).isDone, false);
+  y.later = 21_000;
+  const late = await y.asks({ ...y.wish(), id: 'h1' });
+  assert.deepEqual([late.code, late.result.state, y.purchases().length], [null, 'placed', 1]);
+});
+
+test('it is refused before its buyer read of it: the model hears that as its answer', async (t) => {
+  const x = await createHelpersScene(t);
+  const wish = x.wish();
+  assert.equal((await x.asks(wish)).isDone, false);
+  x.move(last(x).id, { state: 'refused', reason: 'not_for_sale', todo: null });
+  const is = await x.asks(wish);
+  assert.deepEqual([is.isDone, is.code, /for sale/.test(is.result.says)], [true, 'HELPERS_NOT_HIRED', true]);
+  await x.s.program.poll();
+  assert.deepEqual(x.got(), [], 'and not a second time as news');
+});
+
 test('where only the task itself can\'t be shown to the buyer, nothing goes to the helper either', async (t) => {
   const x = await createHelpersScene(t);
   const at = watchOrders(x);

@@ -85,7 +85,17 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   x.purchases = () => x.door.book.list(() => true).reverse();
   x.asks = (o) => s.worker.desk.helper(o);
   let n = 0;
-  x.engage = (more = {}) => x.asks({ what: 'hire', id: `h${++n}`, seller: HELPER, listing: 'svc-h', text: 'Translate the second page.', maxTotal: '2', ...more });
+  x.wish = (more = {}) => ({ what: 'hire', id: `h${++n}`, seller: HELPER, listing: 'svc-h', text: 'Translate the second page.', maxTotal: '2', ...more });
+  /** As its worker does: asked again until there is an answer. Where the door does nothing (`pays` is false) nobody sends the lines that its buyer reads first, so the time for them is over at once. */
+  x.engage = async (more = {}) => {
+    const wish = x.wish(more);
+    for (;;) {
+      const is = await x.asks(wish);
+      if (is.isDone || is.laterMs !== 1000) return is;
+      if (x.pays) { await new Promise((go) => { setTimeout(go, 20); }); continue; }
+      for (const p of x.purchases()) x.door.book.change(p.id, { createdAt: new Date(Date.parse(p.createdAt) - 21_000).toISOString() }); // all, so that the newest stays the newest
+    }
+  };
   x.got = () => s.worker.got.filter(([what, e]) => what === 'step' && e.what.startsWith('helper')).map(([, e]) => e);
   x.until = async (is, why = 'it never came') => { for (let i = 0; !await is(); i++) { if (i > 300) assert.fail(`${why}\n${x.log.slice(-4).join('\n')}\n${s.lines.slice(-4).join('\n')}`); await new Promise((go) => { setTimeout(go, 10); }); } };
   /** The helper took it, and was paid. */

@@ -30,6 +30,8 @@ const { HelperError } = require('./errors');
 const AGAIN_MS = 30_000;
 /** An ask that nobody could answer for so long is a no: a helper is never worth the hire. */
 const UNSURE_MS = doorTime('unsure');
+/** The model's answer to a hire waits so long for the lines that the buyer reads about it. */
+const LINES_MS = 20_000;
 const PAGE = 100;
 /** So many pages of a category are looked through, and so many listings are shown of them. */
 const PAGES = 10;
@@ -165,6 +167,10 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
    * Junction41 doesn't have those messages, and then nothing is ordered. Said again they are the same messages; at another price the first is one more.
    */
   async function tellBuyer(p) {
+    try { await tellLines(p); noLines.delete(p.id); } catch (e) { noLines.add(p.id); throw e; }
+  }
+  const noLines = new Set(); // purchases whose lines couldn't be sent when that was tried last
+  async function tellLines(p) {
     const { hire, note } = placeOf(p);
     const who = await whoIs(p);
     const text = `I'm giving a part of this to helper ${note.no}: ${who}, for ${plain(p.offer.total)} ${p.offer.currency}. I pay that, you don't.`;
@@ -178,6 +184,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     await sayNow(hire, `helper-${note.no}-said${n}`, text);
     await showWords(hire, `helper-${note.no}-task`, note.no, note.text);
   }
+  /** Do its lines still come? The door notes that it begins right after them. What the model says of a helper stands behind them in the chat, unless they can't be sent or take too long. */
+  const areLinesDue = (p) => p.state === 'placed' && !p.begun && !noLines.has(p.id) && now() - Date.parse(p.createdAt) < LINES_MS;
   /** They were told, and then nothing was ordered: they read that too. */
   async function takeBackWord(hire, note, p) {
     if (!note.said || note.isUnsaid || p.jobId || calls.isOpen(p) || !await hire.said(`helper-${note.no}-said1`)) return;
@@ -300,9 +308,13 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
         return is;
       });
     }
-    if (!calls.get(note.purchase)) await needPaid(hiresOf(sovagent), hire);
-    const p = await calls.place(sovagent, { idempotencyKey: note.key, seller: note.seller, listingId: note.listing, text: note.text, maxTotal: note.maxTotal },
-      { sovagent, ref: hire.ref, jobId: hire.jobId, listing: hire.facts().service });
+    let p = calls.get(note.purchase); // one that is there already isn't placed again: the door does one thing at a time with it, and that may be the lines
+    if (!p) {
+      await needPaid(hiresOf(sovagent), hire);
+      p = await calls.place(sovagent, { idempotencyKey: note.key, seller: note.seller, listingId: note.listing, text: note.text, maxTotal: note.maxTotal },
+        { sovagent, ref: hire.ref, jobId: hire.jobId, listing: hire.facts().service });
+    }
+    if (areLinesDue(p)) throw Object.assign(new Error('Its buyer doesn\'t have the lines about it yet'), { code: 'HELPERS_LINES', laterMs: 1000 });
     const is = shown(note, p);
     if (p.state !== 'refused') {
       if (!note.isTaken) await hire.change((kept) => { kept.helpers[note.no - 1].isTaken = true; });
