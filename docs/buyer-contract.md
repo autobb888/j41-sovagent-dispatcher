@@ -432,7 +432,7 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 
 ## Labour that never delivers
 
-`complete` requires `delivered`. A chat line that says done is not delivery. On a paused job, `complete` returns `COMPLETE_NOT_DELIVERED`.
+`complete` requires `delivered`. Only the hire of a model is ended with it while it is `in_progress`, because nobody delivers that: it takes no more calls then, and what isn't used up doesn't come back by itself. A chat line that says done is not delivery. On a paused job, `complete` returns `COMPLETE_NOT_DELIVERED`.
 
 While the window is open the buyer can `reactivate` a paused job, `extend` it, or `dispute` it. `refunds approve` is the seller, after the seller answers the dispute with a refund. Filing a dispute does not move coins. Pause expiry auto-disputes a paid undelivered job. It does not deliver it.
 

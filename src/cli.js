@@ -4194,7 +4194,9 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
   if (!job || !job.id) fail('COMPLETE_NOT_DELIVERED', `Job ${jobId} not found.`);
   if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
   const already = job.status === 'completed';
-  if (!already && job.status !== 'delivered') {
+  // The seller of a model delivers nothing: its hire is worked on until the buyer ends it, and Junction41 takes that.
+  const isModelInUse = job.status === 'in_progress' && require('./rental-worker').isApiEndpointJob(job);
+  if (!already && !isModelInUse && job.status !== 'delivered') {
     fail('COMPLETE_NOT_DELIVERED', `Job status is ${job.status}, not delivered.`, { jobId: job.id, status: job.status });
   }
   const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
@@ -4214,7 +4216,9 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
       + `If you couldn't use it, don't confirm: j41-dispatcher dispute ${buyerAgentId} ${job.id}`);
   }
   if (!already && !options.yes) {
-    const ok = await askYes(`Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`
+    const ok = await askYes((isModelInUse
+      ? `End your use of this model, job ${job.id}? It takes no more calls then, what you haven't used up doesn't come back by itself, and it can't be disputed any more.`
+      : `Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`)
       + `${isShieldedHire(job) ? '' : ' Its record is then written to your identity on the chain, for a network fee.'} (y/N) `);
     if (!ok) { console.log('Cancelled.'); process.exit(0); }
   }

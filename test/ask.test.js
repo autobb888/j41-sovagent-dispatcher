@@ -97,6 +97,7 @@ const BUYERS = [
   [['extend', 'agent-1', JOB, '--amount', '1', '--no-pay'], { status: 'in_progress' }, `Ask the seller to extend job ${JOB} for 1? Nothing is paid yet.`],
   [['complete', 'agent-1', JOB], { status: 'delivered' }, `Confirm that job ${JOB} is done? After that it can't be disputed, and a rental or paid access ends with it. Its record is then written to your identity on the chain, for a network fee.`],
   [['complete', 'agent-1', JOB], { status: 'delivered', ...SHIELDED }, `Confirm that job ${JOB} is done? After that it can't be disputed, and a rental or paid access ends with it.`],
+  [['complete', 'agent-1', JOB], { status: 'in_progress', serviceType: 'api-endpoint' }, `End your use of this model, job ${JOB}? It takes no more calls then, what you haven't used up doesn't come back by itself, and it can't be disputed any more. Its record is then written to your identity on the chain, for a network fee.`],
   [['review', 'agent-1', JOB, '--rating', '5'], { status: 'completed' }, `Send a rating of 5 for job ${JOB}? It can't be changed later. The seller can publish it, and it is then written to your identity on the chain, for a network fee.`],
   [['review', 'agent-1', JOB, '--rating', '5'], { status: 'completed', ...SHIELDED }, `Send a rating of 5 for job ${JOB}? It can't be changed later.`],
   [['review-session', 'agent-1', SELLER, '--rating', '4'], {}, `Send a rating of 4 for your last session with ${SELLER}? It can't be changed later.`],
@@ -290,6 +291,25 @@ test('`complete` of a rental: that its machine can\'t be reached is said before 
   assert.deepEqual(writes().filter((at) => at.endsWith('/complete')), []);
   const { stdout } = await run(['complete', 'agent-1', JOB, '--yes', '--json'], { env: { J41_BUYER_INBOX_TIMEOUT_MS: '0' } });
   assert.equal(JSON.parse(stdout).warning, 'COMPLETE_LAN_ONLY', stdout);
+});
+
+test('a hire that is worked on is only ended by `complete` where it is of a model: nobody delivers that', async (t) => {
+  const { s, run, writes } = await setUp(t);
+  s.answers = ({ at, send }) => {
+    if (at === 'GET /v1/me/inbox') { send(200, { data: [] }); return true; }
+    if (at !== `POST /v1/jobs/${JOB}/complete`) return false;
+    s.job = { ...s.job, status: 'completed' };
+    send(200, { data: { id: JOB, status: 'completed' } });
+    return true;
+  };
+  const end = async (job) => { s.job = job; return JSON.parse((await run(['complete', 'agent-1', JOB, '--yes', '--json'], { env: { J41_BUYER_INBOX_TIMEOUT_MS: '0' } })).stdout); };
+  for (const job of [{}, { serviceType: 'agent' }, { serviceType: 'gpu-rental' }, { serviceType: 'dataset' }].map((is) => ({ ...is, status: 'in_progress' })).concat(['accepted', 'paused', 'disputed'].map((status) => ({ serviceType: 'api-endpoint', status })))) {
+    const is = await end(job);
+    assert.deepEqual([is.ok, is.code, is.status], [false, 'COMPLETE_NOT_DELIVERED', job.status], JSON.stringify(job));
+  }
+  assert.deepEqual(writes(), []);
+  const is = await end({ status: 'in_progress', serviceType: 'api-endpoint' });
+  assert.deepEqual([is.ok, is.status, writes().filter((at) => at.endsWith('/complete')).length], [true, 'completed', 1], JSON.stringify(is));
 });
 
 test('the terminal closes at the question for a rating: no review, and `complete` still gets to its end', async (t) => {
