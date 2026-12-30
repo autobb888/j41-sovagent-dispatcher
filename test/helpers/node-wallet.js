@@ -129,9 +129,11 @@ async function nodeWallet(t, { identities = () => [], coins = () => [], height =
       const feeSats = Math.round(Number(fee) * COIN);
       const pays = coins().filter((c) => c.address === from && isSeen(c) && !isLocked(c)).sort((a, b) => b.satoshis - a.satoshis).slice(0, 1);
       const change = pays.reduce((s, c) => s + c.satoshis, 0) - feeSats;
-      return signerOf(identity.primaryaddresses[0]).signIdentityWrite({
+      const tx = read(signerOf(identity.primaryaddresses[0]).signIdentityWrite({
         script: prim.IdentityScript.fromIdentity(next).toBuffer(), coins: change >= 0 ? pays : [], change, prevOutput, expiryHeight: height() + 21,
-      });
+      }));
+      if (tx.outs[1]) tx.outs[1].script = Buffer.from(plainScript(from), 'hex'); // what is left goes back to where it came from, also to an i-address
+      return hexOf(tx);
     },
     // In its memory alone: a real one starts with none.
     listlockunspent: () => [...w.locked].map((c) => ({ txid: c.slice(0, 64), vout: Number(c.slice(65)) })),

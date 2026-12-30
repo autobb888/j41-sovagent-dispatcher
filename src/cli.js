@@ -2585,6 +2585,7 @@ program
 /** What giving somebody the right to take a VerusID back works with (buying/authority.js). */
 const authorityParts = () => ({
   door, network: J41_NETWORK, chain: require('./access-contract-keycheck').chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET }), ask: askLine, say: (line) => console.log(line),
+  bringMoney: ({ id, client }) => walletStamps(id, client, { say: (line) => console.log(line) }).bring(require('./buying/empty').KEPT_FOR_FEES_SATS),
 });
 
 // Set revoke/recover authorities for an agent's identity

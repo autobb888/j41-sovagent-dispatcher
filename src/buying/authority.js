@@ -13,6 +13,7 @@ const { isIAddress } = require('../job-parties');
 const { waitForStartingMoney } = require('../starting-money');
 const { untrusted } = require('../untrusted');
 const { terminalQr } = require('./qr');
+const { paysWritesFrom } = require('./role');
 
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 const LOOK_EVERY_MS = 3000;
@@ -113,11 +114,18 @@ async function proveAuthority(typed, of, { now = Date.now, sleep = (ms) => new P
   return { iAddress, name, needsTwoKeys };
 }
 
+/** For one that buys the Verus node takes the fee at its i-address, and the first money lies at the address of its key. */
+async function moneyForIt({ id, client }, { bringMoney }) {
+  // Without enough to bring, the write says itself what it lacks, and where.
+  const later = await bringMoney({ id, client }).catch((e) => { if (e.code !== 'MONEY_TOO_LITTLE') throw e; });
+  if (later) throw refuse('AUTHORITY_LATER', `${later.message} Nothing was changed.`);
+}
+
 /**
  * Gives both rights over a VerusID here in one write, once each of the two has signed for it. Never one alone: whoever holds the other key could take it back.
  * @param {{id: string, keys: object, agent: object}} of - `keys` of the door, `agent`: signed in as it
  * @param {{revoke: string, recover: string}} typed - names or i-addresses, mostly one and the same
- * @param {object} o - as for proveAuthority, without `client`
+ * @param {object} o - as for proveAuthority, without `client`. `bringMoney({id, client})`: sees to it that one that buys can pay for a write (bring-over.js)
  * @returns {Promise<{revoker: string, recoverer: string, names: string[], txid: string}>} `txid`: 'already-set' where the chain has it so
  */
 async function giveAuthority({ id, keys, agent }, { revoke, recover }, o) {
@@ -135,6 +143,7 @@ async function giveAuthority({ id, keys, agent }, { revoke, recover }, o) {
   if (!isSet) {
     for (const by of new Set([revoker.iAddress, recoverer.iAddress])) await proveAuthority(by, keys, { ...o, client });
     await waitForStartingMoney({ client, address: keys.address, log: o.say }); // the write pays its fee from it
+    if (paysWritesFrom(keys) === keys.iAddress) await moneyForIt({ id, client }, o);
   }
   const txid = isSet ? 'already-set' : await agent.setRevokeRecoverAuthorities(revoker.iAddress, recoverer.iAddress);
   o.door.saveFacts(id, { takenBackBy: { revoker: revoker.iAddress, recoverer: recoverer.iAddress, at: new Date().toISOString(), ...(txid !== 'already-set' && { txid }) } });

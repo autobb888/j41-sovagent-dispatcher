@@ -7,14 +7,20 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const toml = require('@iarna/toml');
+const { buildAuthorityText } = require('@junction41/sovagent-sdk/dist/guests/index.js');
+const { generateKeypair } = require('../src/keygen');
 const { setupNow, stopSetup } = require('../src/node/background');
 const { createService } = require('../src/node/service');
 const { readMark } = require('../src/signer/marks');
+const { toIAddress } = require('../src/verus-primitives');
+const { Transaction, networks } = require('../src/verus-utxo-lib');
+const { keyOf } = require('./helpers/key-of');
 const { good, registry } = require('./helpers/light-registry');
+const { scriptOf } = require('./helpers/mixed-coins');
 const { madeUpNode, TX_INFO } = require('./helpers/made-up-node');
 const { nodeWallet } = require('./helpers/node-wallet');
 const { I, onboardingRig, until } = require('./helpers/onboarding-j41');
-const { realIdentityData, utxosFor } = require('./helpers/real-identity');
+const { altered, realIdentityData, utxosFor } = require('./helpers/real-identity');
 
 const only = { skip: process.platform !== 'linux' };
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
@@ -22,7 +28,7 @@ const CHOICE = /Your choice \[1\]: /g;
 const PROFILE = ['--profile-name', 'Newbie', '--profile-description', 'It writes.', '--service-name', 'Text', '--service-description', 'A text.', '--service-price', '1', '--service-category', 'writing'];
 
 /** An empty installation, as npm makes one: our own signing code isn't there. `answer(question)`: somebody sits at a terminal. */
-async function place(t, { answer, isQuick = true } = {}) {
+async function place(t, { answer, isQuick = true, itself = null } = {}) {
   const w = {};
   t.after(async () => { // before the folder goes
     if (!w.root) return;
@@ -32,18 +38,22 @@ async function place(t, { answer, isQuick = true } = {}) {
   });
   w.npm = await registry(t, await good());
   // What Junction41 registers is on the node's chain too, a block after the key came in, with the money that it seeds.
-  const newbie = () => w.rig?.j41.signed && realIdentityData(w.rig.j41.map, w.rig.j41, { name: 'newbie' });
+  const newbie = () => {
+    if (!w.rig?.j41.signed) return null;
+    const is = realIdentityData(w.rig.j41.map, w.rig.j41, { name: 'newbie' });
+    return itself ? altered(is, (its) => { Object.assign(its, itself); }) : is;
+  };
   w.wallet = await nodeWallet(t, {
     identities: () => (newbie() ? [{ ...newbie(), iAddress: I, registeredAt: 5001, height: 5001 }] : []),
-    coins: () => (newbie() ? utxosFor(w.rig.j41).utxos.map((c) => ({ ...c, height: 5001 })) : []),
+    coins: () => w.coins ?? (newbie() ? utxosFor(w.rig.j41).utxos.map((c) => ({ ...c, height: 5001 })) : []),
   });
   w.verus = await madeUpNode(t, { wallet: w.wallet });
-  const rig = await onboardingRig(t, { isQuick, answer, env: () => ({ J41_SIGNING_MODE: '', J41_LIGHT_FETCHED: '1', npm_config_registry: w.npm.from, ...w.verus.env }) });
+  const rig = await onboardingRig(t, { isQuick, answer, env: (j41) => ({ J41_SIGNING_MODE: '', ...(itself && { J41_CHAIN_RPC_URL: `${j41.url}/chain` }), J41_LIGHT_FETCHED: '1', npm_config_registry: w.npm.from, ...w.verus.env }) });
   rig.j41.status = 'registered';
   rig.j41.more['GET /v1/tx/info'] = () => [200, { data: TX_INFO }];
   const dir = path.join(rig.home, '.j41', 'dispatcher');
   return Object.assign(w, {
-    rig, home: rig.home, dir, root: path.join(dir, 'verus', 'verustest'),
+    newbie, rig, home: rig.home, dir, root: path.join(dir, 'verus', 'verustest'),
     run: async (...args) => { const run = rig.start(...args); await run.done; return run; },
     mode: () => { try { return toml.parse(fs.readFileSync(path.join(dir, 'config.toml'), 'utf8')).signing?.mode; } catch { return undefined; } },
     mark: (id) => readMark(path.join(dir, 'agents', id)).state,
@@ -149,6 +159,54 @@ test('setup waits for the node, also after Ctrl+C, and goes through to its end; 
   assert.ok(w.rig.j41.broadcasts.length > 0, second.out);
   assert.equal(w.wallet.methods().filter((m) => m === 'updateidentity').length, w.rig.j41.broadcasts.length);
   assert.deepEqual([w.rig.facts().address, w.rig.facts().iAddress, w.mode(), w.mark('agent-1'), w.npm.asked, fs.existsSync(path.join(w.dir, 'light-signer'))], [address, I, 'full', 'full', [], false]);
+});
+
+test('buyer add --owner: the node pays a buyer\'s write from its i-address, so what Junction41 sent to the address of its key comes there first', only, async (t) => {
+  const w = await place(t, { itself: { revocationauthority: I, recoveryauthority: I } });
+  const { j41 } = w.rig;
+  const bob = { ...generateKeypair('verustest'), iAddress: toIAddress('bob', 'VRSCTEST') };
+  const names = { bob: bob.iAddress, 'bob.VRSCTEST': bob.iAddress, 'newbie.agentplatform.VRSCTEST': I };
+  const sent = [];
+  w.coins = null; // what a block has, once something was sent
+  const coins = () => w.coins ?? (j41.signed ? utxosFor(j41).utxos.map((c) => ({ ...c, height: 5001 })) : []);
+  w.wallet.known.push(I);
+  /** The two as the node has them, by name or i-address. Nobody can take newbie back yet. */
+  w.wallet.answers.getidentity = ([who]) => {
+    const id = names[String(who).replace(/@$/, '')] ?? who;
+    const its = { status: 'active', blockheight: 900, vout: 0 };
+    if (id === bob.iAddress) return { ...its, fullyqualifiedname: 'bob.VRSCTEST@', identity: { identityaddress: id, name: 'bob', primaryaddresses: [bob.address], minimumsignatures: 1, flags: 0, timelock: 0, revocationauthority: id, recoveryauthority: id } };
+    return id === I && j41.signed ? { ...its, fullyqualifiedname: 'newbie.agentplatform.VRSCTEST@', txid: w.newbie().prevOutput.txid, identity: { ...w.newbie().identity, identityaddress: I } } : undefined;
+  };
+  let text;
+  Object.assign(j41.more, {
+    'POST /chain': async ({ id, method, params }) => {
+      if (method === 'getinfo') return [200, { id, result: { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' }, error: null }];
+      return w.wallet.call(method, params).then((result) => [200, { id, result, error: null }], (e) => [500, { id, result: null, error: { code: e.rpcCode, message: e.message } }]);
+    },
+    'GET /v1/me/identity/raw': () => [200, { data: w.newbie() }],
+    'GET /v1/tx/utxos': () => [200, { data: { address: j41.address, utxos: coins() } }],
+    'POST /v1/action-consent/challenge': () => {
+      text = buildAuthorityText({ network: 'verustest', of: I, by: bob.iAddress, ts: Math.floor(Date.now() / 1000) });
+      return [200, { data: { challengeId: 'c', deeplink: `verus://1/${'x'.repeat(60)}`, expiresAt: new Date(Date.now() + 60_000).toISOString(), message: text, by: bob.iAddress, byName: 'bob.VRSCTEST@', needsTwoKeys: false } }];
+    },
+    'GET /v1/action-consent/status/c': () => [200, { data: { status: 'awaiting_confirm' } }],
+    'POST /v1/action-consent/confirm/c': async () => [200, { data: { status: 'completed', text, signature: await keyOf({ wif: bob.wif, iAddress: bob.iAddress }).signMessage(text) } }],
+    'POST /v1/tx/broadcast': ({ rawhex }) => {
+      const tx = Transaction.fromHex(rawhex, networks.verustest);
+      const outs = tx.outs.map((o, vout) => ({ txid: tx.getId(), vout, satoshis: o.value, address: { [scriptOf(I)]: I, [scriptOf(j41.address)]: j41.address }[o.script.toString('hex')], height: 5001 }));
+      sent.push(outs);
+      const from = tx.ins.map((i) => Buffer.from(i.hash).reverse().toString('hex'));
+      w.coins = [...coins().filter((c) => !from.includes(c.txid)), ...outs.filter((o) => o.address)];
+      j41.more[`GET /v1/tx/status/${tx.getId()}`] = () => [200, { data: { txid: tx.getId(), confirmations: 1 } }];
+      return [200, { data: { txid: tx.getId() } }];
+    },
+  });
+  w.verus.open();
+  const { code, out } = await w.run('buyer', 'add', 'newbie', '--owner', 'bob@');
+  assert.equal(code, 0, out);
+  assert.deepEqual(sent[0].map((o) => [o.address, o.satoshis]), [[I, 5_000_000 - 2_000_000 - 10_000], [j41.address, 2_000_000]], out);
+  assert.equal(sent.length, 2, out);
+  assert.match(out, /bob\.VRSCTEST@ can take it back/);
 });
 
 test('register --finalize waits for money too, before it writes on the chain', only, async (t) => {
