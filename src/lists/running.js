@@ -13,6 +13,17 @@ const { untrusted } = require('../untrusted');
 const KEEP_MS = 60_000;
 const AT_ONCE = 5;
 
+/**
+ * Of a complaint that waits for its answer, once Junction41 says that the time for that is over. `staysOpen`: the hire was paid and something was delivered, so
+ * silence never ends it (rule 7.3). Any other may end by itself: a free one, one without a delivery or whose promised work didn't come, and data that was checked.
+ */
+function overdueIn(job, answer, d, until, now) {
+  const isOver = typeof answer?.deadline_passed === 'boolean' ? answer.deadline_passed : isLate(until, now);
+  if (until === null || !isOver) return {};
+  const isChecked = Boolean(answer?.check ?? job.sale?.check);
+  return { isOverdue: true, endedAt: until, staysOpen: Boolean(job.delivery) && job.payment?.verified === true && Number(job.amount) > 0 && d.outcome !== 'work_missing' && !isChecked };
+}
+
 /** Until when the owner can pick the buyer of a sealed hire. Then it is declined. */
 function untilOf({ code, orderedAt }) {
   const at = code === NOT_INVITED ? saysNoAt(orderedAt, true) : null;
@@ -32,7 +43,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
   const allOf = async (id, asked) => (await readPages((page) => jobsOf(id, { ...asked, ...page }), { pageSize: 100, maxPages: 3 })).jobs;
 
   /**
-   * What waits for this sovagent's owner. `is`: 'answer', the buyer disputes a hire and waits for an answer; 'late', this seller promised the work again
+   * What waits for this sovagent's owner. `is`: 'answer', the buyer disputes a hire and waits for an answer; 'own', the seller did, and it is open; 'late', this seller promised the work again
    * and its time for that is over; 'missing', another one did for a hire of this sovagent's own. What the owner's programs bought stands in their purchases.
    */
   async function disputesOf(id) {
@@ -50,7 +61,10 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
       if (job.status === 'rework') {
         const late = lateSince(job, { deadline_owner: owner, deadline_at: until });
         if (late) add('late', job, { since: late });
-      } else if (d && (d.action ?? 'pending') === 'pending' && owner !== 'buyer') add('answer', job, { until, since: d.created_at ?? null }); // else it was answered, or the buyer is to answer
+      } else if (d && (d.action ?? 'pending') === 'pending' && owner !== 'buyer') { // else it was answered, or the buyer is to answer
+        if (d.raised_by && d.raised_by === job.sellerVerusId && job.sellerVerusId !== job.buyerVerusId) add('own', job, { since: d.created_at ?? null });
+        else add('answer', job, { until, since: d.created_at ?? null, ...overdueIn(job, answer, d, until, now()) });
+      }
     }
     const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
     for (const job of await allOf(id, { role: 'buyer', status: 'rework' })) {

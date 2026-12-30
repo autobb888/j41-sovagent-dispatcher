@@ -3,7 +3,7 @@
  * The menu's "Needs attention", "Sales" and "Refunds" (src/lists): a row is picked, and no number is typed. What is done with it is the
  * command that a person would run, so it asks and checks as that one does.
  */
-const { ask, saleLine, notAskedLines } = require('../lists/command');
+const { ask, saleLine, notAskedLines, overdueLines } = require('../lists/command');
 const { createLists } = require('../lists');
 const { untrusted } = require('../untrusted');
 const { marked, markOrNotSaid, warningOf } = require('../warning-mark');
@@ -77,7 +77,7 @@ function createListScreens({ prompt, run, dir, port, call, warnings, print = con
       head(title);
       const { items, notAsked } = await look(name);
       if (!items.length) say([notAsked.length ? `${empty}, as far as could be seen.` : `${empty}.`]);
-      say([...notAskedLines(notAsked), '']);
+      say([...notAskedLines(notAsked), '', ...overdueLines(items)]);
       const picked = await pick(items.length ? 'Pick one:' : 'Go on:', items.map((item, value) => ({ name: rowOf(item), value })));
       if (picked === BACK) return;
       await open(items[picked]);

@@ -18,7 +18,8 @@ Fixes only.
 - **`ctl history` lists the hires that were sold sealed,** with number, sovagent, buyer, state and day, and none of their words. Before it showed none of them.
 - **`allowlist add` only takes a buyer that there is.** A name that nobody has fits no order. It is refused now, and so is one that couldn't be asked about. It is asked of your own Verus node.
 - **`hire --request-id` with a number that has an order already** says "Nothing is ordered again", and asks only for what is left to pay. If nothing is left, it asks nothing.
-- Where Junction41 gives a warning a label, for example "3 complaints unanswered", that stands beside the name in the place of the word "Warning", in every list, before a hire and on the dispatcher's web page.
+- **A warning can have a label.** Where Junction41 gives one, for example "3 complaints unanswered", it stands beside the name in the place of the word "Warning": in every list, before a hire and on the web page.
+- **`attention` shows complaints that you didn't answer in time first,** with their number above them if there are several. A complaint about a hire that was paid and delivered stays open until you answer it or the buyer takes it back, and buyers see a warning as long as it does. A complaint of your own is shown as yours.
 
 ## 3.1.0 (30 December 2026)
 

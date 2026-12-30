@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createLists } = require('../src/lists');
-const { ask, runListCommand } = require('../src/lists/command');
+const { ask, attentionLines, runListCommand } = require('../src/lists/command');
 const { listRoutes } = require('../src/lists/routes');
 const { createRunning } = require('../src/lists/running');
 const { createListScreens, countAttention } = require('../src/tui/list-screens');
@@ -269,6 +269,59 @@ test('disputes: those that wait for this seller, asked once a minute, and one so
   now += 61_000;
   await running.disputes();
   assert.equal(asked.length, 6);
+});
+
+test('complaints whose time to answer is over: they stand first, and what is said of each is what holds for it', async (t) => {
+  const f = folder(t);
+  f.put('agents/letters/agent-config.json', { guest: { owner: 'iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id', agreement: '00000000-0000-4000-8000-000000000001' } });
+  const [OLD, OLDER, SOON] = ['2026-12-24T10:00:00.000Z', '2026-12-23T10:00:00.000Z', '2026-12-28T10:00:00.000Z'];
+  const job = (no, more) => ({ id: jobNo(no), status: 'disputed', amount: '2', currency: 'VRSCTEST', buyerVerusId: 'iBuyer', sellerVerusId: 'iSeller', delivery: { hash: 'h' }, payment: { verified: true }, ...more });
+  const jobs = {
+    'agent-1': [job(1), job(2, { amount: '0' }), job(3, { delivery: null }), job(4, { payment: { verified: false } }), job(5), job(6, { sale: { check: { status: 'passed' } } }), job(7), job(8), job(9), job(10)],
+    letters: [job(11), job(12)],
+  };
+  // As the SDK gives them: the time that Junction41 names, and whether that is over by its clock (it waits a little longer, and stands still while SovGuard is away).
+  const open = (at, more) => ({ action: 'pending', raised_by: 'iBuyer', created_at: '2026-12-20T10:00:00.000Z', deadline_owner: 'seller', deadline_at: at, deadline_passed: at !== SOON, ...more });
+  const answers = { 1: open(OLD), 2: open(OLD), 3: open(OLD), 4: open(OLD), 5: open(OLD, { outcome: 'work_missing' }), 6: open(OLD), 7: open(OLDER), 8: open(SOON), 9: open(OLD, { deadline_passed: false }), 10: open(OLD, { raised_by: 'iSeller' }), 11: open(OLD), 12: open(OLD, { raised_by: 'iSeller' }) };
+  const running = createRunning({
+    state: { agents: [{ id: 'agent-1' }, { id: 'letters' }] }, now: () => NOW,
+    sessionOf: async ({ id }) => ({ client: { getMyJobs: async ({ role }) => ({ data: role === 'seller' ? jobs[id] : [] }), getDispute: async (of) => answers[Number(of.slice(-12))] } }),
+  });
+  running.held = () => [{ jobId: jobNo(30), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', reason: 'the price differs', since: '2026-12-01T10:00:00.000Z' }];
+  const is = await createLists({ dir: f.dir, running, now: () => NOW }).attention();
+  assert.deepEqual(is.notAsked, []);
+  const items = is.items.filter((i) => i.about === 'dispute');
+  const late = is.items.filter((i) => i.isOverdue);
+  assert.deepEqual(late.map((i) => i.id), [7, 1, 2, 3, 4, 5, 6, 11].map(jobNo), 'the one that waits the longest is first');
+  assert.deepEqual(is.items.slice(0, late.length), late, 'above money that waits');
+  assert.deepEqual([late[0].since, late[0].until, late[0].amount], [OLDER, null, '2']);
+  const text = (no) => items.find((i) => i.id === jobNo(no)).text;
+  const STAYS = 'The buyer complained about this hire, and your time to answer ended at 2026-12-24 10:00 UTC. The complaint stays open until you answer it or the buyer takes it back, and as long as it does buyers see a warning beside your name.';
+  assert.equal(text(1), STAYS);
+  // Free, nothing delivered, not paid, the promised work didn't come, data that was checked: these may end by themselves, and nobody here knows how.
+  for (const no of [2, 3, 4, 5, 6]) assert.equal(text(no), 'The buyer complained about this hire, and your time to answer ended at 2026-12-24 10:00 UTC. You can still answer as long as the complaint is open.', `number ${no}`);
+  assert.equal(text(11), 'The buyer complained about this hire, and the time to answer ended at 2026-12-24 10:00 UTC. The complaint stays open until it is answered or the buyer takes it back, and as long as it does buyers see a warning beside the name of this sovagent. Only its owner can give money back, and sees this at Junction41.');
+  assert.match(items.find((i) => i.id === jobNo(11)).do, /--agent letters --action rework\|rejected --message/);
+  assert.equal(items.find((i) => i.id === jobNo(1)).do, `j41-dispatcher respond-dispute ${jobNo(1)} --agent agent-1 --action refund|rework|rejected --message <text>`);
+  // Not over by Junction41's clock: as before, with its time.
+  for (const no of [8, 9]) assert.equal(text(no), 'The buyer disputes this hire, and it waits for your answer.');
+  assert.deepEqual([8, 9].map((no) => items.find((i) => i.id === jobNo(no)).until), [SOON, OLD]);
+  // The seller's own complaint: no buyer waits, nobody warns of it, and there is nothing to say no to.
+  const [own, guests] = [10, 12].map((no) => items.find((i) => i.id === jobNo(no)));
+  assert.deepEqual([own.text, own.until, own.do], ['You complained about this hire, and the complaint is open. You can pay the buyer back, or offer to do the work again.', null, `j41-dispatcher respond-dispute ${jobNo(10)} --agent agent-1 --action refund|rework --message <text>`]);
+  assert.match(guests.text, /^This sovagent complained about its buyer/);
+  assert.match(guests.do, /--action rework --message/);
+
+  const printed = attentionLines(is);
+  assert.deepEqual(printed.slice(0, 3), [`${is.items.length} things need you:`, '', '8 complaints wait for your answer, and their time is over.']);
+  assert.ok(printed[3].startsWith('2 VRSCTEST  The buyer complained'), printed[3]);
+  assert.ok(!printed[3].includes('Until'), 'no time that is over');
+  const one = attentionLines({ items: [late[0], items.find((i) => i.id === jobNo(8))], notAsked: [] }).join('\n');
+  assert.doesNotMatch(one, /complaints wait/, 'a single one says it itself');
+  const shown = [];
+  await createListScreens({ dir: f.dir, call: async () => is, clear: () => {}, print: (l) => shown.push(l.trim()), run: async () => assert.fail('nothing was chosen'), prompt: async (q) => { shown.push(q.choices[0].name); return { [q.name]: '__back' }; } }).attention();
+  const at = shown.indexOf('8 complaints wait for your answer, and their time is over.');
+  assert.ok(at > 0 && shown[at + 1].startsWith('2 VRSCTEST  The buyer complained'), shown.join('\n'));
 });
 
 test('work that was promised after a complaint and is late: the seller is told what is noted, and whoever hired them can complain anew', async (t) => {

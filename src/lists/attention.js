@@ -1,7 +1,8 @@
 'use strict';
 /**
  * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
- * data that is paid and not opened, wallets that are empty, VerusIDs that buy and that nobody can take back, and the Verus node. Money that waits comes first, then what has a deadline.
+ * data that is paid and not opened, wallets that are empty, VerusIDs that buy and that nobody can take back, and the Verus node. Complaints whose time to
+ * answer is over come first (`isOverdue`), then money that waits, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
  */
@@ -19,7 +20,7 @@ const { doorTime, junction41Number } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
 const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { NOT_REDONE, adviceFor } = require('../send-back');
-const { complainWith } = require('../promised-work');
+const { complainWith, dayOf } = require('../promised-work');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
@@ -211,7 +212,7 @@ function heldHires(list) {
 }
 
 /** What a dispute asks of whoever runs this sovagent: see running.js for `is`. `isGuest`: they run it for somebody else, who alone can give money back (hosting/commands.js). */
-function ofDispute({ is, jobId, agentId, isSealed }, isGuest) {
+function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen, endedAt }, isGuest) {
   if (is === 'late') {
     return {
       text: `The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn't get the work. That stands until you deliver it or ${isGuest ? 'its owner pays it back' : 'pay it back'}.`,
@@ -219,9 +220,21 @@ function ofDispute({ is, jobId, agentId, isSealed }, isGuest) {
     };
   }
   if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and it isn\'t there in time. You can complain anew.', do: complainWith(agentId, jobId) };
+  const answer = (...ways) => `j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action ${ways.filter((way) => way !== 'refund' || !isGuest).join('|')} --message <text>`;
+  if (is === 'own') {
+    return {
+      text: isGuest ? 'This sovagent complained about its buyer, and the complaint is open. You can offer to do the work again. Only its owner can give money back.' : 'You complained about this hire, and the complaint is open. You can pay the buyer back, or offer to do the work again.',
+      do: answer('refund', 'rework'),
+    };
+  }
+  const waits = `The buyer disputes this hire, and it waits for ${isGuest ? 'an answer.' : 'your answer.'}`;
+  const over = isOverdue && `The buyer complained about this hire, and ${isGuest ? 'the' : 'your'} time to answer ended at ${dayOf(new Date(endedAt).toISOString())}. ${staysOpen
+    ? `The complaint stays open until ${isGuest ? 'it is answered' : 'you answer it'} or the buyer takes it back, and as long as it does buyers see a warning beside ${isGuest ? 'the name of this sovagent' : 'your name'}.`
+    : 'You can still answer as long as the complaint is open.'}`;
   return {
-    text: `The buyer disputes this hire, and it waits for ${isGuest ? 'an answer. Only its owner can give money back, and sees this at Junction41.' : 'your answer.'}`,
-    do: `j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action ${isGuest ? '' : 'refund|'}rework|rejected --message <text>`,
+    ...(over && { isOverdue, until: null, since: endedAt }),
+    text: `${over || waits}${isGuest ? ' Only its owner can give money back, and sees this at Junction41.' : ''}`,
+    do: answer('refund', 'rework', 'rejected'),
   };
 }
 
@@ -233,7 +246,7 @@ const disputes = ({ items, notAsked }, agentsDir) => ({
 });
 
 const byDate = (a, b) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
-const order = (a, b) => (b.isMoney - a.isMoney) || byDate(a.until, b.until) || byDate(a.since, b.since) || (a.key < b.key ? -1 : 1);
+const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMoney - a.isMoney) || byDate(a.until, b.until) || byDate(a.since, b.since) || (a.key < b.key ? -1 : 1);
 
 /**
  * @param {object} o

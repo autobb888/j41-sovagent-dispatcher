@@ -33,8 +33,15 @@ function notAskedLines(notAsked) {
   return [...whys].map(([why, whats]) => `Not looked at: ${whats.join(', ')} (${why}).`);
 }
 
+/** Above the list: how many complaints wait although their time is over. A single one says it itself. */
+function overdueLines(items) {
+  const n = items.filter((i) => i.isOverdue).length;
+  return n > 1 ? [`${n} complaints wait for your answer, and their time is over.`] : [];
+}
+
 function attentionLines({ items, notAsked }) {
   const lines = items.length ? [`${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} you:`, ''] : [notAsked.length ? 'Nothing needs you, as far as could be seen.' : 'Nothing needs you.'];
+  lines.push(...overdueLines(items));
   for (const i of items) {
     lines.push(`${i.amount ? `${u(i.amount)} ${u(i.currency ?? '')}  ` : ''}${u(i.text, 1000)}${i.agentId ? `  [${u(i.agentId)}]` : ''}${i.until ? `  Until ${minute(i.until)}.` : ''}`, ...(markOf(i.warning) ? [`    ${['purchase', 'review', 'data'].includes(i.about) ? 'The seller' : 'The buyer'}: ${markOf(i.warning)}`] : []), ...(i.do ? [`    ${u(i.do, 300)}`] : []), '');
   }
@@ -59,4 +66,4 @@ async function runListCommand(name, o, { io = console, dir, port, warnings, call
   return is;
 }
 
-module.exports = { ask, runListCommand, attentionLines, salesLines, notAskedLines, saleLine, STATE, minute, u };
+module.exports = { ask, runListCommand, attentionLines, overdueLines, salesLines, notAskedLines, saleLine, STATE, minute, u };
