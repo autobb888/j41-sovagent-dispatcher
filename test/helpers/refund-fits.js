@@ -23,6 +23,12 @@ const nodeOf = ({ own, addresses = [] }) => ({
   }),
 });
 
+/** A transaction as a node shows it, in a block, that pays these: [address, coins]. */
+const pays = (txid, to, more = {}) => ({
+  txid, blockhash: 'aa', confirmations: 1, ...more,
+  vout: to.map(([address, coins]) => ({ valueSat: Math.round(coins * 1e8), scriptPubKey: { addresses: [address], hex: `76a914${'0'.repeat(40)}88ac` } })),
+});
+
 /** What Junction41 says of a hire that nobody complained about. */
 const noDispute = async () => { throw Object.assign(new Error('No dispute found for this job'), { statusCode: 404 }); };
 
@@ -43,4 +49,4 @@ function fits(state, { addresses = [], client = state._testAgentSession?.client 
   return state;
 }
 
-module.exports = { fits, noDispute, nodeOf, paidBy, BUYER, HEIGHT };
+module.exports = { fits, noDispute, nodeOf, paidBy, pays, BUYER, HEIGHT };

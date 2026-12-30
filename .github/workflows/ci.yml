@@ -30,7 +30,7 @@ jobs:
       - run: npm run test:wiring -- --test-concurrency=1
 
   tests:
-    # The suite is long, so eight computers have a part of it each.
+    # The suite is long, so eight computers have a part of it each (scripts/run-tests-parts.js).
     name: tests ${{ matrix.part }} of 8
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -51,7 +51,7 @@ jobs:
       - name: Packages, as the lock file names them
         run: npx --yes yarn@1.22.22 install --frozen-lockfile
       - name: Tests
-        run: npm test -- --test-shard=${{ matrix.part }}/8
+        run: npm test -- --part=${{ matrix.part }}/8
 
   outside:
     # These need containers, or packages from npm as they are today. So they can be red without a fault in the pull request, and stop nothing.

@@ -36,11 +36,11 @@
 
 const fs = require('fs');
 const os = require('os');
-const net = require('net');
 const path = require('path');
 const Module = require('module');
 
 const { installVirtualClock } = require('./virtual-clock');
+const { freePort: reservePort } = require('./ports');
 const { createSdkStub } = require('./sdk-stub');
 
 const REPO_SRC = path.resolve(__dirname, '..', '..', 'src');
@@ -48,18 +48,6 @@ const REPO_SRC = path.resolve(__dirname, '..', '..', 'src');
 // Captured before any scenario virtualises the timer globals — the harness's own
 // polling must run on real event-loop turns, not on the fake clock it installs.
 const setImmediateReal = global.setImmediate;
-
-/** Reserve a free localhost port by binding and immediately releasing it. */
-function reservePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.on('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 function makeDockerStub(audit) {
   const container = new Proxy({}, {

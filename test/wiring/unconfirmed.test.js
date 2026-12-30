@@ -44,7 +44,14 @@ test('a seller whose node never showed the payment ends the contract and sends n
   Object.assign(j.txs.get(contract.credited[0].txid), { confirmations: 10, blockhash: 'b'.repeat(64), blocktime: Math.floor(Date.now() / 1000) });
   const paid = await s.cli('refunds', 'approve', key, '--yes');
   assert.equal(j.broadcasts.length, before + 1, paid.out);
-  assert.equal(j.legs[0].refundTxid, j.broadcasts.at(-1).txid);
+  const { txid } = j.broadcasts.at(-1);
+  assert.equal(j.legs[0].refundTxid, undefined, 'Junction41 says that a block has it, and the node doesn\'t show that yet');
+  assert.match(paid.out, new RegExp(`Junction41 shows ${txid} in a block, and your Verus node doesn't, since`));
+  await s.cli('refunds', 'approve', key, '--yes');
+  assert.equal(j.broadcasts.length, before + 1);
+  Object.assign(j.txs.get(txid), { confirmations: 1, blockhash: 'c'.repeat(64) });
+  const noted = await s.cli('refunds', 'report', key, txid);
+  assert.equal(j.legs[0].refundTxid, txid, noted.out);
   await s.cli('refunds', 'approve', key, '--yes');
   assert.equal(j.broadcasts.length, before + 1);
 });

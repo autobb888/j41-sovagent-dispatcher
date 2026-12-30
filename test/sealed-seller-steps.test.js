@@ -1033,19 +1033,55 @@ test('what the buyer agreed to and hasn\'t paid yet is told to the worker too, a
 });
 
 test('a hire that ends while this side still goes through it is looked at once more, and not taken for seen', async (t) => {
-  let onNews = null;
-  const s = await createSellerScene(t, { helpers: { mayHire: () => false, handed: async () => {}, close: async () => {}, news: async () => { await onNews?.(); } } });
+  const s = await createSellerScene(t);
   const { job } = await s.hired();
-  const listed = async () => (await s.program.client.request('GET', '/v1/me/jobs?limit=100')).data[0];
-  let isDone = false;
-  onNews = async () => {
-    if (isDone) return;
-    isDone = true;
+  const [view] = (await s.program.client.request('GET', '/v1/me/jobs?limit=100')).data;
+  const { push } = s.worker.got;
+  s.worker.got.push = function heard(is) { // the worker is told of the pause, and meanwhile the hire ends: a list says so, while this pass isn't through
+    push.call(this, is);
+    if (is[1].what !== 'paused') return;
     job.status = 'completed';
-    s.program.seller.look(await listed()); // a list says so, while the pass before it isn't through
+    s.program.seller.look({ ...view, status: 'completed' });
   };
-  await s.program.seller.look(await listed(), { isForced: true });
-  assert.ok(isDone);
+  job.status = 'paused';
+  await s.program.seller.look({ ...view, status: 'paused' }); // one look, and none is forced: either would hide it
   for (let i = 0; i < 3; i++) await s.program.poll();
+  assert.deepEqual(s.worker.steps(), ['paused']);
   assert.ok(s.lines.some((line) => /over \(completed\)/.test(line)), s.lines.join('\n'));
+});
+
+test('a hire that ends while a look at it fails is looked at once more too, and doesn\'t wait until that look is made again', async (t) => {
+  const s = await createSellerScene(t);
+  const { job } = await s.hired();
+  const [view] = (await s.program.client.request('GET', '/v1/me/jobs?limit=100')).data;
+  let fails = 0;
+  s.j41.lie.answer = ({ method, path, stage }) => {
+    if (fails || method !== 'GET' || path !== `/v1/jobs/${job.id}` || stage !== 'before') return null;
+    fails += 1; // this look is lost, and meanwhile a list says that the hire is over
+    job.status = 'completed';
+    s.program.seller.look({ ...view, status: 'completed' });
+    return { status: 400, code: 'NOT_NOW' };
+  };
+  job.status = 'paused';
+  await s.program.seller.look({ ...view, status: 'paused' });
+  assert.equal(fails, 1);
+  for (let i = 0; i < 2; i++) await s.program.poll(); // the clock stands still
+  assert.ok(s.lines.some((line) => /over \(completed\)/.test(line)), s.lines.join('\n'));
+});
+
+test('a look that fails is made again after its wait, and not at each list that says the same', async (t) => {
+  const s = await createSellerScene(t);
+  const { job } = await s.hired();
+  let asked = 0;
+  s.j41.lie.answer = ({ method, path, stage }) => {
+    if (method !== 'GET' || path !== `/v1/jobs/${job.id}` || stage !== 'before') return null;
+    asked += 1;
+    return { status: 400, code: 'NOT_NOW' };
+  };
+  job.status = 'paused';
+  for (let i = 0; i < 3; i++) await s.program.poll(); // the clock stands still
+  assert.equal(asked, 1);
+  s.clock.at += 60 * MIN;
+  await s.program.poll();
+  assert.equal(asked, 2);
 });

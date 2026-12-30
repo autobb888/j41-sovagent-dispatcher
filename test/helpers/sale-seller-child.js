@@ -3,6 +3,7 @@
 // is on its disk, and ends when everything is done. It prints its events, and for how many ms at the most it did nothing
 // else. `killAt` {what, step?, when} kills it at a piece of work for the disk: 'before' the thread starts, 'during', or
 // 'after' it is gone.
+const fs = require('node:fs');
 const threads = require('node:worker_threads');
 
 const { killAt, jobs, disputed, ...world } = JSON.parse(process.argv[2]);
@@ -25,9 +26,11 @@ const { createSaleSeller } = require('../../src/dataset-sale-seller');
 const { sellerOptions } = require('./sale-world');
 
 const seller = createSaleSeller({ ...sellerOptions(world), bus: { emitEvent: (event, { why = '' }) => process.stdout.write(`${event} ${why}`.trim() + '\n') }, log: () => {} });
-let [last, longest] = [performance.now(), 0];
+/** Ms that this thread itself has worked: by the clock, a busy computer or a slow disk would count as work of the program. Only Linux says it. */
+const worked = () => { try { return Number(fs.readFileSync(`/proc/self/task/${process.pid}/schedstat`, 'utf8').split(' ')[0]) / 1e6; } catch { return performance.now(); } };
+let [last, longest] = [worked(), 0];
 setInterval(() => {
-  const time = performance.now();
+  const time = worked();
   longest = Math.max(longest, time - last);
   last = time;
 }, 1);

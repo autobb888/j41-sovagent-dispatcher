@@ -20,6 +20,7 @@ process.env.NODE_ENV = 'test';
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const SRC = path.join(__dirname, '..', 'src');
+const { freePort } = require('./helpers/ports');
 const control = require('../src/control');
 const sg = require('../src/steal-gate');
 
@@ -74,9 +75,6 @@ async function deadSocket(socketPath) {
   assert.ok(fs.existsSync(socketPath));
 }
 
-const freePort = () => new Promise((resolve) => {
-  const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
-});
 
 const fakeState = () => ({ agents: [], active: new Map(), available: [], queue: [], seen: new Set() });
 

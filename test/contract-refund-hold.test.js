@@ -88,7 +88,7 @@ function world({ legs = [leg()], records = [sold()], txs = [tx(PAID, 1)], node =
   w.state = () => ({
     agents: [{ id: 'agent-1', identity: 's@', iAddress: SELLER, address: PAY, wif: 'x' }], agentSessions: new Map(), chainSource: w.node,
     emitEvent: (t, d) => w.events.push({ t, d }),
-    _testAgentSession: { client, sendCurrency: async (to, amount) => { w.sends.push([to, amount]); return T(String.fromCharCode(96 + w.sends.length)); } },
+    _testAgentSession: { client, sendCurrency: async (to, amount) => { w.sends.push([to, amount]); const txid = T(String.fromCharCode(96 + w.sends.length)); w.node.txs?.set(txid, tx(txid, amount, { to })); return txid; } },
   });
   const saying = async (fn) => {
     const { log, error } = console;

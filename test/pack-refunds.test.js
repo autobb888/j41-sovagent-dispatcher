@@ -275,6 +275,9 @@ const LEDGER = path.join(DIR, 'pending-refunds.json');
 const ledger = () => (fs.existsSync(LEDGER) ? JSON.parse(fs.readFileSync(LEDGER, 'utf8')) : {});
 const no = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
 
+/** The seller's node shows this refund in a block, as Junction41 does. */
+const inBlock = (w, txid) => { w.node.txs.set(txid, { txid, blockhash: 'aa', confirmations: 1, vin: [], vout: [] }); return txid; };
+
 /** Junction41's list of what this seller owes, as its routes answer, and a wallet that writes down what it sends. */
 function dispatcher(w, rows) {
   const legs = new Map(rows.map((row) => [row.legId, row]));
@@ -296,7 +299,7 @@ function dispatcher(w, rows) {
   };
   const state = {
     agents: [{ ...w.agent, identity: 'pippin@', address: w.key.address, wif: w.key.wif }], agentSessions: new Map(), chainSource: w.node, packOrders: w.orders, emitEvent() {},
-    _testAgentSession: { client: { ...w.client, request, getTxStatus: async (txid) => ({ txid, confirmations: 1 }), getChainInfo: async () => ({ blockHeight: 5000 }) }, sendCurrency: async (to, amount) => { sends.push([to, amount]); return 'c'.repeat(64); } },
+    _testAgentSession: { client: { ...w.client, request, getTxStatus: async (txid) => ({ txid, confirmations: 1 }), getChainInfo: async () => ({ blockHeight: 5000 }) }, sendCurrency: async (to, amount) => { sends.push([to, amount]); return inBlock(w, 'c'.repeat(64)); } },
   };
   _resetDispatcherRateLimit(false);
   for (const file of [LEDGER, path.join(DIR, 'refunded-jobs.json'), path.join(DIR, 'stranded-reports.json')]) fs.rmSync(file, { force: true });
@@ -373,7 +376,7 @@ test('the part more than once in one transaction, through the list: two rounds a
   const rows = [row(2), row(3)];
   const d = dispatcher(w, rows);
   let n = 0;
-  d.state._testAgentSession.sendCurrency = async (to, amount) => { d.sends.push([to, amount]); return String(++n).padStart(64, '0'); };
+  d.state._testAgentSession.sendCurrency = async (to, amount) => { d.sends.push([to, amount]); return inBlock(w, String(++n).padStart(64, '0')); };
   await Promise.all([d.sweep(), d.sweep()]);
   const keys = rows.map((r) => strandedKey(r.legId));
   assert.deepEqual([Object.keys(ledger()).sort(), d.sends], [keys, []]);
@@ -393,7 +396,7 @@ test('Junction41 lists the paid output too: of two that are sent at the same mom
   assert.deepEqual([notes[0], typeof notes[1]], [null, 'string'], 'and the second one that is noted stays');
   const d = dispatcher(w, [row(0), row(2)]);
   let n = 0;
-  d.state._testAgentSession.sendCurrency = async (to, amount) => { d.sends.push([to, amount]); return String(++n).padStart(64, '0'); };
+  d.state._testAgentSession.sendCurrency = async (to, amount) => { d.sends.push([to, amount]); return inBlock(w, String(++n).padStart(64, '0')); };
   await d.sweep();
   const keys = [row(0), row(2)].map((r) => strandedKey(r.legId));
   await Promise.all(keys.map((key) => d.approve(key)));

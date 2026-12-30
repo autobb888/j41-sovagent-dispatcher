@@ -9,7 +9,6 @@
  */
 const fs = require('fs');
 const os = require('os');
-const net = require('net');
 const http = require('http');
 const path = require('path');
 const { createHash } = require('crypto');
@@ -17,6 +16,7 @@ const { spawn } = require('child_process');
 const { generateKeypair } = require('../../src/keygen');
 const { stopSetup } = require('../../src/node/background');
 const { createService } = require('../../src/node/service');
+const { freePorts } = require('./ports');
 const { newBuyer, signedJob, chainOf, BUYER } = require('./signed-hire');
 
 const SRC = path.resolve(__dirname, '..', '..', 'src');
@@ -35,14 +35,6 @@ async function until(what, fn, ms = 30000) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
     await new Promise((r) => setTimeout(r, 50));
   }
-}
-
-/** So many free ports, all held until the last one is found: one after the other may be the same number twice. */
-async function freePorts(count) {
-  const held = await Promise.all(Array.from({ length: count }, () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => resolve(s)); })));
-  const ports = held.map((s) => s.address().port);
-  await Promise.all(held.map((s) => new Promise((resolve) => { s.close(resolve); })));
-  return ports;
 }
 
 async function createStandin({ agents = [{ id: 'agent-1' }], maxConcurrent = 4, webhook = false, clockBehindMs = 0, docker = null, config = {}, toml = [] } = {}) {

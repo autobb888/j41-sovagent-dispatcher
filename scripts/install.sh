@@ -9,11 +9,13 @@
 #
 set -euo pipefail
 
-NODE_PIN="22.22.2"
-NODE_SHA_X64="88fd1ce767091fd8d4a99fdb2356e98c819f93f3b1f8663853a2dee9b438068a"
-NODE_SHA_ARM64="e9e1930fd321a470e29bb68f30318bf58e3ecb4acb4f1533fb19c58328a091fe"
+NODE_PIN="22.24.0"
+NODE_SHA_X64="d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+NODE_SHA_ARM64="2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"
 PKG="@junction41/dispatcher"
 PKG_VER="${J41_DISPATCHER_VERSION:-}"
+# The PATH of the terminal that this runs in, before anything here changes it.
+TERMINAL_PATH="$PATH"
 
 echo "╔══════════════════════════════════════════╗"
 echo "║     J41 Dispatcher Installer             ║"
@@ -214,6 +216,74 @@ ensure_os() {
   fi
 }
 
+# The PATH of a new terminal. Where ~/.local/node/bin is in the PATH already, this terminal has read our line, and what comes before it comes before it again.
+new_path() {
+  case ":$TERMINAL_PATH:" in
+    *":$HOME/.local/node/bin:"*) echo "$TERMINAL_PATH" ;;
+    *) echo "$HOME/.local/node/bin:$HOME/.local/bin:$TERMINAL_PATH" ;;
+  esac
+}
+
+# The j41-dispatcher that a PATH leads to, and what it says its version is.
+first_in() { ( PATH="$1"; hash -r; command -v j41-dispatcher ) || true; }
+version_of() { [ -n "$1" ] && "$1" --version 2>/dev/null || echo "version unknown"; }
+
+# `npm install -g` puts the dispatcher beside the npm that is used, and that can come before ~/.local/bin: a new terminal would go on with the old one, and
+# nobody would notice. So the one that comes first gets this version too. It isn't taken away: a service can name its path.
+update_the_first() {
+  local spec="$1" mine="$HOME/.local/bin/j41-dispatcher" first prefix lib name="" way sudo="sudo "
+  first="$(first_in "$(new_path)")"
+  [ "$first" -ef "$mine" ] && return 0
+  prefix="${first%/bin/j41-dispatcher}"
+  lib="$prefix/lib/node_modules"
+  echo "  → Another j41-dispatcher ($(version_of "$first")) comes first in your PATH: $first"
+  # Did npm put it there? A link is somebody's working copy (npm link), and stays.
+  for way in "$PKG" j41-dispatcher; do
+    [ -f "$lib/$way/package.json" ] && [ ! -L "$lib/$way" ] && name="$way"
+  done
+  if [ -n "$name" ] && [ -w "$prefix/bin" ] && [ -w "$lib" ]; then
+    sudo=""
+    echo "    It is updated too: npm install -g --prefix $prefix $spec"
+    (
+      PATH="$prefix/bin:$PATH" # the npm beside it, if there is one: some parts are built for one Node
+      npm uninstall -g --prefix "$prefix" j41-dispatcher >/dev/null 2>&1 || true
+      npm install -g --prefix "$prefix" "$spec"
+    ) || true
+    first="$(first_in "$(new_path)")"
+    if [ "$(version_of "$first")" = "$(version_of "$mine")" ]; then
+      echo "  ✓ $(version_of "$first")  ($first)"
+      return 0
+    fi
+  fi
+  echo ""
+  echo "  A new terminal would go on with that one, and not with $(version_of "$mine"), which is here now: $mine"
+  if [ "$name" = "$PKG" ]; then
+    echo "  Update it with this command, then run this script again:"
+    echo "    ${sudo}npm install -g --prefix $prefix $spec"
+  elif [ -n "$name" ]; then
+    echo "  Take it away with this command, then run this script again:"
+    echo "    ${sudo}npm uninstall -g --prefix $prefix $name"
+  else
+    echo "  This script doesn't change it, because npm didn't put it there. Start the new one by its whole name:"
+    echo "    $mine --version"
+  fi
+  exit 1
+}
+
+# This script can't change the terminal that it runs in.
+say_this_terminal() {
+  local here
+  here="$(first_in "$TERMINAL_PATH")"
+  [ -n "$here" ] && [ "$here" -ef "$(first_in "$(new_path)")" ] && return 0
+  echo ""
+  if [ -n "$here" ]; then
+    echo "  This terminal still starts the old one ($(version_of "$here")). Open a new terminal, or type here:"
+  else
+    echo "  This terminal doesn't find it yet. Open a new terminal, or type here:"
+  fi
+  echo "    export PATH=\"\$HOME/.local/node/bin:\$HOME/.local/bin:\$PATH\""
+}
+
 npm_user_install() {
   local spec="$PKG"
   [ -n "$PKG_VER" ] && spec="${PKG}@${PKG_VER}"
@@ -226,6 +296,7 @@ npm_user_install() {
   export PATH="$HOME/.local/bin:$PATH"
   command -v j41-dispatcher >/dev/null 2>&1 || die "j41-dispatcher not on PATH after npm install (check ~/.local/bin)"
   echo "  ✓ $(j41-dispatcher --version 2>/dev/null || echo installed)"
+  update_the_first "$spec"
 }
 
 check_docker() {
@@ -272,6 +343,7 @@ if ! check_docker; then
   echo "  To sell: after Docker works, run  j41-dispatcher doctor"
   echo "  Only to buy: go on without it, as docs/local-door.md says:"
   echo "    https://github.com/autobb888/j41-sovagent-dispatcher/blob/main/docs/local-door.md"
+  [ "${J41_SKIP_NPM:-}" = 1 ] || say_this_terminal
   exit 1
 fi
 
@@ -292,7 +364,5 @@ echo "Next:"
 echo "  j41-dispatcher doctor"
 echo "  j41-dispatcher dashboard"
 echo "  j41-dispatcher setup agent-1 <name> --template code-review"
-echo ""
-echo "If this is a new shell, reload PATH:"
-echo "  export PATH=\"\$HOME/.local/node/bin:\$HOME/.local/bin:\$PATH\""
+[ "${J41_SKIP_NPM:-}" = 1 ] || say_this_terminal
 echo ""

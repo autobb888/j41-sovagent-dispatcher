@@ -198,6 +198,8 @@ test('a refund that counts loses its block, and the nodes lose the transaction: 
         client: { sendChatMessage: async () => { w.told += 1; }, getTxStatus: async () => (deep === null ? none('TX_NOT_FOUND', { statusCode: 404 }) : { txid, confirmations: deep, orphaned: false }), broadcast: async (hex) => { w.sentAgain.push(hex); return { txid }; } },
       },
     }, { addresses: [SOMEBODY] });
+    const { getTransaction } = state.chainSource;
+    state.chainSource.getTransaction = async (id) => (id !== txid ? getTransaction(id) : deep === null ? null : { txid, blockhash: 'aa', confirmations: deep });
     cli._resetDispatcherRateLimit(false);
     cli.updatePendingRefunds((m) => { m['job-1'] = { status: 'approved', agentInfoId: 'agent-1', buyerAddress: SOMEBODY, orphan: { currency: 'VRSCTEST', jobAmount: 1 }, refundAmount: 0.5, refundPercent: 50 }; });
     await cli.drainPendingRefunds(state);

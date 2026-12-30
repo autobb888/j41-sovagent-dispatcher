@@ -7,8 +7,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const net = require('node:net');
-const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const DISP = process.env.DISP || path.join(__dirname, '..', '..', '..');
 const F = require('./fj41.js')(DISP);
@@ -16,25 +14,7 @@ const { testKey } = require(path.join(DISP, 'test/helpers/real-identity.js'));
 const { buildLocalCatalog } = require(path.join(DISP, 'src/datasets-cli.js'));
 const I = { model: 'iL8d9bavSDDCMTm8UDY2NrkbWCo5DDvvvH', buyer: 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km', data: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// W3 (M8): a port is one rig's until it closes, in every run on this machine: a file named after it is made first (made
-// once, whoever is first). The range is below the ports the system gives to outgoing connections. A file an hour old was
-// left by a run that was killed.
-// Not in os.tmpdir(): a run with a TMPDIR of its own would see nobody else's.
-const PORTS = path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'j41-wiring-ports');
-const [PORT_LOW, PORT_HIGH] = [20000, 32000];
-const free = (port) => new Promise((r) => { const s = net.createServer(); s.once('error', () => r(false)); s.listen(port, '127.0.0.1', () => s.close(() => r(true))); });
-async function freePort() {
-  fs.mkdirSync(PORTS, { recursive: true });
-  for (let i = 0; i < 2000; i += 1) {
-    const port = PORT_LOW + crypto.randomInt(PORT_HIGH - PORT_LOW);
-    const file = path.join(PORTS, String(port));
-    try { if (Date.now() - fs.statSync(file).mtimeMs > 3_600_000) fs.rmSync(file, { force: true }); } catch { /* not taken */ }
-    try { fs.writeFileSync(file, String(process.pid), { flag: 'wx' }); } catch { continue; }
-    if (await free(port)) return port; // one in use by something else stays marked: nobody asks for it again
-  }
-  throw new Error('no free port for the wiring rig');
-}
-const releasePorts = (ports) => { for (const p of ports) fs.rmSync(path.join(PORTS, String(p)), { force: true }); };
+const { freePort, releasePorts, PORTS } = require(path.join(DISP, 'test/helpers/ports'));
 /** One connection per call: a kept one would be the old process's after a restart. */
 const httpCall = (port, method, p, token, body) => new Promise((resolve, reject) => {
   const d = body === undefined ? null : JSON.stringify(body);

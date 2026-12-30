@@ -104,8 +104,8 @@ test('a program that isn\'t there: the start says so at once', { skip: !isUnix }
 });
 
 test('the unit of systemd: three starts an hour, a clean stop, and a path that can\'t become a command', () => {
-  const text = unitText({ root: '/home/a b/50%/"x"/$HOME\\', file: '/home/a b/verusd', args: ['-datadir=/home/a b/50%/$X'], env: { HOME: '/home/a b/50%' } });
-  for (const line of ['Restart=on-failure', 'StartLimitBurst=3', 'StartLimitIntervalSec=3600', 'WantedBy=default.target', 'UMask=0077', 'Environment="HOME=/home/a b/50%%"', 'ExecStart="/home/a b/verusd" "-datadir=/home/a b/50%%/$$X"']) {
+  const text = unitText({ root: '/home/u b/50%/"x"/$HOME\\', file: '/home/u b/verusd', args: ['-datadir=/home/u b/50%/$X'], env: { HOME: '/home/u b/50%' } });
+  for (const line of ['Restart=on-failure', 'StartLimitBurst=3', 'StartLimitIntervalSec=3600', 'WantedBy=default.target', 'UMask=0077', 'Environment="HOME=/home/u b/50%%"', 'ExecStart="/home/u b/verusd" "-datadir=/home/u b/50%%/$$X"']) {
     assert.ok(text.split('\n').includes(line), `${line}\n${text}`);
   }
   assert.throws(() => unitText({ root: '/a\nExecStart=/bin/sh', file: '/a', args: [], env: {} }), { code: 'NODE_SERVICE' });

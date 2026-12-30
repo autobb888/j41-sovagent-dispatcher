@@ -359,7 +359,7 @@ function program(s, entries) {
     agentSessions: new Map(), active: new Map(), emitEvent() {},
     chainSource: s.o.source,
     _testAgentSession: {
-      sendCurrency: async (to, amount) => { sends.push([to, amount]); return 'ab'.repeat(32); },
+      sendCurrency: async (to, amount) => { sends.push([to, amount]); const txid = 'ab'.repeat(32); s.txs[txid] = { txid, blockhash: 'aa', confirmations: 1, vin: [], vout: [] }; return txid; },
       client: { ...s.o.client, getTxStatus: async (txid) => ({ txid, confirmations: 1 }), getDispute: noDispute, getChainInfo: async () => ({ blockHeight: 5000 }), sendChatMessage: async () => {}, resolveNames: async () => ({}), request: async () => ({ data: [] }) },
     },
   };

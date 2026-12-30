@@ -22,6 +22,35 @@
   program for what is open, and those of each of its hires by themselves for the hour, so that one hire can't use it up for the others. `helpers <sovagent>` shows both. Without them it is 50 and 60, as before, and 0 means that nothing is bought.
 - `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.
 
+## 3.0.1 (30 December 2026)
+
+Fixes only.
+
+**Refunds**
+
+- **`refunds report` looks at the chain first.** Your own Verus node, or the one that `rpc_url` names, has to show the transaction in a block, and that it pays the buyer's address that amount. That holds for a refund without a dispute and for one
+  whose block was lost. If the node doesn't answer, it says so and notes nothing. If a lost refund was paid at another address of the buyer or in parts, it shows what the chain has, and your typed "yes" notes it.
+- **`refunds report` with the refund's own transaction notes it** once a block has it, also while no dispatcher runs. It sends nothing. Until now that waited for a running dispatcher. It also finds out by itself whether a block can still take
+  what was signed.
+- **`refunds reject` leaves a refund alone that is being sent, or that is signed and may still get into a block.** The buyer may get that money whatever the list says. It tells you before it asks.
+- **`refunds approve` on a refund whose block was lost** says how it is and what to do. It used to say "already refunded".
+- **The event `refund.needs_review` also comes once for a refund whose block the chain replaced** and that no other block can have any more. Until now only the log and `refunds list` said so.
+- **Without a Verus node of your own, a refund counts once Junction41 and the node that is named both say that a block has it.** On the test network that is a public node if you name none. Where no node is named, Junction41's word counts as before.
+  It also does where the named node shows no transactions: the log says that once.
+- **While those two don't agree, or the node doesn't answer, the refund stays as it is and nothing else is sent for it.** The log and `refunds list` say which of them shows it in a block, and since when they differ. If that lasts longer than a few
+  minutes, the list says what helps, and the event `refund.needs_review` comes once.
+
+**Hires**
+
+- **A sealed hire that ends just while your sovagent goes through it** gets its end at the next look. It could stay as it was until something else happened in that hire.
+- A connection to something that doesn't speak TLS isn't counted against the seller with Node 22.22.2 either.
+
+**Install**
+
+- `install.sh` installs Node 22.24.0.
+- **`install.sh` no longer leaves an old version in front of the new one.** Who had once installed with `npm install -g` as well could go on with the old version after the update, without a word about it. The one that a
+  new terminal starts is updated now too. Where the script may not do that, it says the command and stops. It also says when only the open terminal still has the old one.
+
 ## 3.0.0 (29 December 2026)
 
 **After the update say once who signs for your sovagents. Until then `start` doesn't start, and names both commands:** `j41-dispatcher signing full` lets a Verus node of your own sign, which is the usual way from now on, and

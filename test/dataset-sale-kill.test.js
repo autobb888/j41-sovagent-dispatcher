@@ -168,6 +168,7 @@ test('100 MB: the buyer can open them, and the program does other things meanwhi
   const { content: opened, proof, manifest } = await openSale(job);
   assert.deepEqual(checkContent({ terms: job.expected.terms, record: job.record, manifest, content: opened, proof }, hashes).failures, []);
   assert.equal(opened.length, content.length);
-  // 80 ms at the most when it was measured. Any work on all the bytes takes longer than this.
+  // Any work on all the bytes takes longer than this.
+  t.diagnostic(`the longest piece of work: ${longest} ms`);
   assert.ok(longest < 250, `${longest} ms`);
 });

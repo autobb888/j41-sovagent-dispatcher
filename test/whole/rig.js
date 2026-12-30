@@ -13,7 +13,6 @@
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
@@ -21,6 +20,7 @@ const DIR = process.env.J41_RIG_DIR || '/dev/shm/j41-rig';
 // This process loads parts of the dispatcher too. It must not find the real ~/.j41.
 process.env.HOME = path.join(DIR, 'h');
 fs.mkdirSync(process.env.HOME, { recursive: true });
+const { freePorts } = require('../helpers/ports');
 const { createBetween } = require('./between');
 const { createNames } = require('./names');
 const { createNode } = require('./node');
@@ -35,14 +35,6 @@ const HOUR = 3_600_000;
 const templateOf = (backend) => (backend === BACKEND ? TEMPLATE : `${TEMPLATE}_of_${crypto.createHash('sha256').update(backend).digest('hex').slice(0, 8)}`);
 
 const canRun = () => fs.existsSync(path.join(BACKEND, 'dist', 'index.js'));
-
-/** Free ports that differ: all are held until the last is known. */
-async function freePorts(count) {
-  const held = await Promise.all(Array.from({ length: count }, () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => resolve(s)); })));
-  const ports = held.map((s) => s.address().port);
-  await Promise.all(held.map((s) => new Promise((r) => { s.close(r); })));
-  return ports;
-}
 
 async function until(what, fn, ms = 90_000) {
   const end = performance.now() + ms;

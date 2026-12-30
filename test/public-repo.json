@@ -20,7 +20,7 @@
     "test/helpers/sealed-j41-buyer.js": 2,
     "test/helpers/sealed-j41-shown.js": 1,
     "test/helpers/sealed-j41-steps.js": 1,
-    "test/helpers/sealed-j41.js": 4,
+    "test/helpers/sealed-j41.js": 3,
     "test/inbox-batch-dispatch.test.js": 1,
     "test/inbox-recovery.test.js": 4,
     "test/mainnet-guard.test.js": 1,

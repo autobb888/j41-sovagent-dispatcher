@@ -77,11 +77,12 @@ Every upgrade, and 2.38.0 in particular (see [CHANGELOG.md](CHANGELOG.md)):
    container). Never run two versions on one `~/.j41`. A dispatcher older than 2.38.0 unlinks
    `control.sock` at exit without checking whose it is, so a new `start` can miss it and run
    beside it; the two then misjudge each other's locks, which is how a refund gets paid twice.
-2. Install the new version (`npm install -g @junction41/dispatcher`).
+2. Install the new version the way that you did it before: the install script again, or `npm install -g` with the same name (`@junction41/dispatcher`
+   or `j41-dispatcher`). Then `j41-dispatcher --version` has to say the new one.
 3. **Rebuild the job image**, before you start: `j41-dispatcher build-image`. The image says which
    dispatcher it was built from, and `start` refuses one of another version before anything goes
    online.
-4. **From 2.43.0 or older to 3.0.0: say once who signs,** `j41-dispatcher signing full` (a Verus node of your own, the usual way) or
+4. **From 2.43.0 or older to 3.0.0 or newer: say once who signs,** `j41-dispatcher signing full` (a Verus node of your own, the usual way) or
    `j41-dispatcher signing light` (our own code, as before). `start` doesn't start until then. If hires are open, take `signing light` first,
    start, and call `signing full` while it runs: see [Who signs](#who-signs-signing).
 5. `j41-dispatcher start`.
@@ -1647,19 +1648,33 @@ j41-dispatcher refunds unblock <job-id>   # clear an in-flight marker — only a
 ```
 
 **A refund on its way.** A refund counts once it is in a block: with a Verus node of
-your own that one says so, else J41. Until then `refunds list` says that it was sent and
-waits, and the same signed transaction goes out again at each round (every 5 minutes, while
-the dispatcher runs). There is nothing to do, and the buyer can't be paid twice by it. The
-buyer and J41 are told once a block has it. If no block can take it any more, `refunds list`
-says so and names `refunds unblock <id>`.
+your own that one says so. Without one J41 and the node that `rpc_url` names (on testnet a
+public one, if you name none) both have to say so. Where no node is named, or the named one shows
+no transactions, J41 alone does. Until then `refunds list` says that it was sent and waits, and the
+same signed transaction goes out again at each round (every 5 minutes, while the dispatcher runs).
+There is nothing to do, and the buyer can't be paid twice by it. From its signature on
+`refunds reject` can't take it back, unless no block can take it any more. The buyer and J41 are
+told once a block has it.
+
+If J41 and that node don't say the same, or the node doesn't answer, the refund stays as it is, and
+`refunds list` says which of them shows it in a block, and since when they differ. For a few minutes
+that is usual. If it lasts, the event `refund.needs_review` comes once, and the list says what helps:
+as a rule another Verus node as `rpc_url` under `[chain]`, and a new start of the dispatcher.
+
+If no block can take it any more, `refunds list` says so and names `refunds unblock <id>`. While no
+dispatcher runs, `refunds report <id> <txid>` with that same transaction notes it: it asks once, and
+sends nothing.
 
 The chain can still replace its newest blocks. So the signed transaction stays on disk, and
 the money that it needs is used for nothing else, until the refund is ten blocks deep. If its
 block is replaced and no other one has it, the same transaction goes out again at each round.
 `refunds list` says so, and the refund still counts. In the rare case that no block can take
 it any more, the list says that too. Then look on the chain whether the buyer has the money. If
-not, pay them yourself, then `refunds report <id> <txid>`. That notes it here. J41 keeps the
-first transaction.
+not, pay them yourself, then `refunds report <id> <txid>`. That notes it here, once a block has
+it and it pays the address of the refund the whole amount: the Verus node that this computer asks
+has to show that. If you paid at another address of the buyer, or in more than one transaction, name
+one of them: the command shows what the chain has and asks you. A typed "yes" notes it on your word,
+and `refunds list --all` says that it is your word. J41 keeps the first transaction.
 
 **A blocked send (an in-flight marker).** A send that failed in a way that cannot
 say whether it was broadcast is never retried by itself. Look at the buyer's address
@@ -1670,6 +1685,9 @@ on chain, then one of two things:
   recorded it the entry reads refunded and the block is lifted. While J41 answers
   "not yet" (the refund needs one confirmation) or refuses the transaction, the block
   stays, and a stranded txid is kept and reported again by itself.
+  J41 has nothing on file for a refund without a dispute, as after a breakdown. There the Verus
+  node that this computer asks has to show the transaction in a block, and that it pays that
+  address the whole amount. While that node doesn't answer, nothing is noted.
   If J41 refuses the transaction, the refund still counts as paid by you and is never sent by itself.
   `refunds approve <id>` at a terminal shows the refused transaction and asks before it sends another.
 - **It did not arrive:** `refunds unblock <id>`. The refund is **sent again** on the
@@ -1984,7 +2002,9 @@ Event types emitted in **both modes** (poll and webhook):
 - `node.away` — your own Verus node has been away for 5 minutes (the `message` says why). Your sovagents take no new hires and approved refunds wait until `node.back`
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
-  `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)
+  `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue). `needs_review` also comes once for a refund
+  that was sent, whose block the chain replaced, and that no other block can have any more, and once for a refund that J41 and the Verus node
+  that is asked here don't agree on for longer than a few minutes: the `reason` says what to do
 - `refund.held` — a refund that doesn't fit what the Verus node that this computer asks shows: no payment, or not the buyer's address; or one that may have been paid already
 - `contract.payment_unconfirmed` — a contract payment the Verus node that the seller's computer asks has not confirmed after 4 minutes:
   `side` is `seller` (you sold it) or `buyer` (your seller answers no calls for it; do not pay again)

@@ -57,6 +57,7 @@ const nodeCalled = (chain) => { const { url } = chain.describe(); return url ===
 
 /** What a person can do where the node of a chain source stays silent, for the end of a sentence. */
 const LOOK_AT = { own: 'see how your own Verus node is: j41-dispatcher node status. If it is off, start it: j41-dispatcher node start', other: 'look at rpc_url under [chain] in config.toml' };
+const OWN_NODE = LOOK_AT.own;
 const lookAt = (chain) => (chain?.describe?.()?.isOwn ? LOOK_AT.own : LOOK_AT.other);
 
 /** { ok: true, url } for an https URL, or http on a loopback host; else { ok: false, reason } (never echoing secrets). */
@@ -288,5 +289,5 @@ function createChainRpc({
 
 module.exports = {
   TESTNET_DEFAULT_RPC_URL, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES, RECHECK_MS, RPC_IDENTITY_NOT_FOUND, CHAINS,
-  chainRpcError, lookAt, nodeCalled, redactUrl, checkRpcUrl, resolveChainRpc, createChainRpc,
+  OWN_NODE, chainRpcError, lookAt, nodeCalled, redactUrl, checkRpcUrl, resolveChainRpc, createChainRpc,
 };

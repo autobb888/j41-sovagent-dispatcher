@@ -406,6 +406,12 @@ for (const [kind, data] of KINDS) {
   }
 }
 
+test('a plain HTTP port spoken to over TLS has another code in each OpenSSL, and nothing was sent under any of them', () => {
+  const { neverConnected } = require('../src/access-contract-buyer');
+  for (const code of ['ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_PACKET_LENGTH_TOO_LONG']) assert.equal(neverConnected(Object.assign(new TypeError('fetch failed'), { cause: { code } })), true, code);
+  assert.equal(neverConnected(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ERR_SSL_BAD_RECORD_TYPE' } })), false, 'comes only once the connection stands');
+});
+
 test('ruling 10: a connection reset after the request was written may have reached the seller: counted', async (t) => {
   const port = await listen(t, net.createServer((s) => { let n = 0; s.on('data', (b) => { n += b.length; if (n > 200) s.resetAndDestroy(); }); }));
   const { before, after } = await failing(t, true, (w) => session(w, new J41Client({ apiUrl: `http://127.0.0.1:${port}`, sessionToken: 'x', maxRetries: 1 })));

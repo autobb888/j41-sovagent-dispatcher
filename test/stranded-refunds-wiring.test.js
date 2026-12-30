@@ -7,7 +7,7 @@
 //   to the leg's pay address, after J41 confirms the leg is still owed by this dispatcher;
 //   the txid is reported to J41 until J41 records it.
 const test = require('node:test');
-const { nodeOf, HEIGHT } = require('./helpers/refund-fits');
+const { nodeOf, HEIGHT, pays } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -725,6 +725,10 @@ test('W25 (I-1): a dispute refund blocked in flight that landed: `refunds report
   assert.match(refunded(), /job-dispute-1/);
 
   // A refund with no dispute has no platform record: reportable only to resolve a blocked send.
+  // The seller's own look at the chain stands in for that.
+  await assert.rejects(() => refundsReport(state, 'job-crash-1', TX('d')), /pays \S+ nothing/);
+  assert.ok(readRefundInflight('job-crash-1'));
+  state.chainSource.getTransaction = async (txid) => pays(txid, [[BUYER_I, 2.5]]);
   const crash = await quiet(() => refundsReport(state, 'job-crash-1', TX('d')));
   assert.equal(crash.out.recorded, true);
   assert.equal(readRefundInflight('job-crash-1'), null);
@@ -1222,8 +1226,9 @@ const KEY_CL = `stranded:${LEG_CL.legId}`;
 
 test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-address, reported once across a restart, and announced on the bus', async () => {
   reset();
+  const noNode = () => ({ describe: () => ({ state: 'not_configured' }) });
   const j = fakeJ41([LEG_C, LEG_CL]); const sends = []; const state = makeState(j, sends);
-  state.chainSource = {}; // no node to ask: what one holds is in test/contract-refund-hold.test.js
+  state.chainSource = noNode(); // no node to ask: what one holds is in test/contract-refund-hold.test.js
   await quiet(() => sweepStrandedRefunds(state));
   const l = ledger();
   assert.deepEqual(Object.keys(l).sort(), [KEY_C, KEY_CL].sort());
@@ -1237,7 +1242,7 @@ test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-ad
   assert.deepEqual(j.calls.filter((c) => c.path === '/v1/me/stranded-refunds/claim').map((c) => c.body.legId).sort(), [LEG_C.legId, LEG_CL.legId].sort());
 
   const restarted = makeState(j, sends); // a restart: a new process over the same files
-  restarted.chainSource = {};
+  restarted.chainSource = noNode();
   await quiet(() => sweepStrandedRefunds(restarted));
   assert.deepEqual(Object.keys(ledger()).sort(), [KEY_C, KEY_CL].sort(), 'nothing filed twice');
 
@@ -1251,7 +1256,7 @@ test('W41 (1C Task 8, I14): a contract leg is claimed, paid to the buyer\'s i-ad
 
   _resetDispatcherRateLimit(false);
   const again = makeState(j, sends);
-  again.chainSource = {};
+  again.chainSource = noNode();
   await quiet(() => refundsApprove(again, KEY_C, { yes: true }));
   await quiet(() => sweepStrandedRefunds(again));
   assert.equal(sends.length, 1, 'one contract leg, one refund');
