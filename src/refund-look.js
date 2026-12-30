@@ -17,10 +17,10 @@ const inWords = (sats) => (sats / COIN).toFixed(8).replace(/\.?0+$/, '');
  * @param {object} o - `txid`: in small letters, `to` and `amount`: what the refund is, `coin`: its name
  * @param {number} o.taken - what this transaction pays of other things that are noted here, in coins. NaN where nobody can say how much
  * @param {object} source - the chain source (access-contract-keycheck.js)
- * @throws where it isn't so, or nobody can say, with the words for the person
+ * @throws where it isn't so, or nobody can say, with the words for the person. `sees`: a block has it, and it doesn't fit, which a person may know better
  */
 async function lookAtRefund({ txid, to, amount, coin, taken }, source) {
-  const no = (why, then = '') => new Error(`${why}. Nothing was noted.${then && ` ${then}`}`);
+  const no = (why, then = '', more = {}) => Object.assign(new Error(`${why}. Nothing was noted.${then && ` ${then}`}`), more);
   const NAME_ONE = 'Name one that does, as rpc_url under [chain] in config.toml, then run this again';
   if (!isOwn(coin)) throw no(`This refund is ${untrusted(amount, 40)} ${untrusted(coin, 60)}, and only payments in the chain's own coin can be looked at here`);
   if (source.describe().state === 'not_configured') throw no(`No Verus node is named that could look whether ${txid} is this refund`, NAME_ONE);
@@ -33,7 +33,11 @@ async function lookAtRefund({ txid, to, amount, coin, taken }, source) {
   if (tx?.txid !== txid) throw no(`${node[0].toUpperCase()}${node.slice(1)} doesn't know ${txid}`, 'If it was sent just now, run this again once a block has it');
   if (!(tx.confirmations > 0)) throw no(`No block has ${txid} yet`, 'Run this again once one has it. One comes about every minute');
   const [pays, is] = [Number(satsTo(tx, to)), Math.round(Number(amount) * COIN)];
-  if (!(is > 0 && pays >= is)) throw no(`${txid} pays ${untrusted(to, 60)} ${pays ? `${inWords(pays)} ${coin}` : 'nothing'}, and this refund is ${untrusted(amount, 40)} ${coin}`);
+  if (!(is > 0 && pays >= is)) {
+    const sees = `${txid} pays ${untrusted(to, 60)} ${pays ? `${inWords(pays)} ${coin}` : 'nothing'}, and this refund is ${untrusted(amount, 40)} ${coin}`;
+    if (taken !== 0) throw no(`${txid} is noted here for something else already, and ${sees}`);
+    throw no(sees, '', { sees });
+  }
   if (!(pays - Math.round(taken * COIN) >= is)) throw no(`${txid} is noted here for something else already, and what is left of it isn't ${untrusted(amount, 40)} ${coin}`);
 }
 

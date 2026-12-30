@@ -449,6 +449,94 @@ test('its block was replaced, and no other one can have it any more: that is sai
   assert.deepEqual([r.signed, r.sentAgain.length], [1, 1], 'and nothing is sent');
 });
 
+test('a lost refund that was paid at another address or in two parts: what the chain shows is said, and the person\'s typed yes ends it', async (t) => {
+  const theirs = 'ab'.repeat(32);
+  const isOver = { goneAt: 1, isOver: true };
+  for (const [jobId, to, sees, inQueue] of [
+    ['job-word-1', [['RAnotherOfTheBuyer', 1]], `${theirs} pays iBuyerTest nothing, and this refund is 1 VRSC`, true],
+    ['job-word-2', [['iBuyerTest', 0.4]], `${theirs} pays iBuyerTest 0.4 VRSC, and this refund is 1 VRSC`, false],
+  ]) {
+    const r = refund(t, jobId, async () => TXID, []);
+    r.is = IN_A_BLOCK;
+    await r.round();
+    r.is = null;
+    const kept = JSON.parse(fs.readFileSync(KEPT(jobId), 'utf8'));
+    const keep = (more) => fs.writeFileSync(KEPT(jobId), JSON.stringify({ ...kept, ...more }));
+    keep(isOver);
+    if (!inQueue) cli.updatePendingRefunds((m) => { delete m[jobId]; });
+    r.chain[theirs] = pays(theirs, to);
+    const asked = [];
+    const report = (yes) => cli.refundsReport(r.state, jobId, theirs, undefined, yes === undefined ? {} : { confirmPaid: async (is) => { asked.push(is); return yes; } });
+    for (const yes of [undefined, false]) {
+      await assert.rejects(() => report(yes), (e) => e.message === `${sees}. Nothing was noted.`, String(yes));
+      assert.equal(r.listed().state, 'lost');
+    }
+    assert.deepEqual(asked, [sees]);
+    for (const [is, words] of notYet(theirs).filter(([is]) => !(is?.vout && is.confirmations > 0))) { // nobody saw it in a block: then no yes counts
+      r.chain[theirs] = is;
+      await assert.rejects(() => report(true), words, String(words));
+    }
+    assert.equal(asked.length, 1);
+    r.chain[theirs] = pays(theirs, to);
+    keep({ goneAt: 1 });
+    await assert.rejects(() => report(true), /it may still confirm/, 'a block may still take the first one, so nobody is asked');
+    keep(isOver);
+    const other = (more) => cli.updatePendingRefunds((m) => { if (more) m['job-first'] = { status: 'refunded', agentInfoId: 'agent-1', refundAmount: 0.4, refundTxid: theirs, ...more }; else delete m['job-first']; });
+    other({ buyerAddress: 'iBuyerTest' });
+    await assert.rejects(() => report(true), /is noted here for something else already/);
+    assert.equal(asked.length, 1, 'it is the refund of another hire');
+    other(null);
+
+    r.said = '';
+    assert.deepEqual(await report(true), { recorded: true });
+    assert.match(r.said, new RegExp(`${theirs} is noted as the refund of ${jobId}, because you say so`));
+    assert.deepEqual([r.listed(), fs.existsSync(KEPT(jobId)), r.signed, r.sentAgain], [undefined, false, 1, []]);
+    const note = cli.loadPendingRefunds()[jobId];
+    assert.deepEqual([note.status, note.refundTxid, note.replacedRefundTxid, note.onYourWord.sees, note.refundAmount, note.buyerAddress], ['refunded', theirs, TXID, sees, 1, 'iBuyerTest']);
+    const { state, text } = collect({ dir: DIR, all: true }).items.find(({ key }) => key === jobId);
+    assert.deepEqual([state, text], ['refunded', `You said that the buyer was paid with ${theirs}. What the chain shows: ${sees}.`]);
+    await r.round();
+    assert.deepEqual([r.signed, r.sentAgain], [1, []]);
+  }
+});
+
+test('the command shows what the chain has, and notes it only for a typed "yes" at a terminal', async (t) => {
+  const theirs = 'ab'.repeat(32);
+  const r = refund(t, 'job-types', async () => TXID, []);
+  r.is = IN_A_BLOCK;
+  await r.round();
+  fs.writeFileSync(KEPT('job-types'), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT('job-types'), 'utf8')), goneAt: 1, isOver: true }));
+  const node = require('node:http').createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const { id, method } = JSON.parse(body);
+    const result = method === 'getinfo' ? { name: 'VRSCTEST', testnet: true, chainid: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', blocks: 5000 } : pays(theirs, [['RAnotherOfTheBuyer', 1]]);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ id, result, error: null }));
+  });
+  await new Promise((ready) => { node.listen(0, '127.0.0.1', ready); });
+  const config = path.join(DIR, 'config.toml');
+  fs.writeFileSync(config, `[chain]\nrpc_url = "http://127.0.0.1:${node.address().port}"\n`);
+  const terminal = path.join(HOME, 'terminal.js');
+  fs.writeFileSync(terminal, 'process.stdin.isTTY = true;');
+  t.after(() => { node.closeAllConnections(); node.close(); fs.rmSync(config); });
+  const types = (typed) => new Promise((resolve, reject) => {
+    const child = require('node:child_process').spawn(process.execPath, [...(typed === null ? [] : ['-r', terminal]), path.join(__dirname, '..', 'src', 'cli.js'), 'refunds', 'report', 'job-types', theirs], { env: { ...process.env, HOME, NODE_ENV: 'production' }, timeout: 60_000 });
+    let out = '';
+    for (const from of [child.stdout, child.stderr]) from.on('data', (c) => { out += c; });
+    child.on('error', reject).on('close', (code) => resolve({ code, out }));
+    child.stdin.end(typed === null ? '' : `${typed}\n`);
+  });
+  for (const [typed, code, words] of [[null, 2, /needs a terminal to confirm/], ['y', 1, /pays iBuyerTest nothing, and this refund is 1 VRSC\. Nothing was noted\./], ['yes', 0, /because you say so/]]) {
+    assert.equal(r.listed().state, 'lost');
+    const is = await types(typed);
+    assert.equal(is.code, code, is.out);
+    assert.match(is.out, /What the chain shows: (ab){32} pays iBuyerTest nothing, and this refund is 1 VRSC\.[^]*Only you can know/);
+    assert.match(is.out, words);
+  }
+  assert.equal(r.listed(), undefined);
+});
+
 test('a blocked send, and the seller names what paid the buyer: it is noted once a block has it and it pays this address the whole amount', async (t) => {
   const theirs = 'cd'.repeat(32);
   const r = refund(t, 'job-named', async () => { throw Object.assign(new Error('socket hang up'), { broadcastAmbiguous: true }); });

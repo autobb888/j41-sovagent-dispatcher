@@ -1619,7 +1619,9 @@ block is replaced and no other one has it, the same transaction goes out again a
 it any more, the list says that too. Then look on the chain whether the buyer has the money. If
 not, pay them yourself, then `refunds report <id> <txid>`. That notes it here, once a block has
 it and it pays the address of the refund the whole amount: the Verus node that this computer asks
-has to show that. J41 keeps the first transaction.
+has to show that. If you paid at another address of the buyer, or in more than one transaction, name
+one of them: the command shows what the chain has and asks you. A typed "yes" notes it on your word,
+and `refunds list --all` says that it is your word. J41 keeps the first transaction.
 
 **A blocked send (an in-flight marker).** A send that failed in a way that cannot
 say whether it was broadcast is never retried by itself. Look at the buyer's address

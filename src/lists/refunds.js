@@ -82,7 +82,7 @@ const run = (what) => `j41-dispatcher refunds ${what}`;
 const said = (v, most = 300) => untrusted(v ?? '', most);
 
 /** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
-function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isAtOwnNode, isOver, spentAt, owner, isCounted } = {}) {
+function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isAtOwnNode, isOver, spentAt, owner, isCounted, sees } = {}) {
   switch (state) {
     case 'blocked': return isOver ? { isYours: true, text: `It was signed as ${txid}, and that one can't be mined any more, so it isn't sent again. Unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`), or: run(`report ${key} <txid>`) }
       : spentAt ? { isYours: true, text: `Something else spent the money that ${txid} was to pay with, so that one can't go through. From block ${spentAt + DEAD_AFTER_BLOCKS} on (one comes about every minute) unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`) }
@@ -102,7 +102,7 @@ function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isAtOwnNode
     case 'not_recorded': return { isYours: false, text: `It was sent as ${said(txid, 64)}, and Junction41 hasn't noted that yet. It is told again by itself.`, do: null };
     case 'not_found': return { isYours: true, text: `It was sent as ${said(txid, 64)}, and Junction41 still hasn't noted that. Look for the transaction on the chain: if it isn't there, the buyer wasn't paid. Then pay them, and report that transaction.`, do: run(`report ${key} <txid>`) };
     case 'not_accepted': return { isYours: true, text: `It was paid as ${said(txid, 64)}, and Junction41 doesn't take that as this refund (${said(reason)}). Look at the transaction, and report the right one.`, do: run(`report ${key} <txid>`), ...(isByHand && { or: run(`approve ${key}`) }) };
-    default: return { isYours: false, text: state === 'refunded' ? 'It was sent.' : state === 'rejected' ? `You said no.${reason ? ` ${said(reason)}` : ''}` : 'This program doesn\'t know this state.', do: null };
+    default: return { isYours: false, text: state === 'refunded' ? (sees ? `You said that the buyer was paid with ${said(txid, 64)}. What the chain shows: ${said(sees)}.` : 'It was sent.') : state === 'rejected' ? `You said no.${reason ? ` ${said(reason)}` : ''}` : 'This program doesn\'t know this state.', do: null };
   }
 }
 
@@ -139,7 +139,7 @@ function collect({ dir, all = false }) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
     items.push(itemOf(e.jobId, marker ? (e.status === 'approved' && isOnItsWay(marker) ? 'on_its_way' : 'blocked') : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
       jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: txidIn(marker) ?? e.refundTxid,
-    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker), isKept: Boolean(marker?.rawhex), isAtOwnNode: marker?.isAtOwnNode, isOver: Boolean(marker?.isOver), spentAt: marker?.spentAt, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker) ?? e.refundTxid, sees: e.onYourWord?.sees, isKept: Boolean(marker?.rawhex), isAtOwnNode: marker?.isAtOwnNode, isOver: Boolean(marker?.isOver), spentAt: marker?.spentAt, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
   }
   items.push(...lost);
   for (const key of markersWithout(dir, isBlocked)) {

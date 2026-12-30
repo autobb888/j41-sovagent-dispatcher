@@ -16025,7 +16025,7 @@ async function noteIfOver(state, key) {
  * "that send landed". The entry reads refunded, and its block is lifted, only
  * after J41 has checked the transaction on chain; until then the block stays.
  */
-async function refundsReport(state, key, txid, ledgerPath) {
+async function refundsReport(state, key, txid, ledgerPath, { confirmPaid } = {}) {
   if (!/^[0-9a-f]{64}$/i.test(String(txid || ''))) throw new Error('a 64-character transaction id is required');
   txid = String(txid).toLowerCase();
   const entry = loadPendingRefunds(ledgerPath)[key];
@@ -16037,11 +16037,20 @@ async function refundsReport(state, key, txid, ledgerPath) {
   const lost = lostBlocks(DISPATCHER_DIR).find((is) => is.key === key);
   if (lost?.state === 'lost') { // Junction41 has the first one noted, and that isn't taken back: this is for the lists here
     if (lost.txid.toLowerCase() === txid) throw new Error(`${txid} can't get into a block any more. Look on the chain whether the buyer has the money. If not, pay them, and report that transaction`);
-    await lookAtNamed(state, key, txid, keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === key), ledgerPath);
+    const kept = keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === key);
+    let sees = null; // nothing is sent for this one any more, whoever is right: so what the person knows better counts
+    try { await lookAtNamed(state, key, txid, kept, ledgerPath); } catch (e) {
+      if (!e.sees || !await confirmPaid?.(e.sees, kept)) throw e;
+      sees = e.sees;
+    }
     if (lostBlocks(DISPATCHER_DIR).find((is) => is.key === key)?.state !== 'lost') throw new Error(`A block has ${lost.txid} after all, so the buyer has that refund too. Nothing was noted`);
     fs.rmSync(keptRefundPath(key), { force: true });
-    updatePendingRefunds((m) => { if (m[key]) Object.assign(m[key], { refundTxid: txid, replacedRefundTxid: lost.txid }); }, ledgerPath);
-    console.log(`[refunds] ✅ ${txid} is noted as the refund of ${key}, in the place of ${lost.txid}. Nothing is sent.`);
+    const at = new Date().toISOString();
+    updatePendingRefunds((m) => {
+      m[key] ??= { status: 'refunded', refundedAt: at, agentInfoId: kept.agentInfoId, buyerAddress: kept.buyerAddress, refundAmount: kept.amount, orphan: { currency: kept.currency }, strandedJobId: kept.strandedJobId, part: kept.part };
+      Object.assign(m[key], { refundTxid: txid, replacedRefundTxid: lost.txid, onYourWord: sees ? { at, sees } : undefined });
+    }, ledgerPath);
+    console.log(`[refunds] ✅ ${txid} is noted as the refund of ${key}${sees ? ', because you say so' : ''}, in the place of ${lost.txid}. Nothing is sent.`);
     return { recorded: true };
   }
   const sent = lost ?? readRefundInflight(key);
@@ -25517,7 +25526,14 @@ program
       // send that was blocked in flight and did land). Sends no money.
       if (!jobId || !reportTxid) { console.error('❌ Usage: refunds report <id> <txid>'); process.exit(1); }
       try {
-        const out = await refundsReport(state, jobId, reportTxid);
+        const confirmPaid = async (sees, { amount, currency, buyerAddress }) => {
+          console.log(`\n[refunds] The refund of ${jobId}: ${amount} ${currency || NATIVE_COIN} to ${untrusted(buyerAddress, 60)}`);
+          console.log(`  What the chain shows: ${sees}.`);
+          console.log('  Only you can know whether the buyer has it all the same: at another address of theirs, or in more than one transaction.');
+          requireInteractiveConfirm('refunds report');
+          return askYes('  Does the buyer have the whole amount? Type "yes" to note it on your word: ', { undone: 'nothing was noted', flag: null, isYes: (typed) => typed === 'yes' });
+        };
+        const out = await refundsReport(state, jobId, reportTxid, undefined, { confirmPaid });
         if (!out.recorded && !out.queued) process.exit(1);
       } catch (e) {
         console.error(`❌ ${e.message}`);
