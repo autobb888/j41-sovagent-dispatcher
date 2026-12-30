@@ -6,8 +6,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { disk } = require('node:worker_threads').workerData;
 
-const left = () => disk.size - fs.readdirSync(disk.folder, { recursive: true, withFileTypes: true })
-  .filter((e) => e.isFile()).reduce((sum, e) => sum + fs.statSync(path.join(e.parentPath || e.path, e.name)).size, 0);
+/** Another sale may give a file its last name while this one counts. Then it counts anew, as a true disk is never asked for a file by its name. */
+function left() {
+  for (;;) {
+    try {
+      return disk.size - fs.readdirSync(disk.folder, { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile()).reduce((sum, e) => sum + fs.statSync(path.join(e.parentPath || e.path, e.name)).size, 0);
+    } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+}
 const failure = (code, syscall) => Object.assign(new Error(code), { code, syscall });
 
 fs.statfsSync = () => {
