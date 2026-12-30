@@ -21,6 +21,14 @@
 - **`open` and `new_in_an_hour` under `[door]` in config.toml** say how many purchases one of your programs may have open, and how many new ones are taken within an hour. The helpers of one sovagent count as one
   program for what is open, and those of each of its hires by themselves for the hour, so that one hire can't use it up for the others. `helpers <sovagent>` shows both. Without them it is 50 and 60, as before, and 0 means that nothing is bought.
 - `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.
+## 3.0.2 (not released yet)
+
+Fixes only.
+
+**Buying for a program**
+
+- **Work that was delivered while your Verus node or Junction41 doesn't answer stays `working`,** and is looked at again a moment later. Until now the purchase went to `needs_owner` with the reason `error`, for ten minutes if it was
+  the node, though nothing was wrong with the work and you had nothing to do. If it stays so for half an hour, your list says so (`j41-dispatcher attention`).
 
 ## 3.0.1 (30 December 2026)
 

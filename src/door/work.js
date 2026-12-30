@@ -37,9 +37,12 @@ const DAY_MS = 24 * 3600_000;
 /** They do it again, and until when isn't known yet. */
 const REDO = { from: null, isOver: false, isOwners: false };
 
+const NO_LINE = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG']);
 /** Nobody could be asked: the same again later. Every other failure is an answer. */
 /** A revoked identity is an answer too, though Junction41 says it where it says that nobody is signed in. */
-const isAway = (e) => e.code !== 'IDENTITY_REVOKED' && (e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || (e.name !== 'HireError' && fateOf(e) === 'later'));
+const isAway = (e) => e.code !== 'IDENTITY_REVOKED' && (e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || ((e.name !== 'HireError' || NO_LINE.has(e.code)) && fateOf(e) === 'later'));
+/** Of a delivery that isn't here: nobody could check it or give its files just now. That says nothing about the work, and it isn't its owner's to mend. What this disk refuses is. */
+const isOnItsWay = (no) => no.retryable === true || (no instanceof Error && !no.syscall && isAway(no));
 const away = (e) => callError('junction41_away', 'Junction41, or the Verus node, can\'t be asked just now. Nothing was kept. Ask again with the same key.', { retryAfter: Math.ceil((e.laterMs ?? 30_000) / 1000), ...(e.code ? { cause: String(e.code) } : {}) });
 
 /**
@@ -263,16 +266,13 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
     // No news comes when the seller's time is over, and it may begin with a payment.
     let again = !next.redo || next.redo.isOver ? undefined : next.redo.from === null ? HOUR_AGAIN_MS : Math.min(DAY_MS, Math.max(0, Date.parse(next.redo.from) - now()) + 500);
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
-      if (is.delivery.code) {
-        next = { ...next, state: next.state === 'delivered' ? 'needs_owner' : next.state, reason: reasonOf(is.delivery), cause: is.delivery.code };
-        again = OWNER_AGAIN_MS;
-      } else {
-        const no = await saveFiles(p, is.delivery, hire);
-        if (no) { // it isn't the program's to accept before its files are here
-          next = { ...next, state: next.state === 'delivered' ? 'needs_owner' : next.state, reason: reasonOf(no), cause: no.code };
-          again = isAway(no) ? WALLET_AGAIN_MS : OWNER_AGAIN_MS;
-        } else next = { ...next, deliverySignedAt: is.delivery.signedAt };
-      }
+      const no = is.delivery.code ? is.delivery : await saveFiles(p, is.delivery, hire);
+      if (no) {
+        const isWaiting = isOnItsWay(no);
+        // It isn't the program's to accept before its files are here.
+        next = { ...next, ...(next.state === 'delivered' ? { state: isWaiting ? 'working' : 'needs_owner' } : {}), reason: isWaiting ? next.reason : reasonOf(no), cause: no.code };
+        again = isWaiting || (!is.delivery.code && isAway(no)) ? WALLET_AGAIN_MS : OWNER_AGAIN_MS;
+      } else next = { ...next, deliverySignedAt: is.delivery.signedAt };
     }
     if (next.todo === null && p.more) takeMore.back(p); // nobody pays that any more
     move(p.id, { ...next, ...(next.todo === null ? { more: null } : {}) });

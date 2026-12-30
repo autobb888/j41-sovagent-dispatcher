@@ -8,10 +8,12 @@
  */
 const { parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { answerHead, answerStands, readSignedAnswer } = require('@junction41/sovagent-sdk/dist/hires/answers.js');
+const { LATER_CODES } = require('../buy/ending');
 const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
-const { partsOf } = require('./junction41');
+const { fateOf, partsOf } = require('./junction41');
 const { HELD, heldSentence } = require('./look-at');
+const { isOurs } = require('./send');
 const { OVER } = require('./steps');
 
 const KEPT_ANSWERS = 20;
@@ -132,8 +134,10 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     return code;
   }
 
+  /** Nobody could say it just now: that is no answer, and the same look finds one later. Also of what `orCode` gave. */
+  const isLater = (e) => e.retryable === true || e.laterMs !== undefined || LATER_CODES.has(e.code) || (e instanceof Error && !isOurs(e) && fateOf(e) === 'later');
   /** An answer of one of the functions above, or the code of what it refuses. */
-  const orCode = async (work) => { try { return await work(); } catch (e) { return { code: codeOf(e), sentence: sentenceOf(e) }; } };
+  const orCode = async (work) => { try { return await work(); } catch (e) { return { code: codeOf(e), sentence: sentenceOf(e), ...(isLater(e) && { retryable: true }) }; } };
 
   /** What the seller answered in a dispute that is over. Null where nobody is said to have answered, and where Junction41 has deleted the texts that would show it. */
   async function settled(hire, stopped) {
@@ -154,7 +158,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     const open = isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null;
     return {
       jobId: hire.jobId, ref: hire.ref, status: job.status, ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
-      delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
+      delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null), ...(has.code && isLater(has) && { retryable: true }) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: !isAnswered ? null
         : open ? open
           : job.status === 'resolved' || job.status === 'resolved_rejected' ? await settled(hire, stopped.code) : null,
