@@ -352,7 +352,8 @@ purchase's number, its state and the reason, and no text of yours or the seller'
 A purchase can be delivered while the work isn't here: the Verus node, Junction41 or SovGuard doesn't answer, so nobody can check or fetch it. Then it stays `working`, with
 `notHereSince` and `reviewUntil`, and what is in the way in `cause`. It is tried again by itself. Until it is here it can't be accepted or sent back, but the time runs: after `reviewUntil` it counts as accepted, and it is too late to
 dispute. So `purchase.review_closing` comes in this state too, and in `needs_owner` where the owner has to do something first. If you don't want to wait longer, `dispute` it before.
-If it completes that way, the purchase stays `working` until its files are here, for they are paid, and becomes `completed` then.
+If it completes that way, the purchase stays `working` until its files are here, for they are paid, and becomes `completed` then. Once Junction41 has removed them it is `completed` with the reason `files_missing`.
+While it only waits for its files it isn't counted among your open purchases.
 
 ## What the owner sees
 

@@ -97,10 +97,10 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     const { line } = job;
     const is = {
       id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, bountyId: job.bountyId ?? null, ...(job.runBy && { runBy: job.runBy }), description: '', createdAt: job.at, declined: job.declined ? { ...job.declined, message: `The seller said no: ${job.declined.reason}.`, note: null } : null,
-      reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
+      reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, textsRemovedAt: job.removedAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
       ...(line && {
         serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
-        hire: { text: job.text, signature: job.signature, form: job.form ?? 'signmessage', amount: Number(line.amount) }, dataTerms: line.dataTerms,
+        ...(job.removedAt ? {} : { hire: { text: job.text, signature: job.signature, form: job.form ?? 'signmessage', amount: Number(line.amount) } }), dataTerms: line.dataTerms,
         payment: {
           address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
           platformFeeAddress: FEES_TO, feeAmount: Number(line.fee), platformFeeTxid: null,
@@ -109,7 +109,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       }),
       sealed: {
         v: 2, accepted: job.accepted, last: job.last, ...(line && { sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } }),
-        ...(isWhole ? { order: job.order, accept: job.accept, delivery: job.delivery ?? null } : {}),
+        ...(isWhole ? job.removedAt ? { order: null, accept: null, delivery: null } : { order: job.order, accept: job.accept, delivery: job.delivery ?? null } : {}),
       },
     };
     return lie.view?.(structuredClone(is), { by, isWhole }) ?? is;

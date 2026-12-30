@@ -283,7 +283,7 @@ function createDoor({
   function room(harnessId, forHire, state) {
     const { open: OPEN_MAX, newInAnHour: NEW_MAX } = mostNow();
     if (!OPEN_MAX || !NEW_MAX) throw callError('too_many_purchases', 'The owner of this dispatcher lets nothing be bought here now');
-    const its = book.open().filter((p) => p.harnessId === harnessId);
+    const its = book.open().filter((p) => p.harnessId === harnessId && !p.isDone); // one that is over there and only waits for its files takes nobody's place
     const inTheHour = book.list((p) => p.harnessId === harnessId && (!forHire || p.forHire?.ref === forHire.ref) && now() - Date.parse(p.createdAt) < HOUR_MS);
     if (inTheHour.length >= NEW_MAX) {
       const retryAfter = Math.max(1, Math.ceil((Date.parse(inTheHour.at(-1).createdAt) + HOUR_MS - now()) / 1000));

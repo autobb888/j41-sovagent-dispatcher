@@ -33,9 +33,11 @@ Fixes only.
   Until now the purchase went to `needs_owner` with the reason `error`, though nothing was wrong with the work.
 - **The time to complain runs all the same, and now you read that at once.** Junction41 counts such work as delivered, and after that time as accepted. `j41-dispatcher attention` names the purchase with the time until which you can complain, and the
   command for it. The notice that this time is nearly over (`purchase.review_closing`) comes for it too. Your program can complain as well: `dispute` works in this state, and `reviewUntil` says until when.
-- **If it is accepted that way before its files are here, they are still fetched.** The purchase becomes `completed` once they are here. Until now they weren't asked for again, though they were paid.
+- **If it is accepted that way before its files are here, they are still fetched.** The purchase becomes `completed` once they are here, or with the reason `files_missing` once Junction41 has removed them. Until now they weren't asked for again, though they were paid.
+  Such a purchase takes no place among those that a program may have open, and doesn't keep you from emptying the wallet or passing it on.
 - **`attention` says in words what is in the way:** your Verus node doesn't answer, Junction41 doesn't answer, or SovGuard doesn't. For SovGuard it has the command that lets the work through without its look.
 - **Work that the seller does again** isn't in `attention` any more as a purchase that "doesn't get on" while they still have time for it.
+- **`artifacts --json` has `retryable: true`** where Junction41 didn't answer: the same command may find the files later.
 
 ## 3.0.1 (30 December 2026)
 

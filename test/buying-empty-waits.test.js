@@ -8,7 +8,7 @@ const { acquireFileLock, releaseFileLock } = require('../src/file-lock');
 const { EVE, I } = require('./helpers/buying-world');
 const { shop, bought, refused, read, at } = require('./helpers/empty-buyer');
 
-test('nothing goes while something that it bought is open, and what is open is named', async (t) => {
+test('nothing goes while something that it bought is open, and what is open is named. A hire that is over and only waits for its files is no reason', async (t) => {
   const w = await shop(t);
   bought(w, 'a', { state: 'completed' });
   bought(w, 'b', { buyerAgent: 'another' });
@@ -16,6 +16,7 @@ test('nothing goes while something that it bought is open, and what is open is n
   const out = await refused(w, new RegExp(open), '--yes');
   assert.doesNotMatch(out, /pur_a|pur_b/);
   fs.rmSync(path.join(w.dir, 'purchases'), { recursive: true });
+  bought(w, 'd', { state: 'working', todo: 'follow', isDone: true }); // over and paid: only its files aren't here yet
   const open7 = ['requested', 'accepted', 'in_progress', 'paused', 'rework', 'delivered', 'disputed'];
   w.jobs = open7.map((status) => ({ id: `job-${status}`, status }));
   await refused(w, new RegExp(open7.map((status) => `job-${status}`).join('.*')), '--yes');
