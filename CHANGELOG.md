@@ -23,7 +23,7 @@
   program for what is open, and those of each of its hires by themselves for the hour, so that one hire can't use it up for the others. `helpers <sovagent>` shows both. Without them it is 50 and 60, as before, and 0 means that nothing is bought.
 - `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.
 
-## 3.0.2 (not released yet)
+## 3.0.2 (30 December 2026)
 
 Fixes only.
 
