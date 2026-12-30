@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.2 (not released yet)
+## 3.0.2 (30 December 2026)
 
 Fixes only.
 
