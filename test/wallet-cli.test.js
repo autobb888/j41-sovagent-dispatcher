@@ -507,6 +507,27 @@ test('show and list name what holds another currency too: it stays, and counts f
   assert.equal(JSON.parse((await capture(() => walletShow(sendState().state, 'agent-2', { json: true }))).text).leftAlone, null);
 });
 
+test('show of one that only buys: first where coins for buying go, by its own keys, and nothing of earnings or of a sweep', async () => {
+  clearStamps();
+  const purse = agent('agent-2', { role: 'buyer' });
+  const read = async (utxos, how = walletShow) => {
+    const { state } = makeState({ agents: [purse], utxos, getUtxos: async () => ({ address: R_SRC, iAddress: 'iSaidByTheServer', utxos }) });
+    return (await capture(() => (how === walletShow ? walletShow(state, 'agent-2', {}) : walletList(state, {})))).text;
+  };
+  const full = await read([iUtxo(300000000), rUtxo(250000000)]);
+  const at = ['send the coins for buying there', `Pays from: ${I_SRC}`, 'To spend: ', `Fees from: ${R_SRC}`, 'For fees: '].map((words) => full.indexOf(words));
+  assert.ok(at.every((n) => n > 0), full);
+  assert.deepEqual(at, [...at].sort((a, b) => a - b), full);
+  assert.match(full, /To spend: +3\.00000000 VRSCTEST/);
+  assert.match(full, /Status: +ok/);
+  assert.match(full, /3\.00000000 {2}i \(to buy with\)/);
+  const empty = await read([]);
+  assert.match(empty, new RegExp(`Status: +nothing to buy with: send coins to ${I_SRC}`));
+  const noFees = await read([iUtxo(300000000)]);
+  assert.match(noFees, /Status: +can buy, but nothing is there for writes on its VerusID: j41-dispatcher wallet send <from-agent> agent-2 <amount>/);
+  for (const text of [full, empty, noFees, await read([], walletList), await read([iUtxo(300000000)], walletList)]) assert.doesNotMatch(text, /receives pay|sweep |sweepable\)|earn|iSaidByTheServer/, text);
+});
+
 test('show of an unknown agent returns null', async () => {
   const { state } = sendState();
   const { value } = await capture(() => walletShow(state, 'nope', {}));

@@ -24082,7 +24082,13 @@ function walletShortIdentity(identity) {
  * is empty"; null means "we could not look", and printing 0 for the second is
  * how a second, unnecessary transfer gets sent.
  */
+/** The rows of `wallet list` and `wallet show`. `onlyBuys`: it has other words, for it earns nothing (buying/role.js). */
 async function walletCollect(state) {
+  const rows = await walletRows(state);
+  rows.forEach((r, i) => { if (isBuyer(state.agents[i])) r.onlyBuys = true; });
+  return rows;
+}
+async function walletRows(state) {
   const floorWrites = walletFloorWrites();
   const rows = [];
   for (const a of state.agents) {
@@ -24127,7 +24133,7 @@ async function walletCollect(state) {
           identity: a.identity,
           registered: true,
           rAddress,
-          iAddress: u.iAddress || a.iAddress || null,
+          iAddress: a.iAddress || u.iAddress || null, // people send coins there, so what its own keys say comes first
           utxos: u.utxos,
           floorWrites,
         }),
@@ -24155,6 +24161,10 @@ async function walletCollect(state) {
 
 /** Last column of the fleet table: what this row means and what to do about it. */
 function walletStatusText(r) {
+  if (r.onlyBuys && ['ok', 'low', 'empty-sweepable', 'empty-unfunded'].includes(r.status)) {
+    if (!(r.sweepableSats > 0)) return `nothing to buy with: send coins to ${r.iAddress || '(no address)'}`;
+    return r.status === 'ok' ? 'ok' : `can buy, but ${r.status === 'low' ? 'little' : 'nothing'} is there for writes on its VerusID: j41-dispatcher wallet send <from-agent> ${r.agentId} <amount>`;
+  }
   switch (r.status) {
     case 'ok':
       return 'ok';
@@ -24280,7 +24290,7 @@ async function walletShow(state, agentId, opts = {}) {
   const split = summarizeUtxos(r.utxos, r.rAddress);
   const feeSet = new Set(split.feeUtxos);
   const sweepSet = new Set(split.sweepableUtxos);
-  const utxoClass = (u) => (feeSet.has(u) ? 'R (fee)' : sweepSet.has(u) ? 'i (sweepable)' : coinsLeftAlone([u]).count ? 'holds more than the coin — stays' : 'ignored — no spendable value');
+  const utxoClass = (u) => (feeSet.has(u) ? 'R (fee)' : sweepSet.has(u) ? (r.onlyBuys ? 'i (to buy with)' : 'i (sweepable)') : coinsLeftAlone([u]).count ? 'holds more than the coin — stays' : 'ignored — no spendable value');
 
   if (opts.json) {
     console.log(JSON.stringify({
@@ -24292,10 +24302,18 @@ async function walletShow(state, agentId, opts = {}) {
   }
 
   console.log(`\nAgent ${r.agentId} — ${r.identity || '(not registered)'}`);
-  console.log(`  R-address (pays fees):    ${r.rAddress || '(none)'}`);
-  console.log(`  i-address (receives pay): ${r.iAddress || '(none)'}`);
-  console.log(`  Fee tank:  ${walletSats(r.feeSats)} ${walletCoin()} (${walletWrites(r.writes)} writes)`);
-  console.log(`  Sweepable: ${walletSats(r.sweepableSats)} across ${r.sweepableCount === null ? '—' : r.sweepableCount} UTXO(s)`);
+  if (r.onlyBuys) {
+    console.log('  Only buys. What it buys is paid from its i-address: send the coins for buying there.');
+    console.log(`  Pays from: ${r.iAddress || '(none)'}`);
+    console.log(`  To spend:  ${walletSats(r.sweepableSats)} ${walletCoin()}`);
+    console.log(`  Fees from: ${r.rAddress || '(none)'}, the address of its key. Only what the chain takes for a write on its VerusID is paid there.`);
+    console.log(`  For fees:  ${walletSats(r.feeSats)} ${walletCoin()} (${walletWrites(r.writes)} writes)`);
+  } else {
+    console.log(`  R-address (pays fees):    ${r.rAddress || '(none)'}`);
+    console.log(`  i-address (receives pay): ${r.iAddress || '(none)'}`);
+    console.log(`  Fee tank:  ${walletSats(r.feeSats)} ${walletCoin()} (${walletWrites(r.writes)} writes)`);
+    console.log(`  Sweepable: ${walletSats(r.sweepableSats)} across ${r.sweepableCount === null ? '—' : r.sweepableCount} UTXO(s)`);
+  }
   console.log(`  Status:    ${walletStatusText(r)}`);
   if (r.left?.count) console.log(`  Stays:     ${leftInWords(r.left, walletCoin())}`);
   if (r.utxos.length) {
