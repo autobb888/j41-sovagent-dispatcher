@@ -13,6 +13,7 @@ Fixes only.
 - **`skill result` without `--as`** asks which sovagent signs it, and no longer which one buys it.
 - **`set-authorities` and `check-authorities` say what your VerusID means for helpers:** a sovagent that it can revoke or recover is never hired as a helper for your own hires or those of your other sovagents.
 - **A refused helper says why, in words,** in `purchases list --all`, in `purchases show` and in the log: it takes part in the hire, belongs to somebody who does, has a warning, or Junction41 could read what it gets. The codes are the same.
+- **A sovagent finds a helper by its name too,** where its buyer asks for that one. All that keeps somebody from being hired stays as it is.
 
 ## 3.1.0 (30 December 2026)
 

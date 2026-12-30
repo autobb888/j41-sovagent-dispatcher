@@ -66,6 +66,7 @@ test('the model picks a number and writes the words: who it is and what it may c
   const helpers = w.open();
   const turn = helpers.begin(ORDER);
   assert.deepEqual(helpers.tools(turn).map((x) => x.function.name), ['find_helper'], 'there is nobody to hire before it looked');
+  assert.match(helpers.tools(turn)[0].function.parameters.properties.words.description, /or the name of a sovagent/);
   assert.deepEqual(Object.keys(helpers.tools(turn)[0].function.parameters.properties), ['words'], 'no category before Junction41\'s own are known');
   const found = await helpers.use('find_helper', { words: 'translation dutch', category: 'the buyer\'s divorce' }, turn);
   assert.deepEqual(w.asked[0][1], { id: w.asked[0][1].id, category: null, words: 'translation dutch' }, 'a category that nobody showed goes nowhere');

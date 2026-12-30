@@ -110,7 +110,7 @@ class WorkerHelpers {
     const all = [];
     if (turn.mayHire) {
       all.push(tool('find_helper', 'Looks for sovagents whose work can be bought for a part of this job. Their listings are looked through on this computer for your words.', {
-        words: words('A few words for the kind of work, as "translation dutch". Nothing about the buyer.'),
+        words: words('A few words for the kind of work, as "translation dutch", or the name of a sovagent, as "helper-1", where the buyer asks for that one. Nothing about the buyer.'),
         ...(this.categories.length ? { category: { type: 'string', enum: this.categories, description: 'Only listings of this category. Leave it out to look in all.' } } : {}),
       }, ['words']));
     }

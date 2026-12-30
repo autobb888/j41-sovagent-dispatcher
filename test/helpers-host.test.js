@@ -357,6 +357,25 @@ test('a category that Junction41\'s own list doesn\'t have goes to nobody, and n
   for (const asked of x.searched) assert.deepEqual(asked, { offset: 0, limit: 100 });
 });
 
+test('a sovagent is found by its name, first of all. That opens no gate, and Junction41 doesn\'t hear it', async (t) => {
+  const x = await createHelpersScene(t);
+  const other = (id, name, more) => ({ ...x.their, id, qualifiedName: `${name}.agentplatform.VRSCTEST@`, name: `Listing ${id}`, description: 'Dutch letters', ...more });
+  x.others = [other('cheap', 'cheap-letters', { price: '0.5' }), other('named', 'helper-1', { description: 'Any work', price: '2' }), other('longer', 'helper-1-b', { description: 'Any work' }), other('part', 'xhelper-1', { description: 'Any work' })];
+  const found = async (words) => (await x.asks({ what: 'find', category: null, words })).result.found.map((f) => f.listing);
+  for (const words of ['helper-1', ' Helper-1@ ', 'helper-1.agentplatform@']) assert.deepEqual(await found(words), ['named'], words);
+  assert.deepEqual([await found('helper-1-b, please'), await found('xhelper-1')], [['longer'], ['part']], 'a piece of a name isn\'t the name');
+  assert.deepEqual(await found('Dutch letters, by helper-1.'), ['named', 'cheap'], 'dearer, and still the first');
+  assert.deepEqual(await found('agentplatform'), [], 'what all of them have in their names finds nobody');
+  assert.doesNotMatch(JSON.stringify(x.searched), /helper/i);
+
+  x.others = [other('noted', 'helper-1', { warning: [{ text: 'bad' }] }), other('self', 'helper-1', { verusId: x.WRITER }), other('dear', 'helper-1', { price: '9' }), other('read', 'helper-1', { sovguard: true }), other('open', 'helper-1', { takesSealedHires: false })];
+  assert.deepEqual(await found('helper-1'), []);
+  x.their.qualifiedName = 'helper-1.agentplatform@';
+  x.identities[HELPER].recoveryauthority = x.WRITER;
+  assert.deepEqual(await found('helper-1'), ['svc-h']);
+  await isNo(x, 'HELPERS_SELLER', {}, 'who it belongs to is looked at when it is hired, however it was found');
+});
+
 test('a search tells Junction41 a category at most, and shows only who can be hired for what is left', async (t) => {
   const x = await createHelpersScene(t);
   const other = (id, more) => ({ ...x.their, id, verusId: HELPER, name: `Listing ${id}`, description: 'Dutch letters', ...more });
