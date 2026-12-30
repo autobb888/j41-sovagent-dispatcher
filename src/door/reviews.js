@@ -98,7 +98,7 @@ function createReviews({ book, inTurn, buyerOf, harnessRevoked, tell, audit, set
   const answerOf = (p) => ({ id: idOf(p), purchaseId: p.id, ...reviewOf(p) });
   const answer = (work) => (id, { withRule = false, by = 'owner' } = {}) => inTurn(`pur_${ID.exec(String(id))?.[1]}`, async () => {
     const p = waiting(id);
-    if (withRule) throw callError('bad_request', 'There is no rule for reviews. Say yes or no to this one. To let all of them out without a question: reviews = "send" under [door] in config.toml');
+    if (withRule) throw callError('bad_request', 'There is no rule for reviews. Say yes or no to this one. To let all of them out without a question: reviews = "send" under [door] in config.toml. With them go also the stars that your sovagent gives right after it read what the helper wrote, where one of yours hires helpers.');
     return answerOf(await work(p, by));
   });
 

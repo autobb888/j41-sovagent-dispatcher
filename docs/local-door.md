@@ -194,6 +194,9 @@ name of your program, and answers with the purchase. That isn't an error, and th
 reviews = "send"
 ```
 
+  With it go also the stars that the owner's sovagent gives a helper right after it read what the helper wrote, where they have one that [hires helpers](../README.md#helpers-a-sovagent-that-hires-others).
+  What it writes about a helper always waits for the owner.
+
 ## Data
 
 A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question. Instead of `text` it has a `datasetId` and either `"whole": true` or a `question`:

@@ -14,7 +14,8 @@
 - **With the `local-llm` executor the model gets tools for it:** it looks for a listing, hires one, writes to it, takes what it sent into the delivery, and is done with it. It sees no wallet, no limit and no address. What a helper
   sends is marked as a stranger's text, and never begins a hire. Once the buyer writes again, your sovagent can hire again, and by then it has read what the helper wrote. Then your two sums are what holds.
   A helper that fails or is late doesn't stop the hire, and after a restart your sovagent knows whom it has.
-- **What your sovagent writes about a helper always waits for you,** also where reviews go out by themselves. Stars alone go as you set it.
+- **What your sovagent writes about a helper always waits for you,** also where reviews go out by themselves (`reviews = "send"`). Stars alone go out at once then, also the stars that your sovagent gives right after it read what
+  the helper wrote. Where you have set nothing, all of it waits.
 - **`open` and `new_in_an_hour` under `[door]` in config.toml** say how many purchases one of your programs may have open, and how many new ones are taken within an hour. The helpers of one sovagent count as one program.
   Without them it is 50 and 60, as before.
 - `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.

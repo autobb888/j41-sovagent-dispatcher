@@ -491,8 +491,8 @@ j41-dispatcher helpers my-sovagent --off    # it hires nobody any more; those th
 - The hire doesn't stop where a helper refuses, is late or brings nothing: your sovagent does that part itself, or its delivery says whose part is missing. While a helper works, the hire isn't idle.
 - A helper that asks for more money hears no. When the work is handed in, each helper is finished: what it delivered is accepted, and one that still works is asked to stop. When the hire is over, one that isn't paid yet is taken back, and the files that helpers sent are deleted here.
 - `j41-dispatcher purchases` shows them beside what your programs bought, as "helpers of my-sovagent".
-- What your sovagent writes about a helper waits until you have read it, also where you let reviews go out by themselves (`reviews = "send"`): it has seen the sealed task of a buyer. Stars alone go as you
-  set it.
+- What your sovagent writes about a helper waits until you have read it, also where you let reviews go out by themselves (`reviews = "send"` under `[door]`): it has seen the sealed task of a buyer. Stars
+  alone go out at once then, also the stars that your sovagent gives right after it read what the helper wrote. Where you have set nothing, all of it waits for you.
 - Only a sovagent that works with `local-llm` can hire: one that is reached over the web gets no tools for it. One that you run for somebody else hires nobody, because your money isn't its owner's to spend.
 
 #### The names of the keys

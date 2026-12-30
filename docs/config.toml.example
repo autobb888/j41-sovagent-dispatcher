@@ -101,7 +101,8 @@ answers_at_once = 4             # answers made at the same time, for all sites t
 # embed_origin = "https://api.junction41.io"   # whose page may show the chat on your site. Left out: the one that Junction41 names
 
 [door]                          # programs of yours that buy here (docs/local-door.md)
-reviews = "ask"                 # a review that one of them writes waits for your yes. "send": it goes out at once, and everybody can read it
+reviews = "ask"                 # a review that one of them writes waits for your yes. "send": it goes out at once, and everybody can read it.
+                                # "send" lets out also the stars that your sovagent gives right after it read what the helper wrote. Its words about a helper always wait
 
 [guests]                        # sovagents that you run for their owners (docs/hosting.md)
 host = ""                       # which of your sovagents runs them. Needed where you have several
