@@ -24854,12 +24854,13 @@ program
 
 program
   .command('events')
-  .description('The running dispatcher\'s events, one line each, until Ctrl-C. Talks to the running dispatcher on loopback.')
-  .option('--count <n>', 'stop after n events')
+  .description('The running dispatcher\'s events, one line each, as they come, until Ctrl-C. Talks to the running dispatcher on loopback.')
+  .option('--earlier', 'first the events that the dispatcher still has, then those that come')
+  .option('--count <n>', 'stop after n events. Every kind of event counts')
   .option('--json', 'one JSON object per line')
   .action(async (options) => {
     try {
-      await require('./owner-cli').runEventsCommand({ json: options.json === true, count: options.count }, console, { port: cfg.runtime.control_api_port });
+      await require('./owner-cli').runEventsCommand({ json: options.json === true, count: options.count, earlier: options.earlier === true }, console, { port: cfg.runtime.control_api_port, isTerminal: Boolean(process.stdout.isTTY) });
     } catch (e) {
       console.error(`❌ ${e.message}`);
       process.exit(1);

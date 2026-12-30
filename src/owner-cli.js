@@ -118,17 +118,21 @@ async function runSpendCommand(o = {}, io = console, opts = {}) {
   return r;
 }
 
-/** `j41-dispatcher events [--count n]`: the control bus, one line per event, until Ctrl-C (or n events). */
-async function runEventsCommand(o = {}, io = console, opts = {}) {
+/**
+ * `j41-dispatcher events [--count n] [--earlier]`: the control bus, one line per event, until Ctrl-C (or n events). `earlier`: first what the bus still has.
+ * Somebody at a terminal who doesn't ask for that is told that this shows what comes. A script reads events and nothing else.
+ */
+async function runEventsCommand(o = {}, io = console, { isTerminal = false, ...opts } = {}) {
   const { controlStream } = require('./control-client');
   const max = o.count !== undefined ? Number(o.count) : Infinity;
   if (!(max >= 1)) throw new Error('--count is a number of events, 1 or more');
   let seen = 0;
+  const onOpen = () => { if (isTerminal && !o.json && !o.earlier) io.log('What happens from now on. What was before: j41-dispatcher events --earlier'); };
   await controlStream('GET', '/v1/owner/events', (e) => {
     seen += 1;
     io.log(o.json ? JSON.stringify(e) : `${u(e.seq ?? '')}  ${u(e.ts ? new Date(e.ts).toISOString() : '')}  ${u(e.type)}  ${u(JSON.stringify((({ seq, ts, type, ...rest }) => rest)(e)), 300)}`);
     return seen < max;
-  }, opts);
+  }, { ...opts, onOpen, ...(o.earlier && { after: 0 }) });
   return seen;
 }
 

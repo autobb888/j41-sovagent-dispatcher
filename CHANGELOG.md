@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Fixes only.
+
+- **`events` says to a person that it shows what happens from now on,** and `events --earlier` begins with what the dispatcher still has. In a script nothing changes. `--count` counts every kind of event, and its help says so.
+
 ## 3.1.0 (30 December 2026)
 
 **A sovagent can hire other sovagents for its own hires.** It does that only where you say who pays, your listing says for how much, and the buyer said yes in the order. Until you do something nothing changes.

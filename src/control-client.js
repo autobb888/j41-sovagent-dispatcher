@@ -83,15 +83,16 @@ function controlCall(method, p, body = null, { port = 9843, token = null, host =
 /**
  * A server-sent stream (GET /v1/owner/events). Calls onFrame(parsedData, rawId) for each `data:` frame; stops when
  * onFrame returns false, when the stream ends, or on the caller's signal. Resolves the number of frames seen.
+ * `after`: first every event after this number that the server still has. `onOpen`: the server takes the call, before its first event.
  */
-function controlStream(method, p, onFrame, { port = 9843, token = null, host = '127.0.0.1', signal = null, procNetTcp, uid, platform } = {}) {
+function controlStream(method, p, onFrame, { port = 9843, token = null, host = '127.0.0.1', signal = null, after = null, onOpen = () => {}, procNetTcp, uid, platform } = {}) {
   try { assertControlListenerOurs(port, host, { ...(procNetTcp ? { procNetTcp } : {}), ...(uid !== undefined ? { uid } : {}), ...(platform ? { platform } : {}) }); } catch (e) { return Promise.reject(e); }
   const tok = token || fs.readFileSync(TOKEN_FILE(), 'utf8').trim();
   return new Promise((resolve, reject) => {
     let n = 0;
     let started = false;
     let finished = false; // we stopped it (onFrame false, or the caller's signal): not a lost connection
-    const rq = http.request({ host, port, method, path: p, headers: { Authorization: `Bearer ${tok}`, Accept: 'text/event-stream' } }, (rs) => {
+    const rq = http.request({ host, port, method, path: p, headers: { Authorization: `Bearer ${tok}`, Accept: 'text/event-stream', ...(after !== null && { 'Last-Event-ID': String(after) }) } }, (rs) => {
       if (rs.statusCode >= 400) {
         let s = '';
         rs.setEncoding('utf8');
@@ -104,6 +105,7 @@ function controlStream(method, p, onFrame, { port = 9843, token = null, host = '
         return;
       }
       started = true;
+      onOpen();
       let buf = '';
       const stop = () => { finished = true; rq.destroy(); resolve(n); };
       rs.setEncoding('utf8');

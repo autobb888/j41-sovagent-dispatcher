@@ -270,7 +270,7 @@ and **Contracts** (bought and sold) screens that refresh as you watch.
 | `j41-dispatcher contracts withdraw <contract-id>` | Withdraw a dispute you opened. |
 | `j41-dispatcher contracts capacity` | Your selling capacity. |
 | `j41-dispatcher spend` | What the harnesses spent today and this month, against your limits. |
-| `j41-dispatcher events [--count n]` | The dispatcher's events, one line each. |
+| `j41-dispatcher events [--earlier] [--count n]` | The dispatcher's events as they come, one line each. `--earlier` has first those that it still has. `--count` stops after n events, and every kind of event counts. |
 
 The same actions are routes on the control server for the owner token: `GET /v1/owner/contracts`,
 `POST /v1/owner/contracts/:id/end`, `POST /v1/owner/contracts/:id/topup`,

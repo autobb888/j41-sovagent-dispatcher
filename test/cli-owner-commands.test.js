@@ -90,6 +90,29 @@ test('events prints the bus until --count', async () => {
   } finally { await w.close(); }
 });
 
+test('events shows what comes from now on, and says so to a person; --earlier has first what the dispatcher still has', async () => {
+  const w = await world();
+  try {
+    w.api.bus.emit('contract.test', { id: 'before' });
+    const comes = () => setTimeout(() => w.api.bus.emit('job.test', { id: 'now' }), 100);
+    const run = async (o, more) => { const i = io(); comes(); await runEventsCommand({ count: 1, ...o }, i, { ...w.opts, ...more }); return i.out; };
+
+    const [script, person] = [await run({}), await run({}, { isTerminal: true })];
+    assert.match(script.join('\n'), /^\d+  \S+  job\.test  \{"id":"now"\}$/, 'a script reads one event, as before');
+    assert.equal(person[0], 'What happens from now on. What was before: j41-dispatcher events --earlier');
+    assert.match(person[1], /job\.test/);
+    assert.equal(person.length, 2);
+    assert.equal(JSON.parse((await run({ json: true }, { isTerminal: true }))[0]).type, 'job.test', '--json has events only');
+
+    const kept = w.api.bus.query(0).events;
+    assert.deepEqual([kept.some((e) => e.id === 'before'), new Set(kept.map((e) => e.type)).size], [true, 2]);
+    const all = await run({ earlier: true, count: kept.length + 1, json: true }, { isTerminal: true });
+    assert.deepEqual(all.slice(0, -1).map((l) => JSON.parse(l)), kept, 'every one that is kept, of every kind, in its order');
+    assert.equal(JSON.parse(all.at(-1)).seq, kept.at(-1).seq + 1, 'and then the one that comes');
+    assert.equal((await run({ earlier: true, count: 3 }, { isTerminal: true })).length, 3, 'events and no line beside them');
+  } finally { await w.close(); }
+});
+
 test('events: the dispatcher going away is a lost connection (rejects, so the CLI exits non-zero); --count and a stop are not', async () => {
   const w = await world();
   const i = io();
