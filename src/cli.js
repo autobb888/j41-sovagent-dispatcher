@@ -3138,26 +3138,16 @@ program
     if (failed > 0 || listingFailures > 0) process.exitCode = 1;
   });
 
-// Shared by allowlist add/remove (below) — resolving a pasted name to its
-// i-address is identical work for both, and a future fix to one (auth setup,
-// error handling) must apply to both or `remove` silently regresses to the
-// B3 bug this pair exists to close.
-async function resolveAllowlistIdentity(pasted, keys) {
-  if (/^i[1-9A-HJ-NP-Za-km-z]{25,}$/.test(pasted)) return null; // already an i-address
-  try {
-    const agent = sessionOf(keys);
-    if (keys.key && keys.identity) await agent.authenticate();
-    const resolved = await resolveAllowlistEntries(
-      [pasted],
-      (id) => agent.client.getIdentityKeys(id).then(k => ({ identityaddress: k.iaddress, iAddress: k.iaddress, iaddress: k.iaddress })),
-      (id) => agent.client.getAgent(id),
-    );
-    return resolved[0] || null;
-  } catch (e) {
-    const err = new Error(`Could not resolve ${pasted} to an i-address (${e.message})`);
-    err.cause = e;
-    throw err;
-  }
+// Shared by allowlist add/remove (below): who is meant is found out in one way for both, or `remove` leaves what `add` wrote.
+function buyerOnList(typed, keys) {
+  return require('./allowlist-name').buyerCalled(typed, {
+    chain: ownChain(),
+    async junction41(who) {
+      const agent = sessionOf(keys);
+      if (keys.key && keys.identity) await agent.authenticate();
+      return agent.client.getIdentityKeys(who).then((k) => k.iaddress ?? null, (e) => { if (e.statusCode === 404) return null; throw e; });
+    },
+  });
 }
 
 program
@@ -3195,34 +3185,22 @@ program
       process.exit(1);
     }
     if (act === 'add') {
-      const pasted = String(identity).trim();
-      cfg = addBuyerAllowlistEntry(cfg, pasted);
-      try {
-        const resolved = await resolveAllowlistIdentity(pasted, keys);
-        if (resolved) {
-          cfg = addBuyerAllowlistEntry(cfg, resolved);
-          console.log(`   resolved ${pasted} → ${resolved}`);
-        } else if (!/^i[1-9A-HJ-NP-Za-km-z]{25,}$/.test(pasted)) {
-          console.warn(`⚠️  Could not resolve ${pasted} to an i-address. Auto-accept will not match buyerVerusId until it resolves. Re-run allowlist add after the name is listed, or add the i-address directly.`);
-        }
-      } catch (e) {
-        console.warn(`⚠️  ${e.message}. Auto-accept will not match buyerVerusId until it resolves.`);
+      let buyer;
+      try { buyer = await buyerOnList(identity, keys); } catch (e) {
+        console.error(`❌ ${e.message} Nothing was added.`);
+        process.exit(1);
       }
+      for (const entry of new Set([buyer.who, buyer.iAddress])) cfg = addBuyerAllowlistEntry(cfg, entry);
+      if (buyer.who !== buyer.iAddress) console.log(`   ${buyer.who} is ${buyer.iAddress}`);
     } else {
-      // B3 — `add` can write TWO entries for one buyer (the pasted name AND
-      // its resolved i-address, above). Removing by name alone left the
-      // resolved i-address entry allowlisted while claiming "Removed" — a
-      // silent allowlist-bypass. Resolve the same way `add` does and strip
-      // both forms.
-      const pasted = String(identity).trim();
-      cfg = removeBuyerAllowlistEntry(cfg, pasted);
-      try {
-        const resolved = await resolveAllowlistIdentity(pasted, keys);
-        if (resolved) cfg = removeBuyerAllowlistEntry(cfg, resolved);
-      } catch (e) {
-        console.warn(`⚠️  ${e.message} while removing.`);
-        console.warn(`   If it was added as both a name and an i-address, the i-address entry`);
-        console.warn(`   may still be allowlisted — check with: allowlist ${agentId} list`);
+      // `add` writes two entries for a name, the name and its i-address: both go, or the buyer would still be let in.
+      const { spelled } = require('./allowlist-name');
+      for (const entry of [identity, spelled(identity)]) cfg = removeBuyerAllowlistEntry(cfg, entry);
+      try { cfg = removeBuyerAllowlistEntry(cfg, (await buyerOnList(identity, keys)).iAddress); } catch (e) {
+        if (e.code !== 'ALLOWLIST_NOT_FOUND') {
+          console.warn(`⚠️  ${e.message}`);
+          console.warn(`   If it was added as a name, its i-address may still be on the list: j41-dispatcher allowlist ${agentId}`);
+        }
       }
     }
     writeAgentConfigOrExit(agentId, cfg);

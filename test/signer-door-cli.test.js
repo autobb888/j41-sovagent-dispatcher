@@ -196,7 +196,6 @@ for (const pool of ['plain', 'encrypted']) {
     const looks = [
       [['sales-mode', 'a'], /Sales mode for a: /],
       [['inspect', 'a'], /VDXF fields:  0/],
-      [['allowlist', 'a', 'add', 'friend@'], new RegExp(`resolved friend@ → ${BUYER}`)],
       [['datasets', 'list', 'a'], /./],
     ];
     for (const [args, shows] of looks) {

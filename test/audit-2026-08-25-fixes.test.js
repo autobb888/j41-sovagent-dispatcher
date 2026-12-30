@@ -112,14 +112,6 @@ test('B2: the guided rental-setup TUI wizard collects a price before running', (
 
 // ── B3: allowlist remove must not leave a resolved i-address entry live ───
 
-test('B3: allowlist remove strips both the pasted and resolved forms', () => {
-  const start = CLI.indexOf(".command('allowlist <agent-id> [action] [identity]')");
-  const salesModeStart = CLI.indexOf(".command('sales-mode");
-  const body = CLI.slice(start, salesModeStart);
-  const removeCalls = (body.match(/removeBuyerAllowlistEntry\(cfg,/g) || []).length;
-  assert.ok(removeCalls >= 2, `expected remove to strip both pasted and resolved forms, found ${removeCalls} call(s)`);
-});
-
 test('B3 fix follow-up: add and remove share one identity-resolution helper (no copy-paste)', () => {
   // Code-review finding: add/remove originally duplicated the ~24-line
   // resolve-to-i-address block, so a future fix to one would not apply to the
@@ -127,8 +119,8 @@ test('B3 fix follow-up: add and remove share one identity-resolution helper (no 
   const start = CLI.indexOf(".command('allowlist <agent-id> [action] [identity]')");
   const salesModeStart = CLI.indexOf(".command('sales-mode");
   const body = CLI.slice(start, salesModeStart);
-  const calls = (body.match(/await resolveAllowlistIdentity\(pasted, keys\)/g) || []).length;
-  assert.equal(calls, 2, 'both add and remove should call resolveAllowlistIdentity');
+  const calls = (body.match(/await buyerOnList\(identity, keys\)/g) || []).length;
+  assert.equal(calls, 2, 'both add and remove should call buyerOnList'); // that `remove` takes both entries: allowlist-name.test.js
   assert.doesNotMatch(body, /new J41Agent\(/, 'agent construction should live only in the shared helper now');
 });
 
