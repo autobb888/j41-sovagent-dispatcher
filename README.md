@@ -657,7 +657,7 @@ They are for the testnet only: the outside review of the encryption hasn't been 
 |---|---|
 | `sealed list` | Each sealed hire with its state, amount and times, whose SovGuard reads what, and what waits for you |
 | `sovguard` | Whose SovGuard checks what comes in to you: see below |
-| `sealed show <job>` | The order and what was written since, on this terminal only, for the buyer and for the seller. `--files <dir>` saves the other side's files, `--json` is for programs. No text of a sealed hire goes into a log or `/health` |
+| `sealed show <job>` | The order and what was written since, on this terminal only, for the buyer and for the seller. Are both on this computer, it says whose side it shows: `--agent <id>` picks one. `--files <dir>` saves the other side's files, `--json` is for programs. No text of a sealed hire goes into a log or `/health` |
 | `sealed allow <job>`, `sealed refuse <job>` | Let an order through that SovGuard holds back, or don't take it. `--message <number>`: one message or one file |
 | `sealed approve <job> <request>`, `sealed reject …` | Answer the other side when it asks for more work, or for more money. A buyer agrees and pays with `extend --request` |
 | `sealed take-over <agent>` | Have orders sealed for this dispatcher, if another one did it before |
