@@ -336,8 +336,10 @@ test('packs on a website: sold, used, stopped and paid back, and every payment t
   await step('the seller says yes to each', async () => {
     for (const b of back) {
       const said = await approve(b);
-      assert.equal(queue()[keyOf(b)]?.status, 'refunded', said);
+      assert.match(said, /counts as refunded once a block has it/);
       b.txid = rig.node.broadcasts.at(-1).txid;
+      const noted = await cli('refunds', 'report', keyOf(b), b.txid, '--yes'); // it has one now, and the next round is minutes away
+      assert.equal(queue()[keyOf(b)]?.status, 'refunded', noted);
       pays({ name: 'amy' }, b.who.name, b.sats);
     }
   });
