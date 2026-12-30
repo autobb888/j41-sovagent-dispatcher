@@ -124,22 +124,25 @@ class WorkerHelpers {
     }
     if ([...this.all.values()].some(({ files }) => files.size)) {
       all.push(tool('deliver_helper_file', 'Puts a file that a helper sent to the files that the buyer gets with your delivery, as it is. Only one that you have checked.', {
-        helper: { type: 'integer', description: 'The number of the helper.' }, file: words('Its name, as it was shown to you.'),
+        helper: { type: 'integer', description: 'The number of the helper.' }, file: { type: 'integer', description: 'The number of the file, as it was shown to you.' },
       }, ['helper', 'file']));
     }
     return all;
   }
 
-  /** For what the model is told before each run: the rules, and whom it has. Empty where there is nothing of it. */
+  /**
+   * For what the model is told before each run: the rules, and whom it has. Empty where there is nothing of it. No checker of texts reads this, so nothing that a
+   * helper wrote stands in it, also no name of a listing or of a file: only numbers.
+   */
   standing() {
     const lines = this.mayHire ? ['', '--- Helpers ---', ...RULES] : this.all.size ? ['', '--- Helpers ---'] : [];
     if (this.isAsking()) lines.push('Somebody whom you asked for isn\'t hired yet. Ask for nobody else for the same part.');
-    if (this.all.size) lines.push(`Whom you hired for this job. ${THEIR_WORDS}`, ...[...this.all.values()].map((h) => `- ${this.#who(h.no)}${h.total ? `, ${this.#sum(h.total)}` : ''}: ${this.#how(h)}`));
+    if (this.all.size) lines.push('Whom you hired for this job:', ...[...this.all.values()].map((h) => `- helper ${h.no}${h.total ? `, ${this.#sum(h.total)}` : ''}: ${this.#how(h)}`));
     return lines.join('\n');
   }
   #how({ state, files, isLetGo }) {
     if (isLetGo) return 'you are done with it';
-    return AT_WORK[state] ?? (state === 'delivered' || state === 'completed' ? `has delivered${files.size ? `: ${[...files.keys()].map(quoted).join(', ')}` : ''}` : 'does nothing more for this job');
+    return AT_WORK[state] ?? (state === 'delivered' || state === 'completed' ? `has delivered${files.size ? `: ${[...files.keys()].map((_, i) => `file ${i + 1}`).join(', ')}` : ''}` : 'does nothing more for this job');
   }
   #who(no) { const name = this.all.get(no)?.name; return `helper ${no}${name ? ` (${quoted(name)})` : ''}`; }
   #sum(total) { return `${plain(total)} ${this.hire.currency}`; }
@@ -228,8 +231,8 @@ class WorkerHelpers {
 
   async deliver({ helper, file }) {
     const its = this.all.get(this.#no(helper));
-    const stored = its?.files.get(String(file));
-    if (!stored) return 'There is no file with this name from this helper.';
+    const stored = [...its?.files.values() ?? []][Number(file) - 1];
+    if (!stored) return 'There is no file with this number from this helper.';
     return `The buyer gets it with your delivery, as ${await this.handOn(stored, its.no)}.`;
   }
 

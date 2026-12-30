@@ -95,7 +95,7 @@ test('a sovagent in a job container hires a helper, is killed, and delivers what
     if (asked.startsWith('Write three letters.')) return { tool: 'find_helper', args: { words: 'translation' } };
     if (asked.startsWith('These offer something like it')) return { tool: 'hire_helper', args: { listing: 1, task: 'Translate this page into Dutch.' } };
     if (asked.startsWith('Hired, as helper 1')) return 'PART ONE';
-    if (asked.includes('has delivered its part')) return { tool: 'deliver_helper_file', args: { helper: 1, file: 'page-2.txt' } };
+    if (asked.includes('has delivered its part')) return { tool: 'deliver_helper_file', args: { helper: 1, file: 1 } };
     if (asked.startsWith('The buyer gets it')) return { tool: 'finish_helper', args: { helper: 1 } };
     return asked.startsWith('You are done with it') ? 'PART TWO' : `Answer to: ${asked}`;
   };

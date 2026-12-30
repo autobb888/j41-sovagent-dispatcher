@@ -8,6 +8,7 @@ const { withFile } = require('./disk-files');
 
 /** So much of the files in one message is read to the model. */
 const SHOWN_BYTES = 40_000;
+const BUYER = 'the buyer';
 
 const kb = (bytes) => (bytes < 1024 ? `${bytes} bytes` : `${(bytes / 1024).toFixed(1)} KB`);
 
@@ -37,14 +38,14 @@ function textIn(file, most) {
  * @param {Array<{name: string, type: string, size?: number, file: string, isLost?: boolean, isNoText?: boolean, check?: string}>} files - `file`: where it lies here
  * @returns {{ text: string, unread: Array<{name: string, size?: number, why: 'lost'|'away'|'no_text'|'no_room'|'cut', shown?: number}>, bytes: number }}
  *   `unread`: what the model didn't get, or not all of it. `bytes`: how much of the files stands in the text
- * @param {{most?: number, whose?: string}} [o] - `whose`: who sent them, as "helper 2"
+ * @param {{most?: number, whose?: string}} [o] - `whose`: who sent them, as "helper 2". Then each has its number beside its name, by which the model takes it (worker-helpers.js)
  */
-function showFiles(files, { most = SHOWN_BYTES, whose = 'the buyer' } = {}) {
+function showFiles(files, { most = SHOWN_BYTES, whose = BUYER } = {}) {
   let left = most;
   const unread = [];
-  const parts = files.map(({ name, type, size, file, isLost, isNoText, check }) => {
+  const parts = files.map(({ name, type, size, file, isLost, isNoText, check }, i) => {
     const not = (why, more) => { unread.push({ name, size, why, ...more }); };
-    const head = size === undefined ? name : `${name} (${type}, ${kb(size)})`;
+    const head = `${whose === BUYER ? '' : `file ${i + 1}: `}${size === undefined ? name : `${name} (${type}, ${kb(size)})`}`;
     if (isLost) { not('lost'); return `--- ${head}: it can not be had ---`; }
     if (!fs.existsSync(file)) { not('away'); return `--- ${head}: it is not here yet ---`; }
     const note = unchecked('This file', check);
