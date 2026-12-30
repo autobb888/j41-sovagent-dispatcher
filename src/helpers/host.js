@@ -101,8 +101,9 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     const theirs = [p.seller, offer.runBy?.host, offer.runBy?.owner].filter(Boolean);
     const noted = await warnings.of(theirs);
     if (theirs.some((who) => noted.get(who) === undefined)) throw notNow('HELPERS_WARNINGS');
-    if (markOf(offer.warning) || theirs.some((who) => markOf(noted.get(who)))) return true;
-    return isTied(await circlesOf(theirs), await circlesOf(mine));
+    if (markOf(offer.warning) || theirs.some((who) => markOf(noted.get(who)))) return 'warning';
+    if (isTied(theirs, mine)) return 'takes_part';
+    return isTied(await circlesOf(theirs), await circlesOf(mine)) ? 'belongs' : null;
   }
 
   /**
