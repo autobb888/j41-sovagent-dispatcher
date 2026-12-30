@@ -1,7 +1,29 @@
 # Changelog
 
-## Unreleased
+## 3.0.1
 
+Fixes only.
+
+**Refunds**
+
+- **`refunds report` looks at the chain first.** Your own Verus node, or the one that `rpc_url` names, has to show the transaction in a block, and that it pays the buyer's address that amount. That holds for a refund without a dispute and for one
+  whose block was lost. If the node doesn't answer, it says so and notes nothing.
+- **`refunds report` with the refund's own transaction notes it** once a block has it, also while no dispatcher runs. It sends nothing. Until now that waited for a running dispatcher. It also finds out by itself whether a block can still take
+  what was signed.
+- **`refunds reject` leaves a refund alone that is being sent, or that is signed and may still get into a block.** The buyer may get that money whatever the list says. It tells you before it asks.
+- **`refunds approve` on a refund whose block was lost** says how it is and what to do. It used to say "already refunded".
+- **The event `refund.needs_review` also comes once for a refund whose block the chain replaced** and that no other block can have any more. Until now only the log and `refunds list` said so.
+- **Without a Verus node of your own, a refund counts once Junction41 and the node that is named both say that a block has it.** On the test network that is a public node if you name none. While they differ nothing is noted, the log says so, and the
+  same transaction goes on. Where no node is named, Junction41's word counts as before.
+
+**Hires**
+
+- **A sealed hire that ends just while your sovagent goes through it** gets its end at the next look. It could stay as it was until something else happened in that hire.
+- A connection to something that doesn't speak TLS isn't counted against the seller with Node 22.22.2 either, as with every other version.
+
+**Install**
+
+- `install.sh` installs Node 22.24.0.
 - **`install.sh` no longer leaves an old version in front of the new one.** Who had once installed with `npm install -g` as well could go on with the old version after the update, without a word about it. The one that a
   new terminal starts is updated now too. Where the script may not do that, it says the command and stops. It also says when only the open terminal still has the old one.
 
