@@ -893,6 +893,34 @@ test('no dispatcher runs: refunds report asks by itself whether a block can stil
   }
 });
 
+test('refunds reject, and a round of another process begins with that refund in the same moment: it is taken back or sent, never both', async (t) => {
+  const r = refund(t, 'job-same-time', async () => TXID, []);
+  const queue = path.join(DIR, 'pending-refunds.json');
+  const { renameSync } = fs;
+  let hasBegun = null;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    const is = renameSync(from, to);
+    if (to === queue && hasBegun) { const begins = hasBegun; hasBegun = null; begins(); }
+    return is;
+  });
+  const marker = path.join(DIR, 'refund-locks', 'job-same-time.inflight.json');
+  const begins = (more) => () => { fs.mkdirSync(path.dirname(marker), { recursive: true }); fs.writeFileSync(marker, JSON.stringify({ jobId: 'job-same-time', at: Date.now(), pid: process.ppid, running: true, buyerAddress: 'iBuyerTest', amount: 1, currency: 'VRSC', ...more })); };
+  for (const more of [{}, { running: false, txid: TXID, rawhex: 'aa', sentAt: Date.now() }]) {
+    hasBegun = begins(more);
+    assert.throws(() => cli.refundsReject(r.state, 'job-same-time', { reason: 'no' }), /can't be taken back/);
+    const { status, rejectedReason, rejectedAt } = cli.loadPendingRefunds()['job-same-time'];
+    assert.deepEqual([hasBegun, status, rejectedReason, rejectedAt], [null, 'approved', undefined, undefined]);
+    fs.rmSync(marker);
+  }
+  hasBegun = () => { begins({ running: false, txid: TXID, rawhex: 'aa', sentAt: Date.now() })(); const all = JSON.parse(fs.readFileSync(queue, 'utf8')); Object.assign(all['job-same-time'], { status: 'refunded', refundTxid: TXID }); fs.writeFileSync(queue, JSON.stringify(all)); };
+  assert.throws(() => cli.refundsReject(r.state, 'job-same-time', { reason: 'no' }), /already sent/);
+  assert.equal(cli.loadPendingRefunds()['job-same-time'].status, 'refunded', 'what the round noted meanwhile stays');
+  fs.rmSync(marker);
+  cli.updatePendingRefunds((m) => { Object.assign(m['job-same-time'], { status: 'approved', refundTxid: undefined }); });
+  assert.equal(cli.refundsReject(r.state, 'job-same-time', { reason: 'no' }).status, 'rejected');
+  assert.equal(cli.loadPendingRefunds()['job-same-time'].status, 'rejected');
+});
+
 test('refunds reject takes no refund that is being sent, or that a block may still take', async (t) => {
   const r = refund(t, 'job-back-off', async () => { throw alone(); }, []);
   await r.round();

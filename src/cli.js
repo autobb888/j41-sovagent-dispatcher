@@ -16538,8 +16538,20 @@ function refundsReject(state, jobId, opts = {}, ledgerPath) {
   entry.rejectedReason = opts.reason || 'owner-rejected';
   entry.rejectedAt = new Date().toISOString();
   const fields = { status: entry.status, rejectedReason: entry.rejectedReason, rejectedAt: entry.rejectedAt };
-  if (!updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], fields); }, ledgerPath)) {
+  let was = null;
+  if (!updatePendingRefunds((m) => {
+    if (!m[jobId]) return;
+    const { status, rejectedReason, rejectedAt } = m[jobId];
+    was = { status, rejectedReason, rejectedAt };
+    Object.assign(m[jobId], fields);
+  }, ledgerPath)) {
     throw new Error(`Could not record the rejection of ${jobId} in pending-refunds.json`);
+  }
+  // A round of another process writes its marker first, and then asks whether the refund is still to be sent. So one of the two sees the other.
+  const isSentNow = whyNotTakenBack(jobId);
+  if (isSentNow) {
+    updatePendingRefunds((m) => { if (m[jobId]?.status === 'rejected') Object.assign(m[jobId], was); }, ledgerPath);
+    throw new Error(isSentNow);
   }
   // What it was to return is free for another refund, unless it was sent or may have been.
   if (!isTxid(entry.refundTxid) && !loadRefundedJobs().has(jobId) && !readRefundInflight(jobId)) {
