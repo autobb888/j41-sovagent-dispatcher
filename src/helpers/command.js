@@ -17,6 +17,7 @@ const SUMS = `${FLAGS.helpersPerHire.flag} <sum> ${FLAGS.helpersPerDay.flag} <su
 /** The brake of this computer, which no buyer reads: how many helpers at a time, whatever the sums allow. */
 function brakeLine(most) {
   const { open, newInAnHour } = mostOf(most);
+  if (!open || !newInAnHour) return `  It hires nobody now: ${open ? 'new_in_an_hour' : 'open'} is 0 under [door] in config.toml`;
   return `  At most ${open} of its helpers are open at a time, over all its hires, and one hire can ask for at most ${newInAnHour} new ones within an hour. To change that: open and new_in_an_hour under [door] in config.toml`;
 }
 

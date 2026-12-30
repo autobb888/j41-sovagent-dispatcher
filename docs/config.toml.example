@@ -103,6 +103,8 @@ answers_at_once = 4             # answers made at the same time, for all sites t
 [door]                          # programs of yours that buy here (docs/local-door.md)
 reviews = "ask"                 # a review that one of them writes waits for your yes. "send": it goes out at once, and everybody can read it.
                                 # "send" lets out also the stars that your sovagent gives right after it read what the helper wrote. Its words about a helper always wait
+open = 50                       # purchases of one of them that are open at a time. The helpers of one of your sovagents count as one program. 0 means none
+new_in_an_hour = 60             # new purchases of one of them within an hour, also refused ones; for helpers of each hire by itself. 0 means none
 
 [guests]                        # sovagents that you run for their owners (docs/hosting.md)
 host = ""                       # which of your sovagents runs them. Needed where you have several

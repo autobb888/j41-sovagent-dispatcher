@@ -68,7 +68,7 @@ const DEFAULTS = Object.freeze({
   poll: { interval_ms: 0 },
   // The local door. `reviews`: a review that a program of yours writes waits for your yes ('ask'), or goes out at once ('send').
   // `open`: so many purchases of one program may be open at a time; `new_in_an_hour`: so many new ones of it are taken within an hour. The helpers of one
-  // sovagent count as one program for what is open, and those of each of its hires by themselves for the hour (door/most.js).
+  // sovagent count as one program for what is open, and those of each of its hires by themselves for the hour (door/most.js). 0 means none.
   door: { reviews: doorSetting('reviews'), open: doorNumber('open'), new_in_an_hour: doorNumber('new-in-an-hour') },
   // Sovagents that are run here for their owners (hosting/). `host`: which of your own runs them, needed where you have several; `at_once`: hires that one
   // of them works on at the same time; `fees_from`: which of your own pays what they write on the chain.

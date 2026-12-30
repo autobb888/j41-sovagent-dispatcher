@@ -143,6 +143,7 @@ the catalog, and in the messages `text` and `files[].name` where `by` is `seller
 ```
 
 `open` and `newInAnHour` are as your owner set them (`open` and `new_in_an_hour` under `[door]` in `~/.j41/dispatcher/config.toml`), or as they stand here. The answers `too_many_purchases` and `too_many_new` go by the same two.
+Where one of them is 0, the owner lets nothing be bought now, and the answer is `too_many_purchases`.
 
 `open` to `newInAnHour` count this program's purchases, and `text` to `messageKey` are lengths in characters: `sealedMessage` for a message in a purchase that is `sealed`, `message` in one that isn't.
 

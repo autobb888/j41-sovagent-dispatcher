@@ -128,7 +128,20 @@ test('how many of one sovagent may be open, and new within an hour, is its owner
   x.most = { open: 50, new_in_an_hour: 3 };
   await x.buy('4');
   await assert.rejects(x.buy('5'), (e) => e.code === 'too_many_new' && /At most 3 /.test(e.message));
-  for (const odd of [undefined, {}, { open: 0, new_in_an_hour: '9' }, { open: -1, new_in_an_hour: 1.5 }, new Error('no file')]) { x.most = odd; assert.deepEqual(x.door.limits(), { open: 50, newInAnHour: 60 }); }
+  for (const odd of [undefined, {}, { open: null, new_in_an_hour: '9' }, { open: -1, new_in_an_hour: 1.5 }, new Error('no file')]) { x.most = odd; assert.deepEqual(x.door.limits(), { open: 50, newInAnHour: 60 }); }
+});
+
+test('0 means none, for both numbers: nothing is bought, and nothing is kept of what was asked for', async (t) => {
+  const x = world(t);
+  for (const none of [{ open: 0 }, { new_in_an_hour: 0 }, { open: 0, new_in_an_hour: 0 }]) {
+    x.most = none;
+    await assert.rejects(x.buy('1'), (e) => e.code === 'too_many_purchases' && e.message === 'The owner of this dispatcher lets nothing be bought here now' && e.more.retryAfter === undefined);
+  }
+  assert.deepEqual([x.door.limits(), x.door.book.list(() => true).length, x.asked.length, x.looked], [{ open: 0, newInAnHour: 0 }, 0, 0, undefined]);
+  x.most = { open: 1 };
+  assert.equal((await x.buy('1')).state, 'placed');
+  x.most = { open: 0 };
+  assert.equal((await x.buy('1')).state, 'placed', 'what is bought already goes on');
 });
 
 test('one hire can\'t use up the hour of the others: new helpers are counted by their hire, and those that are open by the sovagent', async (t) => {

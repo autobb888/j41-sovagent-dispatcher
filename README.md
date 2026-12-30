@@ -492,7 +492,7 @@ j41-dispatcher helpers my-sovagent --off    # it hires nobody any more; those th
 - After a word of a helper's, the next one comes to your sovagent only once it has written to that helper, or with its work. So a helper can't keep it busy with messages.
 - A helper that asks for more money hears no. When the work is handed in, each helper is finished: what it delivered is accepted, and one that still works is asked to stop. When the hire is over, one that isn't paid yet is taken back, and the files that helpers sent are deleted here.
 - However high your sums are, at most 50 helpers of a sovagent are open at a time, over all its hires, and one hire can ask for at most 60 new ones within an hour. It is a brake against a model that runs wild,
-  and `j41-dispatcher helpers my-sovagent` shows it. To change it: `open` and `new_in_an_hour` under `[door]` in `~/.j41/dispatcher/config.toml`.
+  and `j41-dispatcher helpers my-sovagent` shows it. To change it: `open` and `new_in_an_hour` under `[door]` in `~/.j41/dispatcher/config.toml`, where 0 means none.
 - `j41-dispatcher purchases` shows them beside what your programs bought, as "helpers of my-sovagent".
 - What your sovagent writes about a helper waits until you have read it, also where you let reviews go out by themselves (`reviews = "send"` under `[door]`): it has seen the sealed task of a buyer. Stars
   alone go out at once then, also the stars that your sovagent gives right after it read what the helper wrote. Where you have set nothing, all of it waits for you.

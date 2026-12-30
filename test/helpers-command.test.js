@@ -103,8 +103,10 @@ test('without an option it shows who pays, and the sums of each listing as the c
   ]);
   x.most = { open: 7, new_in_an_hour: 9 };
   assert.match((await x.run()).text, /At most 7 of its helpers [^\n]* at most 9 new ones/);
+  x.most = { open: 7, new_in_an_hour: 0 };
+  assert.match((await x.run()).text, /\n {2}It hires nobody now: new_in_an_hour is 0 under \[door\] in config\.toml$/);
   x.most = undefined;
-  assert.deepEqual([x.open, x.closed], [3, 3]);
+  assert.deepEqual([x.open, x.closed], [4, 4]);
   setWallet(x.dir, 'gone');
   assert.match((await x.run()).said[0], /^gone was named to pay the helpers of maple, and isn't here any more as a VerusID that only buys\. So it hires none\./);
   setWallet(x.dir, 'till');

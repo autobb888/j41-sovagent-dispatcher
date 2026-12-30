@@ -282,6 +282,7 @@ function createDoor({
   /** One hire can ask for new helpers again and again: so they are counted by their hire, and it doesn't use up the hour of the sovagent's other buyers. */
   function room(harnessId, forHire, state) {
     const { open: OPEN_MAX, newInAnHour: NEW_MAX } = mostNow();
+    if (!OPEN_MAX || !NEW_MAX) throw callError('too_many_purchases', 'The owner of this dispatcher lets nothing be bought here now');
     const its = book.open().filter((p) => p.harnessId === harnessId);
     const inTheHour = book.list((p) => p.harnessId === harnessId && (!forHire || p.forHire?.ref === forHire.ref) && now() - Date.parse(p.createdAt) < HOUR_MS);
     if (inTheHour.length >= NEW_MAX) {

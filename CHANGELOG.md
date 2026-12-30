@@ -17,7 +17,7 @@
 - **What your sovagent writes about a helper always waits for you,** also where reviews go out by themselves (`reviews = "send"`). Stars alone go out at once then, also the stars that your sovagent gives right after it read what
   the helper wrote. Where you have set nothing, all of it waits.
 - **`open` and `new_in_an_hour` under `[door]` in config.toml** say how many purchases one of your programs may have open, and how many new ones are taken within an hour. The helpers of one sovagent count as one
-  program for what is open, and those of each of its hires by themselves for the hour, so that one hire can't use it up for the others. `helpers <sovagent>` shows both. Without them it is 50 and 60, as before.
+  program for what is open, and those of each of its hires by themselves for the hour, so that one hire can't use it up for the others. `helpers <sovagent>` shows both. Without them it is 50 and 60, as before, and 0 means that nothing is bought.
 - `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.
 
 ## 3.0.0 (29 December 2026)
