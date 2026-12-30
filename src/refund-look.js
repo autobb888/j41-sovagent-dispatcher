@@ -6,8 +6,11 @@
 const { looksUpNothing, satsTo } = require('./contract-tx-check');
 const { lookAt, nodeCalled } = require('./chain-rpc');
 const { untrusted } = require('./untrusted');
+const { isOwnCoin } = require('./warnings');
 
 const COIN = 1e8;
+/** Junction41 takes a hire in the chain's own coin only, by any of its names and however they are written. */
+const isOwn = (coin) => isOwnCoin(String(coin).trim()) || isOwnCoin(String(coin).trim().toUpperCase());
 const inWords = (sats) => (sats / COIN).toFixed(8).replace(/\.?0+$/, '');
 
 /**
@@ -19,6 +22,7 @@ const inWords = (sats) => (sats / COIN).toFixed(8).replace(/\.?0+$/, '');
 async function lookAtRefund({ txid, to, amount, coin, taken }, source) {
   const no = (why, then = '') => new Error(`${why}. Nothing was noted.${then && ` ${then}`}`);
   const NAME_ONE = 'Name one that does, as rpc_url under [chain] in config.toml, then run this again';
+  if (!isOwn(coin)) throw no(`This refund is ${untrusted(amount, 40)} ${untrusted(coin, 60)}, and only payments in the chain's own coin can be looked at here`);
   if (source.describe().state === 'not_configured') throw no(`No Verus node is named that could look whether ${txid} is this refund`, NAME_ONE);
   const node = nodeCalled(source);
   let tx;

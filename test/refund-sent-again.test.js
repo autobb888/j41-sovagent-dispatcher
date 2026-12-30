@@ -483,6 +483,26 @@ test('one transaction can be more than one refund, if it pays them all', async (
   assert.deepEqual(await cli.refundsReport(r.state, 'job-both', theirs), { recorded: true });
 });
 
+test('a refund that names another currency: no payment is taken for it, and the same number in the chain\'s own coin least of all', async (t) => {
+  const theirs = 'cd'.repeat(32);
+  const r = refund(t, 'job-coin');
+  r.state._testAgentSession.sendCurrency = async () => { throw new Error('socket hang up'); };
+  await r.round();
+  const marker = r.marker();
+  r.chain[theirs] = pays(theirs, [['iBuyerTest', 1]]);
+  for (const currency of ['Bridge.vETH', 'iCtawpxUiCc2sEupt7Z4u8SDAncGZpgSKm', 'VRSCTEST2']) {
+    cli.markRefundInflight('job-coin', { ...marker, currency });
+    await assert.rejects(() => cli.refundsReport(r.state, 'job-coin', theirs), new RegExp(`This refund is 1 ${currency.replace('.', '\\.')}, and only payments in the chain's own coin can be looked at here\\. Nothing was noted\\.`));
+    assert.deepEqual([r.isRefunded(), r.listed().state], [false, 'blocked']);
+  }
+  for (const currency of ['vrsctest', ' VRSC ', undefined]) { // the same coin, as Junction41 takes its names
+    cli.clearRefundInflight('job-coin');
+    cli.markRefundInflight('job-coin', { ...marker, currency });
+    fs.rmSync(path.join(DIR, 'refunded-jobs.json'), { force: true });
+    assert.deepEqual(await cli.refundsReport(r.state, 'job-coin', theirs), { recorded: true }, String(currency));
+  }
+});
+
 test('what else a transaction pays is on file without an amount: then nobody can say what is left of it', async (t) => {
   const theirs = 'cd'.repeat(32);
   const r = refund(t, 'job-left');
