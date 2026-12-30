@@ -151,9 +151,7 @@ async function send({ utxos, sats, stays = 0 }, to, { key, iAddress, client, hel
   const how = { utxos, fee: FEE_SATS, changeAddress: iAddress, expiryHeight: await lastBlockFor(client) };
   const takeBack = key.permit({ by: 'typed', purpose: 'own', outputs });
   let rawhex;
-  try {
-    ({ rawhex } = stays ? await key.buildMultiPayment({ outputs, ...how }) : await key.buildPayment({ toAddress: to.address, amount: sats / 1e8, ...how }));
-  } finally { takeBack(); }
+  try { ({ rawhex } = await key.buildMultiPayment({ outputs, ...how })); } finally { takeBack(); }
   const txid = Transaction.fromHex(rawhex, networks[network]).getId();
   try { await client.broadcast(rawhex); } catch (e) {
     const isUnknown = sendFailure(e).ambiguous;
