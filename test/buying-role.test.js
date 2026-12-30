@@ -20,6 +20,7 @@ const { isBuyer } = require('../src/buying/role');
 const { reasonOf } = require('../src/door/codes');
 const { isFundingFailure } = require('../src/inbox-deadletter');
 const g = require('./helpers/signing-goldens');
+const { mixed } = require('./helpers/mixed-coins');
 
 const ID = 'i5WpjyEsnU1W93JezQTkL7SqXGHbe2ZZGg';
 const SELLER = 'RPnXXafTDpA1pNLSSjnqBh5ajURQXQ1hm3';
@@ -109,6 +110,9 @@ test('too little to pay with is said with the address where it lies, and in word
     });
     assert.deepEqual(sent, []);
   }
+  const both = world('shop', { role: 'buyer' });
+  both.agent.client.request = async () => ({ data: { utxos: [mixed(ID, 9e8)] } });
+  await assert.rejects(both.pay(2), /^Error: Insufficient funds: too little lies at \S+, where it pays from\. What was sent .* once a block has it\. Another 900000000 satoshis lie in 1 output that holds another currency too/);
   const { agent } = world('shop', { role: 'buyer' });
   await assert.rejects(agent.sendMultiPayment([{ address: SELLER, amount: 1 }]), { code: 'NO_PERMIT' }, 'any other reason stays as it is');
 });

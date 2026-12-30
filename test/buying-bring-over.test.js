@@ -114,7 +114,10 @@ test('a piece of money that holds another currency too stays where it is, and wh
   assert.equal(await w.run(), null);
   assert.deepEqual(w.sent[0].to, [[I, 1e8 - STAYS - FEE], [mine.address, STAYS]]);
   const only = wallet({ coins: [mixed(mine.address, 9e8), mixed(I, 9e8)] });
-  await assert.rejects(only.run(), { code: 'MONEY_TOO_LITTLE' });
+  await assert.rejects(only.run(), (e) => {
+    assert.match(e.message, /nothing lies at .* once a block has it\. 18 VRSCTEST stay where they are, in 2 pieces of money that hold another currency too/, 'somebody who sees 18 in a wallet reads why they don\'t count');
+    return e.code === 'MONEY_TOO_LITTLE';
+  });
   assert.deepEqual(only.sent, []);
   assert.equal(toBring([plain(mine.address, STAYS + FEE + 999)], mine.address), null, 'the network takes no output that is much smaller');
   assert.equal(toBring([plain(mine.address, STAYS + FEE + 1000)], mine.address).sats, 1000);

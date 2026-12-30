@@ -16,7 +16,8 @@ const sellersOf = (agents) => (agents ?? []).filter((a) => !isBuyer(a));
 /** Whose coins pay for a write on its VerusID: for one that buys the Verus node takes them at the i-address too (signer/full.js). */
 const paysWritesFrom = (keys) => (isBuyer(keys) && keys.key.ownNode ? keys.iAddress : keys.key.address);
 
-const TOO_LITTLE = /^(?:No spendable UTXOs|Insufficient funds)/;
+/** The first sentence of a payment that found too little. Behind it can stand what lies there beside another currency. */
+const TOO_LITTLE = /^(?:No spendable UTXOs|Insufficient funds)[^.]*\.?/;
 
 /** The same session, whose payments all go out from `iAddress` and come back there. */
 function paysFromItself(agent, iAddress) {
@@ -26,7 +27,7 @@ function paysFromItself(agent, iAddress) {
   };
   const [toOne, toMany] = [agent.sendCurrency, agent.sendMultiPayment];
   const inWords = (e) => {
-    if (TOO_LITTLE.test(e.message)) e.message = `Insufficient funds: too little lies at ${iAddress}, where it pays from. What was sent to this name a moment ago counts once a block has it.`;
+    e.message = String(e.message).replace(TOO_LITTLE, () => `Insufficient funds: too little lies at ${iAddress}, where it pays from. What was sent to this name a moment ago counts once a block has it.`);
     throw e;
   };
   agent.sendCurrency = async (to, amount, opts) => toOne.call(agent, to, amount, { ...opts, ...places() }).catch(inWords);

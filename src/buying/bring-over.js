@@ -5,7 +5,7 @@
  * i-address and nowhere else, as every payment of this wallet does: it is held meanwhile, it is noted, it has a last block, and it can go out only once.
  */
 const { FEE_SATS } = require('../fee-tank');
-const { isPlainCoin } = require('../plain-coins');
+const { coinsLeftAlone, isPlainCoin, leftInWords } = require('../plain-coins');
 const { waitForStartingMoney } = require('../starting-money');
 const { BUSY, KEPT_FOR_FEES_SATS, LEAST_SATS, MOST, coins, send } = require('./empty');
 const { isBuyer } = require('./role');
@@ -51,10 +51,11 @@ async function bringOver({ keys, client, need, hold, settle, coin, network, say 
     if (has >= need) return { isThere: true };
     const piece = toBring(utxos, address);
     if (piece && has + piece.sats >= need) return { piece };
+    const others = leftInWords(coinsLeftAlone((utxos ?? []).filter((u) => [iAddress, address].includes(u.address))), coin);
     const lies = has ? `${coins(has)} ${coin} lie at` : 'nothing lies at';
     return {
       hasNone: !has && !plainAt(utxos, address).length,
-      few: `Insufficient funds: this payment takes ${coins(need)} ${coin} with the chain's fee, and ${lies} ${iAddress}, where it pays from${piece ? `, and ${coins(piece.sats)} more could come from the address of its key` : ''}. What was sent to this name a moment ago counts once a block has it.`,
+      few: `Insufficient funds: this payment takes ${coins(need)} ${coin} with the chain's fee, and ${lies} ${iAddress}, where it pays from${piece ? `, and ${coins(piece.sats)} more could come from the address of its key` : ''}. What was sent to this name a moment ago counts once a block has it.${others ? ` ${others}` : ''}`,
     };
   };
   const tooFew = ({ few }) => { if (isOnce) return null; throw Object.assign(new Error(few), { code: 'MONEY_TOO_LITTLE' }); };
