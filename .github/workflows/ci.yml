@@ -51,6 +51,8 @@ jobs:
       - name: Packages, as the lock file names them
         run: npx --yes yarn@1.22.22 install --frozen-lockfile
       - name: Tests
+        env:
+          TESTS_WITHOUT_OUTSIDE: 'yes' # what needs other people's servers is in the job "outside"
         run: npm test -- --part=${{ matrix.part }}/8
 
   outside:

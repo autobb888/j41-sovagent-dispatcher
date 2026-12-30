@@ -17,7 +17,8 @@ function dockerOk() {
   return r.status === 0;
 }
 
-const SKIP = !dockerOk();
+// It needs Ubuntu's servers, Docker Hub and nodejs.org. On GitHub it has a job of its own, which may be red (.github/workflows/ci.yml).
+const SKIP = process.env.TESTS_WITHOUT_OUTSIDE === 'yes' ? 'needs other people\'s servers: it has a job of its own' : !dockerOk();
 
 test('ubuntu 24.04 without node or docker: Node 22 tarball + fail-closed, no runtime=local', {
   skip: SKIP,
