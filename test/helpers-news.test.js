@@ -154,13 +154,13 @@ test('a helper that was paid was hired, whatever stands in the way of its work: 
   const p = await x.works();
   for (const [state, reason, cause] of hangs) {
     const n = x.got().length;
-    x.move(p.id, { state, reason, cause, todo: null });
+    x.move(p.id, { state, reason, cause, notHereSince: state === 'working' ? new Date().toISOString() : null, todo: null });
     await x.until(() => x.got().length > n && x.got().at(-1).state === state, `${state} ${reason}`);
     const said = x.got().at(-1);
     assert.deepEqual([said.isHanging, said.says], [true, 'It is paid, and its work isn\'t here yet.'], reason);
     const no = await x.engage({ listing: 'svc-2' });
     assert.deepEqual([no.isDone, no.code, x.purchases().length], [true, 'HELPERS_WAITS', 1], reason);
-    assert.match(no.result.says, /^A helper that you hired is paid, and its work isn't here yet\. Nobody else can be hired/);
+    assert.match(no.result.says, /^Nobody can say now what becomes of a helper that you asked for: .* Nobody else can be hired until that is known\./);
   }
   x.identities = {}; // nor while the node is away: the wish isn't kept until it could be somebody else for the same part
   assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_WAITS');
@@ -169,13 +169,114 @@ test('a helper that was paid was hired, whatever stands in the way of its work: 
   assert.ok(!x.got().at(-1).isHanging);
 });
 
-test('whether its payment left isn\'t known: that is no "couldn\'t be hired" either, and nobody takes its place', async (t) => {
+test('whether its payment left isn\'t known: that is no "couldn\'t be hired" either, and nobody takes its place, from the first minute on', async (t) => {
+  // As the door keeps it: for a while where it was, `paying` where a transaction has a number, and then its owner's.
+  for (const [state, reason] of [['placed', null], ['paying', null], ['needs_owner', 'payment_unknown']]) {
+    const x = await createHelpersScene(t);
+    await x.engage();
+    x.move(last(x).id, { begun: true, jobId: 'job-h', state, reason, cause: 'PAY_UNKNOWN', todo: null });
+    assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_WAITS', state);
+    assert.equal(x.purchases().length, 1, state);
+    if (state !== 'needs_owner') continue;
+    await x.until(() => x.got().length > 0);
+    assert.deepEqual([x.got().at(-1).isHanging, x.got().at(-1).says], [true, 'It isn\'t at work yet, and nobody can say now whether it will be.']);
+  }
+});
+
+test('the no for a second one says nothing of a payment where there was none; and an empty wallet is no reason to wait: that order is taken back', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();
-  x.move(last(x).id, { begun: true, jobId: 'job-h', state: 'needs_owner', reason: 'payment_unknown', cause: 'PAY_UNKNOWN', todo: null });
-  await x.until(() => x.got().length > 0);
-  assert.deepEqual([x.got().at(-1).isHanging, x.got().at(-1).says], [true, 'It isn\'t at work yet, and nobody can say now whether it will be.']);
+  x.move(last(x).id, { begun: true, jobId: 'job-h', state: 'needs_owner', reason: 'identity_revoked', cause: 'IDENTITY_REVOKED', todo: null });
+  const no = await x.engage({ listing: 'svc-2' });
+  assert.equal(no.code, 'HELPERS_WAITS');
+  assert.doesNotMatch(no.result.says, /paid|wallet|money/);
+
+  const y = await createHelpersScene(t);
+  await y.engage();
+  y.move(last(y).id, { begun: true });
+  const p = y.move(last(y).id, { state: 'needs_owner', reason: 'not_enough_money', cause: 'PAY_FAILED' });
+  assert.deepEqual([p.state, p.cancelled], ['placed', 'not_enough_money']);
+  assert.equal((await y.engage({ listing: 'svc-2' })).code, null);
+});
+
+test('a helper at work with some trouble that is no delivery stops nobody: a message that isn\'t checked, "too many", a second yes that differs', async (t) => {
+  for (const its of [{ code: 'SOVGUARD_NOT_CHECKED' }, { code: 'RATE_LIMITED' }, { alarm: 'HIRE_ACCEPT_OTHER' }]) {
+    const x = await createHelpersScene(t);
+    await x.engage();
+    x.look = { ...x.look, ...its };
+    const { id } = await x.works();
+    const cause = its.code ?? its.alarm;
+    await x.until(() => x.door.book.get(id).cause === cause, cause);
+    assert.equal(x.door.book.get(id).state, 'working', cause);
+    const second = await x.engage({ listing: 'svc-2' });
+    assert.deepEqual([second.code, second.result.state, x.purchases().length], [null, 'placed', 2], cause);
+    await x.until(() => x.got().length > 0);
+    assert.deepEqual(x.got().map((e) => [e.no, e.state, e.isHanging, e.says]), [[1, 'working', false, null]], cause);
+  }
+});
+
+test('its work is delivered and can\'t be had here: nobody else is hired, also once it completed by itself, and then the worker still gets the files', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  x.look = { ...x.look, code: 'NO_CONNECTION' };
+  const { id } = await x.works();
+  await x.until(() => x.door.book.get(id).cause);
+  x.host.heard({ purchaseId: id });
+  await x.until(() => x.hire.kept().helpers[0].told?.is.includes('NO_CONNECTION'));
+  assert.equal(x.got().at(-1).isHanging, false);
+  const delivery = { hash: 'd1', code: 'NO_CONNECTION', retryable: true }; // the same words as the trouble before it
+  x.look = { ...x.look, status: 'delivered', reviewUntil: new Date(Date.now() + HOUR).toISOString(), code: 'NO_CONNECTION', delivery };
+  x.door.heard('job-h');
+  await x.until(() => x.door.book.get(id).notHereSince);
+  x.host.heard({ purchaseId: id });
+  await x.until(() => x.got().at(-1).isHanging);
+  assert.deepEqual([x.got().at(-1).state, x.got().at(-1).says], ['working', 'It is paid, and its work isn\'t here yet.']);
   assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_WAITS');
+
+  x.look = { ...x.look, status: 'completed', reviewUntil: null, delivery };
+  x.door.heard('job-h');
+  await x.until(() => x.door.book.get(id).isDone);
+  assert.deepEqual([x.door.book.get(id).state, x.door.book.get(id).reviewUntil], ['working', null]);
+  assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_WAITS');
+  await x.asks({ what: 'finish', id: 'f1', no: 1, rating: null, text: null });
+  assert.deepEqual(x.did, [], 'it is done, so nobody asks it to stop');
+
+  x.move(id, { todo: null });
+  await x.delivered({ 'page-2.txt': 'Lieve Marta' });
+  x.move(id, { state: 'completed', isDone: false, notHereSince: null, cause: null });
+  await x.until(() => x.got().at(-1).files.length === 1);
+  const { state, isHanging, files: [f] } = x.got().at(-1);
+  assert.deepEqual([state, isHanging, f.name], ['delivered', false, 'page-2.txt'], 'the model is told only of what was delivered');
+  const n = x.got().length;
+  await x.s.program.poll();
+  assert.equal(x.got().length, n);
+  assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_TURN', 'nothing hangs any more, and after a delivery only the buyer\'s words begin a hire');
+});
+
+test('before the local door is there, right after a start: what needs a helper\'s purchase waits, and nobody takes it for none', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  const { id } = await x.works();
+  await x.delivered({ 'page-2.txt': 'Lieve Marta' });
+  await x.until(() => x.got().some((e) => e.files.length === 1));
+  const { stored } = x.got().at(-1).files[0];
+  x.move(id, { state: 'needs_owner', reason: 'held_back', cause: 'SOVGUARD_STOPPED', todo: null });
+  x.door.stop();
+  x.door = null;
+  const wish = { id: 'early', listing: 'svc-2' };
+  const into = path.join(x.s.root, 'into');
+  const early = await x.engage(wish);
+  assert.equal(early.isDone, false);
+  assert.ok(early.laterMs > 0 && early.laterMs <= 30_000, String(early.laterMs));
+  assert.equal(x.hire.kept().helpers.length, 1);
+  assert.equal((await x.asks({ what: 'finish', id: 'f1', no: 1, rating: null, text: null })).isDone, false);
+  await assert.rejects(x.s.worker.desk.getFile({ stored, into }), (e) => e.code !== 'HIRE_FILE_NONE' && e.laterMs > 0);
+  await assert.rejects(x.host.of('writer').close(x.hire), (e) => e.laterMs > 0);
+  assert.ok(!x.hire.kept().areHelpersClosed);
+  x.host.heard({ purchaseId: id }); // nothing to look at yet, and no fault
+  x.openDoor();
+  assert.equal((await x.engage(wish)).code, 'HELPERS_WAITS');
+  assert.equal(x.hire.kept().helpers.length, 1);
 });
 
 test('no reason that there is makes one that was paid "not hired", also when it is over', async (t) => {
@@ -199,7 +300,7 @@ test('one whose part lies at Junction41 and can\'t be checked here isn\'t asked 
   await x.engage();
   const p = await x.works();
   x.job = { status: 'delivered' };
-  x.move(p.id, { state: 'working', cause: 'DELIVERY_UNCHECKED', reviewUntil: new Date(Date.now() + HOUR).toISOString(), todo: null });
+  x.move(p.id, { state: 'working', cause: 'DELIVERY_UNCHECKED', notHereSince: new Date().toISOString(), reviewUntil: new Date(Date.now() + HOUR).toISOString(), todo: null });
   assert.equal((await x.asks({ what: 'finish', id: 'f1', no: 1, rating: null, text: null })).code, null);
   await x.host.of('writer').close(x.hire);
   assert.deepEqual([x.did, x.hire.kept().areHelpersClosed], [[], true]);

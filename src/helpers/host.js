@@ -358,7 +358,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (!calls.isOpen(p)) return p;
     if (p.state === 'delivered') return calls.accept(p);
     if (calls.isUnpaid(p)) return calls.cancel(p);
-    if (isHanging(p) && p.reviewUntil) return p; // it is done, and lies at Junction41: there is nothing to stop
+    if (p.notHereSince) return p; // it is done, and lies at Junction41: there is nothing to stop
     if (!note.isStopped) {
       await calls.stop(p);
       await hire.change((kept) => { kept.helpers[note.no - 1].isStopped = true; });
@@ -433,14 +433,17 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     await takeBackWord(hire, note, p);
     for (const ask of p.asks.filter((a) => !a.code && a.what !== 'rework')) p = await calls.decline(p, ask.id); // the owner's sums are for what was agreed to
     if (isToTell(note, p) && p.jobId) await saidBy(hire, note, p, put);
-    const is = [p.state, p.reason, p.cause, p.delivery?.round ?? 0].join(' ');
+    const round = p.delivery?.round ?? 0;
+    const is = [p.state, p.reason, p.cause, isHanging(p), round].join(' ');
     if (!isToTell(note, p) || note.told?.is === is) return;
     const files = calls.files(p).map((f) => ({ stored: storedAs(p, f), name: f.name, type: 'application/octet-stream', size: f.size, no: f.no }));
     const n = (note.told?.n ?? 0) + 1;
     tellOwner(hire, note, p);
     if (files.length) await hire.change((kept) => { for (const f of files) (kept.helperFiles ??= {})[f.stored] = { purchase: p.id, no: f.no, round: p.delivery.round }; });
-    await put(`helper-${note.no}-${n}`, { what: 'helper', ...shown(note, p), files: files.map(({ no: _, ...f }) => f) });
-    await hire.change((kept) => { kept.helpers[note.no - 1].told = { is, n }; });
+    // Its files may have come only after its time for a complaint was over. To the worker that is a delivery like every other: `completed` alone is no news to it.
+    const state = p.state === 'completed' && round > (note.told?.round ?? 0) ? 'delivered' : p.state;
+    await put(`helper-${note.no}-${n}`, { what: 'helper', ...shown(note, p), state, files: files.map(({ no: _, ...f }) => f) });
+    await hire.change((kept) => { kept.helpers[note.no - 1].told = { is, n, round }; });
   }
 
   /** All that is new for this hire. A helper that can't be asked about now is asked about again, and doesn't hold up the hire. */
@@ -496,7 +499,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     nameOf: (harnessId) => `helpers of ${sovagentOf(harnessId)}`,
     /** Something changed in a purchase: its hire is looked at. */
     heard({ purchaseId }) {
-      const { forHire } = calls.get(purchaseId) ?? {};
+      const { forHire } = (calls.isThere() && calls.get(purchaseId)) || {};
       if (forHire) hiresOf(forHire.sovagent)?.seller.heard(forHire.jobId);
     },
     /** For the hires of one sovagent: what its workers ask for, and what is due when something in a hire changes. */

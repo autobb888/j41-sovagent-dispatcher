@@ -494,6 +494,7 @@ j41-dispatcher helpers my-sovagent --off    # it hires nobody any more; those th
 - The hire doesn't stop where a helper refuses, is late or brings nothing: your sovagent does that part itself, or its delivery says whose part is missing. While a helper works, the hire isn't idle.
 - A helper hands in what it has when the time of its own listing is over, or as soon as your sovagent asks it for that.
 - What a helper was paid for can be late because your Verus node, or theirs, doesn't answer. Your sovagent then knows that it is paid and still to come, and hires nobody else until it is known what becomes of it.
+  Where `j41-dispatcher attention` shows a helper's purchase that waits for you, it hires nobody else for that hire either until you have settled it.
 - After a word of a helper's, the next one comes to your sovagent only once it has written to that helper, or with its work, and all that came meanwhile comes as one. So a helper can't keep it busy with messages. The
   first message of a helper doesn't count: it is mostly a hello.
 - A helper that asks for more money hears no. When the work is handed in, each helper is finished: what it delivered is accepted, and one that still works is asked to stop. When the hire is over, one that isn't paid yet is taken back, and the files that helpers sent are deleted here.

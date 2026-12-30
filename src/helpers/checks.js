@@ -24,11 +24,14 @@ function leftOf(perHire, others) {
   return fixed(left > 0n ? left : 0n);
 }
 
+/** Is it still open whether its payment left? For a while the door keeps such a purchase where it was, and then it is its owner's. */
+const isPaymentUnknown = (p) => (p.state === 'placed' || p.state === 'paying') && p.cause === 'PAY_UNKNOWN';
 /**
- * It is hired, and nobody can say now what becomes of it: what it delivered can't be checked or had here, or whether its payment left isn't known. `cause` beside a
- * helper at work says what stands in the way. Only where nothing was paid, and nothing can have been, is a purchase that doesn't get on one that wasn't made.
+ * It is hired, and nobody can say now what becomes of it: what it delivered can't be checked or had here, or whether its payment left isn't known. A helper at
+ * work that only has some trouble (`cause`) isn't meant: a message that nobody has checked yet, or a second yes that differs. Else a helper could keep its
+ * hirer from every other one.
  */
-const isHanging = (p) => p.state === 'needs_owner' || (p.state === 'working' && Boolean(p.cause));
+const isHanging = (p) => p.state === 'needs_owner' || (p.state === 'working' && Boolean(p.notHereSince)) || isPaymentUnknown(p);
 
 /**
  * Everybody who could be behind an identity: itself, the addresses of its keys, and who may revoke it or give it other keys. `common`: accounts that stand

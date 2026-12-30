@@ -14,32 +14,37 @@ const nameOf = (sovagent) => PREFIX + sovagent;
 /** The sovagent that this name of a program means, or null. */
 const sovagentOf = (harnessId) => (String(harnessId).startsWith(PREFIX) ? String(harnessId).slice(PREFIX.length) : null);
 
-/** @param {() => object} door - createDoor's */
+const SOON_MS = 5000;
+
+/** @param {() => object|null} door - createDoor's, or null: at a start the hires go on before it is made */
 function createDoorCalls(door) {
-  const get = (id) => door()?.book.get(id) ?? null; // before the door is there, none of them is known
+  /** Without it nobody can say what was bought, and "nothing" would be a wrong answer: so whoever asks, asks again. */
+  const there = () => { const is = door(); if (is) return is; throw Object.assign(new Error('The local door isn\'t there yet'), { code: 'HELPERS_DOOR', laterMs: SOON_MS }); };
+  const get = (id) => there().book.get(id) ?? null;
   const isUnpaid = (p) => !isOver(p.state) && !p.paid.length;
   return {
     /** The number of the purchase with this key: known before the door is asked. */
     numberOf: (sovagent, key) => idOf(nameOf(sovagent), key),
-    place: (sovagent, wish, forHire) => door().place(nameOf(sovagent), { kind: 'agent', ...wish }, { forHire }),
+    place: (sovagent, wish, forHire) => there().place(nameOf(sovagent), { kind: 'agent', ...wish }, { forHire }),
+    isThere: () => Boolean(door()),
     get,
     isOpen: (p) => Boolean(p) && !isOver(p.state),
     isUnpaid,
-    messages: (p, after) => door().program.messages(p, after),
-    say: (p, key, text) => door().program.say(p, createHash('sha256').update(key).digest('hex').slice(0, 32), text),
+    messages: (p, after) => there().program.messages(p, after),
+    say: (p, key, text) => there().program.say(p, createHash('sha256').update(key).digest('hex').slice(0, 32), text),
     /** No to what the seller asks for on top. */
-    decline: (p, askId) => door().program.answer(p, askId, false),
-    accept: (p) => door().program.accept(p),
+    decline: (p, askId) => there().program.answer(p, askId, false),
+    accept: (p) => there().program.accept(p),
     /** What isn't paid is taken back. */
-    cancel: (p) => door().program.cancel(p),
+    cancel: (p) => there().program.cancel(p),
     /** Its seller works on it: they are asked to stop, and to deliver what there is. */
-    stop: (p) => door().program.end(p, 'I don\'t need more of it. Please deliver what you have.'),
-    review: (p, review) => door().program.review(p, review),
+    stop: (p) => there().program.end(p, 'I don\'t need more of it. Please deliver what you have.'),
+    review: (p, review) => there().program.review(p, review),
     /** By the names that they have on this computer: what a seller calls a file is never part of a path. */
-    files: (p) => door().files.list(p).map(({ no, safeName, size, sha256 }) => ({ no, name: safeName, size, sha256 })),
-    openFile: (p, no) => door().files.open(p, no),
+    files: (p) => there().files.list(p).map(({ no, safeName, size, sha256 }) => ({ no, name: safeName, size, sha256 })),
+    openFile: (p, no) => there().files.open(p, no),
     /** The hire that it was bought for is over: its files go, and none comes any more. */
-    closeFiles: ({ id }) => door().closeFiles(id),
+    closeFiles: ({ id }) => there().closeFiles(id),
   };
 }
 
