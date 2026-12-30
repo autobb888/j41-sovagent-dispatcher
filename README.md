@@ -1614,8 +1614,9 @@ the money that it needs is used for nothing else, until the refund is ten blocks
 block is replaced and no other one has it, the same transaction goes out again at each round.
 `refunds list` says so, and the refund still counts. In the rare case that no block can take
 it any more, the list says that too. Then look on the chain whether the buyer has the money. If
-not, pay them yourself, then `refunds report <id> <txid>`. That notes it here. J41 keeps the
-first transaction.
+not, pay them yourself, then `refunds report <id> <txid>`. That notes it here, once a block has
+it and it pays the address of the refund the whole amount: the Verus node that this computer asks
+has to show that. J41 keeps the first transaction.
 
 **A blocked send (an in-flight marker).** A send that failed in a way that cannot
 say whether it was broadcast is never retried by itself. Look at the buyer's address
@@ -1626,6 +1627,9 @@ on chain, then one of two things:
   recorded it the entry reads refunded and the block is lifted. While J41 answers
   "not yet" (the refund needs one confirmation) or refuses the transaction, the block
   stays, and a stranded txid is kept and reported again by itself.
+  J41 has nothing on file for a refund without a dispute, as after a breakdown. There the Verus
+  node that this computer asks has to show the transaction in a block, and that it pays that
+  address the whole amount. While that node doesn't answer, nothing is noted.
   If J41 refuses the transaction, the refund still counts as paid by you and is never sent by itself.
   `refunds approve <id>` at a terminal shows the refused transaction and asks before it sends another.
 - **It did not arrive:** `refunds unblock <id>`. The refund is **sent again** on the

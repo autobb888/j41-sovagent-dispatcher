@@ -7,7 +7,7 @@
 //   to the leg's pay address, after J41 confirms the leg is still owed by this dispatcher;
 //   the txid is reported to J41 until J41 records it.
 const test = require('node:test');
-const { nodeOf, HEIGHT } = require('./helpers/refund-fits');
+const { nodeOf, HEIGHT, pays } = require('./helpers/refund-fits');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -725,6 +725,10 @@ test('W25 (I-1): a dispute refund blocked in flight that landed: `refunds report
   assert.match(refunded(), /job-dispute-1/);
 
   // A refund with no dispute has no platform record: reportable only to resolve a blocked send.
+  // The seller's own look at the chain stands in for that.
+  await assert.rejects(() => refundsReport(state, 'job-crash-1', TX('d')), /pays \S+ nothing/);
+  assert.ok(readRefundInflight('job-crash-1'));
+  state.chainSource.getTransaction = async (txid) => pays(txid, [[BUYER_I, 2.5]]);
   const crash = await quiet(() => refundsReport(state, 'job-crash-1', TX('d')));
   assert.equal(crash.out.recorded, true);
   assert.equal(readRefundInflight('job-crash-1'), null);

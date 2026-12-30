@@ -15976,10 +15976,12 @@ async function refundsReport(state, key, txid, ledgerPath) {
   txid = String(txid).toLowerCase();
   const entry = loadPendingRefunds(ledgerPath)[key];
   if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
-  const { canStillPay, lostBlocks, txidIn } = require('./lists/refunds');
+  const { canStillPay, keptRefunds, lostBlocks, txidIn } = require('./lists/refunds');
   const lost = lostBlocks(DISPATCHER_DIR).find((is) => is.key === key);
-  if (lost?.state === 'lost') { // Junction41 has the first one noted, and that isn't taken back: the seller's word is enough for this list
+  if (lost?.state === 'lost') { // Junction41 has the first one noted, and that isn't taken back: this is for the lists here
     if (lost.txid.toLowerCase() === txid) throw new Error(`${txid} can't get into a block any more. Look on the chain whether the buyer has the money. If not, pay them, and report that transaction`);
+    await lookAtNamed(state, key, txid, keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === key), ledgerPath);
+    if (lostBlocks(DISPATCHER_DIR).find((is) => is.key === key)?.state !== 'lost') throw new Error(`A block has ${lost.txid} after all, so the buyer has that refund too. Nothing was noted`);
     fs.rmSync(keptRefundPath(key), { force: true });
     updatePendingRefunds((m) => { if (m[key]) Object.assign(m[key], { refundTxid: txid, replacedRefundTxid: lost.txid }); }, ledgerPath);
     console.log(`[refunds] ✅ ${txid} is noted as the refund of ${key}, in the place of ${lost.txid}. Nothing is sent.`);
@@ -15998,6 +16000,29 @@ async function refundsReport(state, key, txid, ledgerPath) {
   if (isStrandedEntry(entry) || String(key).startsWith(STRANDED_PREFIX)) return refundsReportStranded(state, key, txid, entry, ledgerPath);
   return refundsReportJob(state, key, txid, entry, ledgerPath);
 }
+
+/** What this transaction already pays by what is noted here: other refunds, and payments that this computer sent. In coins, NaN where one of them has no amount. */
+function paidWithIt(txid, key, ledgerPath) {
+  const isIt = (is) => String(is?.txid ?? is?.refundTxid ?? '').toLowerCase() === txid;
+  const ledger = loadPendingRefunds(ledgerPath);
+  const by = new Map(); // each refund or hire counts once
+  const { SPEND_LEDGER_PATH: sent } = require('./spend-policy');
+  for (const line of fs.existsSync(sent) ? fs.readFileSync(sent, 'utf8').split('\n') : []) {
+    if (!line.includes(txid)) continue;
+    let is; try { is = JSON.parse(line); } catch { continue; }
+    if (is.event === 'broadcast_outcome' && isIt(is)) by.set(is.jobId, Number(is.amountSats) / 1e8);
+  }
+  for (const all of [loadStrandedReports(STRANDED_REPORTS_PATH), loadDisputeReports(DISPUTE_REPORTS_PATH), ledger]) {
+    for (const [id, is] of Object.entries(all)) if (isIt(is)) by.set(id, Number(ledger[id]?.refundAmount ?? is.amount));
+  }
+  by.delete(key);
+  return [...by.values()].reduce((sum, amount) => sum + amount, 0);
+}
+
+/** Throws unless a block has this transaction, and it pays what this refund is (`of`: its marker). */
+const lookAtNamed = (state, key, txid, of, ledgerPath) => require('./refund-look').lookAtRefund({
+  txid, to: of.buyerAddress, amount: of.amount, coin: of.currency || NATIVE_COIN, taken: paidWithIt(txid, key, ledgerPath),
+}, chainSourceOf(state));
 
 async function refundsReportStranded(state, key, txid, entry, ledgerPath) {
   const queued = loadStrandedReports(STRANDED_REPORTS_PATH)[key]; // unreadable: throws, nothing is done
@@ -16104,6 +16129,10 @@ async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
     if (!inflight) {
       throw new Error(`${jobId} has no blocked send to resolve and no dispute to report a refund to. If you paid the buyer yourself, take it out of the queue: j41-dispatcher refunds reject ${jobId} --reason "paid by hand"`);
     }
+    const { payTo, buyerAddress, refundAmount: amount, orphan } = entry;
+    await lookAtNamed(state, jobId, txid, inflight.unreadable ? { buyerAddress: payTo ?? buyerAddress, amount, currency: orphan?.currency } : inflight, ledgerPath);
+    const now = readRefundInflight(jobId);
+    if (now?.at !== inflight.at || now.rawhex !== inflight.rawhex) throw new Error(`the refund of ${jobId} went on while this looked at the chain. Nothing was noted. \`j41-dispatcher refunds\` shows how it is now`);
     settleRefundRecorded(jobId, txid, ledgerPath);
     console.log(`[refunds] ✅ ${txid} recorded as the refund of ${jobId} — its blocked send is resolved; nothing more is sent`);
     return { recorded: true };
