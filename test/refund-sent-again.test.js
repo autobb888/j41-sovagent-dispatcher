@@ -503,6 +503,30 @@ test('a refund that names another currency: no payment is taken for it, and the 
   }
 });
 
+test('one transaction that pays two buyers is the refund of each: what it pays somebody else takes nothing away', async (t) => {
+  const theirs = 'cd'.repeat(32);
+  const r = refund(t, 'job-of-two');
+  r.state._testAgentSession.sendCurrency = async () => { throw new Error('socket hang up'); };
+  await r.round();
+  const marker = r.marker();
+  r.chain[theirs] = pays(theirs, [['iBuyerTest', 1], ['iAnotherBuyer', 1], ['iThirdBuyer', 2]]);
+  const note = (more) => cli.updatePendingRefunds((m) => { m['job-first'] = { status: 'refunded', agentInfoId: 'agent-1', orphan: { currency: 'VRSC' }, refundAmount: 1, refundTxid: theirs, ...more }; });
+  const sent = (jobId, toAddress) => fs.appendFileSync(SPEND_LEDGER_PATH, `${JSON.stringify({ event: 'broadcast_outcome', kind: 'refund', jobId, toAddress, amountSats: '200000000', txid: theirs })}\n`);
+  sent('job-third', 'iThirdBuyer');
+  for (const paid of [{ buyerAddress: 'iBuyerTest' }, { buyerAddress: 'iAnotherBuyer', payTo: 'iBuyerTest' }, {}]) { // to this one, or nobody knows to whom
+    note(paid);
+    await assert.rejects(() => cli.refundsReport(r.state, 'job-of-two', theirs), /is noted here for something else already/, JSON.stringify(paid));
+  }
+  for (const paid of [{ buyerAddress: 'iAnotherBuyer' }, { buyerAddress: 'iBuyerTest', payTo: 'iAnotherBuyer' }]) {
+    note(paid);
+    assert.deepEqual(await cli.refundsReport(r.state, 'job-of-two', theirs), { recorded: true });
+    fs.rmSync(path.join(DIR, 'refunded-jobs.json'), { force: true });
+    cli.markRefundInflight('job-of-two', marker);
+  }
+  sent('job-first', 'iBuyerTest');
+  await assert.rejects(() => cli.refundsReport(r.state, 'job-of-two', theirs), /is noted here for something else already/, 'the list says another one, but it went to this one');
+});
+
 test('what else a transaction pays is on file without an amount: then nobody can say what is left of it', async (t) => {
   const theirs = 'cd'.repeat(32);
   const r = refund(t, 'job-left');

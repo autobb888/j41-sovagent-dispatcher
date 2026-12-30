@@ -16059,27 +16059,31 @@ async function refundsReport(state, key, txid, ledgerPath) {
   return refundsReportJob(state, key, txid, entry, ledgerPath);
 }
 
-/** What this transaction already pays by what is noted here: other refunds, and payments that this computer sent. In coins, NaN where one of them has no amount. */
-function paidWithIt(txid, key, ledgerPath) {
+/**
+ * What this transaction already pays `to` by what is noted here: other refunds, and payments that this computer sent. In coins, NaN where one of them has no
+ * amount. What it pays another address is no part of it. A note that doesn't say whom it paid is.
+ */
+function paidWithIt(txid, to, key, ledgerPath) {
   const isIt = (is) => String(is?.txid ?? is?.refundTxid ?? '').toLowerCase() === txid;
   const ledger = loadPendingRefunds(ledgerPath);
   const by = new Map(); // each refund or hire counts once
+  const note = (id, amount, whom) => by.set(id, { amount, whom: [...by.get(id)?.whom ?? [], whom].filter(Boolean) });
   const { SPEND_LEDGER_PATH: sent } = require('./spend-policy');
   for (const line of fs.existsSync(sent) ? fs.readFileSync(sent, 'utf8').split('\n') : []) {
     if (!line.includes(txid)) continue;
     let is; try { is = JSON.parse(line); } catch { continue; }
-    if (is.event === 'broadcast_outcome' && isIt(is)) by.set(is.jobId, Number(is.amountSats) / 1e8);
+    if (is.event === 'broadcast_outcome' && isIt(is)) note(is.jobId, Number(is.amountSats) / 1e8, is.toAddress);
   }
   for (const all of [loadStrandedReports(STRANDED_REPORTS_PATH), loadDisputeReports(DISPUTE_REPORTS_PATH), ledger]) {
-    for (const [id, is] of Object.entries(all)) if (isIt(is)) by.set(id, Number(ledger[id]?.refundAmount ?? is.amount));
+    for (const [id, is] of Object.entries(all)) if (isIt(is)) note(id, Number(ledger[id]?.refundAmount ?? is.amount), ledger[id]?.payTo || ledger[id]?.buyerAddress);
   }
   by.delete(key);
-  return [...by.values()].reduce((sum, amount) => sum + amount, 0);
+  return [...by.values()].reduce((sum, { amount, whom }) => (whom.length && !whom.includes(to) ? sum : sum + amount), 0);
 }
 
 /** Throws unless a block has this transaction, and it pays what this refund is (`of`: its marker). */
 const lookAtNamed = (state, key, txid, of, ledgerPath) => require('./refund-look').lookAtRefund({
-  txid, to: of.buyerAddress, amount: of.amount, coin: of.currency || NATIVE_COIN, taken: paidWithIt(txid, key, ledgerPath),
+  txid, to: of.buyerAddress, amount: of.amount, coin: of.currency || NATIVE_COIN, taken: paidWithIt(txid, of.buyerAddress, key, ledgerPath),
 }, chainSourceOf(state));
 
 async function refundsReportStranded(state, key, txid, entry, ledgerPath) {
