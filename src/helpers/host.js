@@ -368,7 +368,9 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     async tell(hire, { id, no, text }) {
       const as = `helper-${no}-${crypto.createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
       const is = await asAnswer(hire, id, () => tell(sovagent, hire, { id, no, text, as }));
-      if (is.code && isFit('chat', text) && await hire.said(shownAs(as, no, text)[0].id)) await hire.say({ id: `${as}-none`, kind: 'chat', text: `My last message to helper ${no} didn't reach it.` });
+      if (is.code && isFit('chat', text) && await hire.said(shownAs(as, no, text)[0].id)) {
+        await hire.say({ id: `${as}-none`, kind: 'chat', text: `My last message to helper ${no} didn't reach it.` }).catch((e) => log(`[Helpers] ${hire.jobId}, helper ${no}: its buyer couldn't be told that a message didn't reach it (${e.code ?? e.name}).`));
+      }
       return is;
     },
     /** Done with it. With a rating it is reviewed too, once it is accepted; whether that goes out is the owner's to say, as for every program. */
