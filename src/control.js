@@ -950,7 +950,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
     }
 
     case 'history': {
-      // Recent completed jobs from disk — read from _live (active) and _logs (archived)
+      // Readable jobs from disk, read from _live (active) and _logs (archived), and what was sold sealed (sealed-hires/history.js)
       const JOBS_DIR = path.join(os.homedir(), '.j41', 'dispatcher', 'jobs');
       const jobs = [];
       try {
@@ -988,7 +988,8 @@ async function handleCommand(cmd, state, handlers, startedAt) {
           });
         }
       } catch {}
-      return { jobs };
+      const statesOf = handlers.statesOf ?? (async () => null);
+      return { jobs, sealed: await state.sealedHires?.history({ limit: cmd.limit || 20, statesOf }) ?? [] };
     }
 
     case 'providers': {

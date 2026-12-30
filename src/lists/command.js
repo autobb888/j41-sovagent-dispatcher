@@ -59,4 +59,4 @@ async function runListCommand(name, o, { io = console, dir, port, warnings, call
   return is;
 }
 
-module.exports = { ask, runListCommand, attentionLines, salesLines, notAskedLines, saleLine };
+module.exports = { ask, runListCommand, attentionLines, salesLines, notAskedLines, saleLine, STATE, minute, u };

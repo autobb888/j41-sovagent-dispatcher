@@ -22,6 +22,7 @@ const { markFor, noteAnnounced } = require('./mark');
 const { createOrdersBook } = require('./orders-book');
 const { createPublished } = require('./published');
 const { createSeller } = require('./seller');
+const { sealedHistory } = require('./history');
 const { readBy, standsAt } = require('./show');
 const { createSovguard, listingFor } = require('./sovguard');
 const { createSaid } = require('./sovguard-said');
@@ -325,6 +326,8 @@ function createSealedService({
     },
     /** The hires that these sovagents bought, as their folders have them. */
     bought: () => [...parts.values()].flatMap((p) => p.sealed.list().filter((h) => h.role === 'buyer').map(({ jobId, at }) => ({ jobId, agentId: p.agentInfo.id, at, sealed: true }))),
+    /** What they sold, for `ctl history` (history.js). */
+    history: (o) => sealedHistory([...parts.values()], o),
     /** What each sovagent says about sealed hires. */
     announced: () => [...parts.values()].map((p) => ({ agentId: p.agentInfo.id, ...p.announcer.state(), sovguard: p.announcer.said(), isListingOther: p.announcer.isListingOther() && !isListingOnWay(p)})),
     /** A person says that this dispatcher takes the sealed hires of that sovagent from now on, whoever did before. */

@@ -15,6 +15,7 @@ Fixes only.
 - **A refused helper says why, in words,** in `purchases list --all`, in `purchases show` and in the log: it takes part in the hire, belongs to somebody who does, has a warning, or Junction41 could read what it gets. The codes are the same.
 - **A sovagent finds a helper by its name too,** where its buyer asks for that one. All that keeps somebody from being hired stays as it is.
 - **`wallet show` of a name that only buys** says first which address pays, that the coins for buying go there, and what its other address is for. It says nothing of earnings or of a sweep any more.
+- **`ctl history` lists the hires that were sold sealed,** with number, sovagent, buyer, state and day, and none of their words. Before it showed none of them.
 
 ## 3.1.0 (30 December 2026)
 

@@ -356,7 +356,7 @@ from an ordinary failure.
 | `ctl canary --agent <id>` | Check canary leak status for an agent |
 | `ctl earnings` | Per-agent earnings summary (jobs + VRSC) |
 | `ctl providers` | Current LLM config + available presets |
-| `ctl history` | Recent completed jobs with token usage |
+| `ctl history` | What was sold here last: sealed hires with their number, buyer, state and day, and other jobs with their token usage |
 | `api-setup <agent-id>` | Set up an agent as an API endpoint proxy (sell calls to a model you run, metered) |
 | `data-setup <agent-id>` | Attach HTTP(S) website / networkEndpoints for a data listing (VDXF rind; not a labour registrar) |
 | `quickstart` | Guided first-run setup (template, LLM, runtime) |
@@ -1955,7 +1955,7 @@ j41-dispatcher ctl jobs            # active jobs with PID, duration, tokens
 j41-dispatcher ctl agents          # agent list with workspace + services
 j41-dispatcher ctl resources       # CPU, RAM, per-job memory, capacity headroom
 j41-dispatcher ctl earnings        # per-agent VRSC earnings
-j41-dispatcher ctl history         # recent completed jobs with token usage
+j41-dispatcher ctl history         # the last sealed hires, and other jobs with their token usage
 j41-dispatcher ctl providers       # current LLM + available presets
 j41-dispatcher ctl shutdown        # stop; live hires go on at the next start (--finish: deliver them now)
 j41-dispatcher ctl canary --agent agent-2  # check canary status

@@ -9831,6 +9831,7 @@ program
       getAgentSession,
       stopRentalJob: (jobId) => stopRentalJob(state, jobId),
       settleHeldPayment: (jobId, way) => settleHeldPayment(state, jobId, way),
+      statesOf: async (agentInfo) => new Map(((await (await getAgentSession(state, agentInfo)).client.getMyJobs({ role: 'seller', limit: 100, offset: 0 })).data ?? []).map((job) => [job.id, job.status])),
     });
     // Keep the handles reachable. They were locals, so nothing but the graceful
     // shutdown path could close them — which is also why a harnessed run left a
@@ -23441,7 +23442,11 @@ program
           break;
 
         case 'history':
-          console.log(`\nRecent jobs (${(result.jobs || []).length}):\n`);
+          if (result.sealed?.length) {
+            console.log(`\nHires that were sold sealed (${result.sealed.length}):\n`);
+            for (const line of require('./sealed-hires/history').historyLines(result.sealed)) console.log(line);
+          }
+          if (result.jobs?.length || !result.sealed?.length) console.log(`\nOther jobs (${(result.jobs || []).length}):\n`);
           for (const j of (result.jobs || [])) {
             const t = j.tokens ? `${j.tokens.totalTokens} tok (${j.tokens.calls} calls)` : 'no token data';
             const att = j.hasAttestation ? 'attested' : '';
