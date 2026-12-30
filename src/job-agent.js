@@ -3012,6 +3012,7 @@ async function surfaceDispute(job, agent) {
   const reason = d.reason || 'no reason given';
   const deadline_at = d.deadline_at || null;
   const owner = d.deadline_owner || null;
+  const isOver = Date.parse(deadline_at) <= Date.now(); // this program was off for a while
   const when = deadline_at ? `by ${deadline_at}` : 'soon (no deadline set)';
   const whose = owner === 'seller' ? "it's your move" : owner === 'buyer' ? "waiting on the buyer" : '';
 
@@ -3028,7 +3029,7 @@ async function surfaceDispute(job, agent) {
     // nowhere while `[DISPUTE] surfaced …` still logged success.
     await ensureChatConnected(agent, job.id);
     await agent.sendChatMessage(job.id,
-      `⚠️ A dispute was filed on this job: "${reason}". A response is needed ${when}${whose ? ` — ${whose}` : ''}.`);
+      `⚠️ A dispute was filed on this job: "${reason}". ${isOver ? `The time to answer it ended at ${deadline_at}` : `A response is needed ${when}${whose ? ` — ${whose}` : ''}`}.`);
   } catch (e) { console.error(`[DISPUTE] surface chat failed: ${e.message}`); }
 
   console.log(`[DISPUTE] surfaced job ${job.id} — reason=${letters(reason)} deadline=${deadline_at || 'none'} owner=${owner || 'n/a'}`);

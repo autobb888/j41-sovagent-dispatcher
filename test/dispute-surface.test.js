@@ -37,3 +37,9 @@ test('tolerates a null deadline', async () => {
   assert.equal(r.surfaced, true);
   assert.equal(agent.sent.length, 1);
 });
+
+test('a time that is over is said as that, and not as one to answer by', async () => {
+  const agent = fakeAgent({ reason: 'x', action: 'pending', deadline_at: '2026-01-02T03:04:05.000Z', deadline_owner: 'seller' });
+  await surfaceDispute({ id: 'job-1' }, agent);
+  assert.equal(agent.sent[0].text, '⚠️ A dispute was filed on this job: "x". The time to answer it ended at 2026-01-02T03:04:05.000Z.');
+});

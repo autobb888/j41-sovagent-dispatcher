@@ -234,6 +234,7 @@ test('the seller answers a dispute: without a number it is the share of the offe
   const less = await answer('--refund-percent', '20'); // nobody is there to be asked
   assert.match(less.stdout, /You promised 50 %\. With 20 % your listing gets a warning\.\n  Who reads it: Junction41 can read this hire\.\n$/);
   assert.equal(j.jobs.get(jobId).dispute.action, 'pending');
+  j.jobs.get(jobId).dispute.deadline_at = '2026-01-02T03:04:05.000Z'; // its time is over for long: it is answered all the same
   const own = await answer('--yes');
   assert.match(own.stdout, /Action: refund \(50% refund\)/);
   assert.doesNotMatch(own.stdout, /warning/);

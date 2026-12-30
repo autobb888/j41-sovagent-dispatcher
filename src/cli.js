@@ -13018,6 +13018,7 @@ async function queueDisputedJobForRespawn(state, jobId, opts = {}) {
   const respawn = opts.respawnReadyResumes || respawnReadyResumes;
   const persist = opts.persistReactivationQueue || persistReactivationQueue;
 
+  state._disputesSeen?.delete(jobId); // something new happened with it
   const active = state.active.get(jobId);
   if (active) {
     if (opts.isSentBack) return { forwarded: false }; // it has a worker meanwhile, and the poll tells it
@@ -13537,8 +13538,10 @@ const MAX_RECONCILE_ATTEMPTS_PER_JOB = 3;
  *  - `rework`  — there is work to redo. Always actionable.
  *  - `disputed` — only while the dispute is unanswered AND its deadline is still in
  *    the future. A dispute the seller already answered needs no worker (the refund
- *    or rework path owns it), and a lapsed one cannot be influenced by anything we
- *    spawn — the platform has already decided it on default terms.
+ *    or rework path owns it). Neither does one whose time to answer is over: a worker
+ *    only tells of a complaint, and never answers one. If the hire was paid and
+ *    delivered it stays open until the seller answers, by hand and at any time
+ *    (`respond-dispute`), and `attention` shows it until then.
  *
  * Without this, the first sweep after an upgrade respawns every historical dispute
  * on the account, including months-old ones already sitting in the operator's
@@ -13584,10 +13587,27 @@ function shouldReconcileJob(job, nowMs = Date.now(), opts = {}) {
   if (deadline) {
     const t = Date.parse(deadline);
     if (Number.isFinite(t) && t <= nowMs) {
-      return { respawn: false, why: `dispute deadline passed (${deadline})` };
+      return { respawn: false, why: `the time to answer it ended at ${deadline}, and only a person can answer it` };
     }
   }
   return { respawn: true, why: 'dispute open and unanswered' };
+}
+
+/** So long the sweep keeps what Junction41 said of a dispute. A complaint can stay open for months, and nobody has to ask about it with every sweep. */
+const DISPUTE_ASKED_AGAIN_MS = 60 * 60 * 1000;
+
+/** The dispute of this job, or null where Junction41 has no record of one. Its list of jobs says nothing of it. Throws where it can't be asked. */
+async function disputeForSweep(state, job, client) {
+  if (job.dispute) return job.dispute;
+  const seen = (state._disputesSeen ??= new Map());
+  const before = seen.get(job.id);
+  if (before && Date.now() - before.at < DISPUTE_ASKED_AGAIN_MS) return before.dispute;
+  let dispute = null;
+  try { dispute = require('./dispute-sweep').unwrapDispute(await client.getDispute(job.id)); } catch (e) {
+    if (e.code !== 'NO_DISPUTE' && (e.statusCode ?? e.status) !== 404) throw e;
+  }
+  seen.set(job.id, { at: Date.now(), dispute });
+  return dispute;
 }
 
 /**
@@ -13647,8 +13667,10 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       jobs = [];
     }
 
+    let isAsked = true; // until Junction41 can't say what is with a dispute: the next sweep asks for the rest
     for (const job of [...(sentBack.get(agentInfo.id) ?? []), ...jobs]) {
       summary.checked++;
+      if (job.status !== 'disputed') state._disputesSeen?.delete(job.id); // the next one is another
       if (job.sealed) continue;                    // it has a worker of its own (sealed-hires/)
       const status = sendBack.statusKey(job);
       const isBack = status !== job.status;
@@ -13665,7 +13687,18 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
         continue;
       }
 
-      const verdict = shouldReconcileJob(job, Date.now(), { refundLedger });
+      let verdict = shouldReconcileJob(job, Date.now(), { refundLedger });
+      let dispute = null;
+      if (verdict.respawn && job.status === 'disputed') {
+        if (!isAsked) { summary.skipped++; continue; }
+        try { dispute = await disputeForSweep(state, job, (await getSession(state, agentInfo)).client); } catch (e) {
+          isAsked = false;
+          summary.failed++;
+          console.error(`[DisputeReconcile] ${agentInfo.id}: the dispute of ${job.id} couldn't be asked about (${untrusted(e.message, 200)}). The next sweep asks again`);
+          continue;
+        }
+        verdict = shouldReconcileJob({ ...job, dispute }, Date.now(), { refundLedger });
+      }
       if (!verdict.respawn) {
         summary.skipped++;
         continue;
@@ -13684,7 +13717,10 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
         if (isBack) holdSentBack(state, agentInfo, job, before.isFinal ? before.why : `${MAX_RECONCILE_ATTEMPTS_PER_JOB} workers began it, and none handed it in${before.why ? ` (the last one: ${before.why})` : ''}`);
         else if (priorAttempts === MAX_RECONCILE_ATTEMPTS_PER_JOB) {
           attempts.set(job.id, { status: job.status, times: priorAttempts + 1 }); // log once, then stay quiet
-          console.error(`[DisputeReconcile] ⛔ GIVING UP on ${job.id.substring(0, 8)} (${agentInfo.id}) after ` +
+          if (dispute) {
+            console.error(`[DisputeReconcile] ⚠️  The complaint about ${job.id} (${agentInfo.id}) waits for your answer: j41-dispatcher respond-dispute ${job.id} --agent ${agentInfo.id} --action refund|rework|rejected --message <text>. `
+              + 'No more workers are started for it until the dispatcher starts again.');
+          } else console.error(`[DisputeReconcile] ⛔ GIVING UP on ${job.id.substring(0, 8)} (${agentInfo.id}) after ` +
             `${MAX_RECONCILE_ATTEMPTS_PER_JOB} respawns — it reports "${job.status}" but never progresses. ` +
             'This usually means the platform has a job whose dispute record is missing or unresolvable. ' +
             `Inspect with: j41-dispatcher ctl jobs   —   it will not be retried until the dispatcher restarts.`);
@@ -13701,7 +13737,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
       const start = () => {
         console.log(`[DisputeReconcile] job ${job.id.substring(0, 8)} is ${job.status} with no worker (${verdict.why}) — respawning for ${agentInfo.id}`);
         attempts.set(job.id, { status, times: priorAttempts + 1, ...(isBack && { why: before?.why, work: sendBack.workOf(job) }) });
-        return queueFn(state, job.id, { agentId: agentInfo.id, reason: job.dispute?.reason, ...(isBack && { isSentBack: true }) });
+        return queueFn(state, job.id, { agentId: agentInfo.id, reason: dispute?.reason, ...(isBack && { isSentBack: true }) });
       };
       try {
         // Same entry point the webhook uses, so there is exactly one respawn path.

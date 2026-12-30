@@ -1563,6 +1563,9 @@ j41-dispatcher respond-dispute <jobId> \
   --message "Work was delivered as specified"
 ```
 
+**You can still answer when your 72 hours for it are over.** A complaint about a hire that was paid and delivered stays open until you answer it or the buyer takes it back, and as long as it does buyers see a warning beside your
+name. `j41-dispatcher attention` shows it first. No worker is started for it any more, and you need none to answer.
+
 Without `--refund-percent` a refund is the share that the offer promises which the buyer ordered.
 If you raised the complaint yourself, you can't say no to it, and pay back at least what you promised, or all of it if you promised nothing. The command says so before it signs. Or offer the work again.
 

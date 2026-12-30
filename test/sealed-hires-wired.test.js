@@ -583,6 +583,20 @@ test('respond-dispute: the words and the numbers go sealed, and the refund that 
   assert.deepEqual([entry.status, entry.refundAmount], ['pending_approval', 0.4]);
 });
 
+test('respond-dispute: a complaint whose time to answer is over is answered as any other, in words that only its buyer reads, also while no dispatcher runs', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w);
+  const { mine, job } = await disputed(w);
+  job.dispute.deadline_at = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  const { checked, respawned } = await cli.reconcileOrphanedDisputes(w.state, { refundLedger: {} });
+  assert.deepEqual([checked > 0, respawned, w.starts.length], [true, 0, 0], 'nobody starts to work because of it');
+  await w.state.sealedHires.stop();
+  const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', 'rejected', '--message', 'It was agreed in the secret line.', '--yes');
+  assert.deepEqual([code, job.dispute.action], [0, 'rejected'], out);
+  assert.match((await wordsOf(mine)).find((m) => m.kind === 'dispute_response').text, /It was agreed in the secret line\.$/);
+  assert.equal(w.j41.seen.some((s) => /secret line/i.test(s)), false);
+});
+
 test('respond-dispute, with no rework left in the policy: the buyer is told in the hire, and nothing is offered', async (t) => {
   const w = await world(t);
   const run = await asCommand(t, w, { policy: { maxReworkCycles: 0 } });

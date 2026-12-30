@@ -22,6 +22,7 @@ const {
   MAX_RECONCILE_RESPAWNS_PER_SWEEP,
   MAX_RECONCILE_ATTEMPTS_PER_JOB,
   reconcileOrphanedDisputes,
+  queueDisputedJobForRespawn,
   readShutdownDeactivated,
   writeShutdownDeactivated,
   clearShutdownDeactivated,
@@ -132,7 +133,8 @@ function reconState({ jobsByAgent, active = [], queue = [], reactivationQueue = 
   };
 }
 
-function reconOpts(state, calls, { throwFor = null } = {}) {
+/** `disputeOf`: what Junction41 says of the dispute of a job. Its list of jobs says nothing of it. */
+function reconOpts(state, calls, { throwFor = null, disputeOf = () => ({ action: 'pending', deadline_at: new Date(Date.now() + 86400000).toISOString() }) } = {}) {
   return {
     getAgentSession: async (_s, agentInfo) => ({
       client: {
@@ -140,6 +142,7 @@ function reconOpts(state, calls, { throwFor = null } = {}) {
           if (throwFor === agentInfo.id) throw new Error('platform 503');
           return { data: (state._jobsByAgent[agentInfo.id] || []).filter(j => j.status === status) };
         },
+        getDispute: async (id) => disputeOf(id),
       },
     }),
     refundLedger: {},
@@ -247,7 +250,7 @@ test('a job absent from the ledger is unaffected by it', () => {
   assert.equal(v.respawn, true);
 });
 
-test('a lapsed dispute is not worth a container — nothing we spawn can change it', () => {
+test('a complaint whose time to answer is over gets no worker: only a person can answer it', () => {
   const v = shouldReconcileJob({ id: 'j', status: 'disputed', dispute: { action: 'pending', deadline_at: PAST } });
   assert.equal(v.respawn, false);
 });
@@ -387,6 +390,94 @@ test('work that is promised a second time, after none came the first time, gets 
   job.status = 'rework';
   await sweeps();
   assert.equal(calls.length, 2 * MAX_RECONCILE_ATTEMPTS_PER_JOB);
+});
+
+// ── a complaint that the seller doesn't answer ───────────────────────────────
+//
+// It stays open for as long as nobody answers it, and Junction41's list of jobs says nothing of its time. So it is asked for, once.
+
+/** Runs `sweeps` sweeps and gives what was printed. */
+async function sweepsOf(state, opts, sweeps) {
+  const said = [];
+  const before = [console.log, console.error];
+  [console.log, console.error] = [(l) => said.push(String(l)), (l) => said.push(String(l))];
+  try { for (let i = 0; i < sweeps; i += 1) await reconcileOrphanedDisputes(state, opts); } finally { [console.log, console.error] = before; }
+  return said.join('\n');
+}
+
+test('a complaint whose time to answer is over starts no worker, also after a restart, and nobody is told that something is broken', async () => {
+  const JOB = { id: 'late', status: 'disputed' };
+  const asked = [];
+  const calls = [];
+  let dispute = { action: 'pending', deadline_at: PAST };
+  const disputeOf = (id) => { asked.push(id); return dispute; };
+  const events = [];
+  const state = { ...reconState({ jobsByAgent: { 'agent-6': [JOB] } }), emitEvent: (type) => events.push(type) };
+  const opts = reconOpts(state, calls, { disputeOf });
+  assert.equal(await sweepsOf(state, opts, 8), '');
+  assert.deepEqual([calls, events, asked], [[], [], ['late']], 'and it isn\'t asked about with every sweep');
+  const again = reconState({ jobsByAgent: { 'agent-6': [JOB] } });
+  await sweepsOf(again, reconOpts(again, calls, { disputeOf }), 8);
+  assert.deepEqual(calls, []);
+  // What was offered for it needs none either: that waits for the buyer.
+  dispute = { action: 'rework', deadline_at: FUTURE, deadline_owner: 'buyer' };
+  const offered = reconState({ jobsByAgent: { 'agent-6': [JOB] } });
+  await sweepsOf(offered, reconOpts(offered, calls, { disputeOf }), 8);
+  assert.deepEqual(calls, []);
+  // The buyer said no to it, so there is a new time: it is asked about again after a while.
+  dispute = { action: 'pending', deadline_at: FUTURE };
+  const { now } = Date;
+  Date.now = () => now() + 3_600_001;
+  try { await sweepsOf(state, opts, 1); } finally { Date.now = now; }
+  assert.deepEqual(calls.map((c) => c.jobId), ['late']);
+});
+
+test('what was kept of a dispute is forgotten once something happens with it: the next one gets its worker at once', async () => {
+  for (const happens of [
+    async (state, job, sweep) => { job.status = 'rework'; await sweep(); job.status = 'disputed'; },
+    async (state) => { state.active.set('late', {}); await queueDisputedJobForRespawn(state, 'late', { sendToJobAgent: () => true }); state.active.delete('late'); },
+  ]) {
+    const job = { id: 'late', status: 'disputed' };
+    const state = reconState({ jobsByAgent: { 'agent-6': [job] } });
+    let dispute = { action: 'pending', deadline_at: PAST };
+    const calls = [];
+    const sweep = () => sweepsOf(state, reconOpts(state, calls, { disputeOf: () => dispute }), 1);
+    await sweep();
+    assert.deepEqual(calls, []);
+    dispute = { action: 'pending', deadline_at: FUTURE };
+    await happens(state, job, sweep);
+    calls.length = 0;
+    await sweep();
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('a complaint that Junction41 can\'t be asked about gets no worker until it can', async () => {
+  const state = reconState({ jobsByAgent: { 'agent-6': [{ id: 'j', status: 'disputed' }, { id: 'j2', status: 'disputed' }, { id: 'r', status: 'rework' }] } });
+  const calls = [];
+  let isAway = true;
+  let asked = 0;
+  const opts = reconOpts(state, calls, { disputeOf: () => { asked += 1; if (isAway) throw Object.assign(new Error('try later'), { statusCode: 503 }); return { action: 'pending', deadline_at: FUTURE }; } });
+  assert.match(await sweepsOf(state, opts, 1), /agent-6: the dispute of j couldn't be asked about \(try later\)\. The next sweep asks again/);
+  assert.deepEqual([calls.map((c) => c.jobId), asked], [['r'], 1], 'and what needs no answer goes on');
+  isAway = false;
+  await sweepsOf(state, opts, 1);
+  assert.ok(calls.some((c) => c.jobId === 'j'));
+});
+
+test('after the last worker for an open complaint the seller reads that it waits for them, and only without a record that something is broken', async () => {
+  const say = async (disputeOf) => {
+    const events = [];
+    const state = { ...reconState({ jobsByAgent: { 'agent-6': [{ id: 'open', status: 'disputed' }] } }), emitEvent: (type) => events.push(type) };
+    const calls = [];
+    const said = await sweepsOf(state, reconOpts(state, calls, { disputeOf }), 8);
+    assert.deepEqual([calls.length, events], [MAX_RECONCILE_ATTEMPTS_PER_JOB, ['dispute.reconcile_gave_up']]);
+    return said;
+  };
+  const open = await say(() => ({ action: 'pending', deadline_at: FUTURE }));
+  assert.match(open, /The complaint about open \(agent-6\) waits for your answer: j41-dispatcher respond-dispute open --agent agent-6 --action refund\|rework\|rejected --message <text>\. No more workers are started for it until the dispatcher starts again/);
+  assert.doesNotMatch(open, /GIVING UP|missing or unresolvable/);
+  assert.match(await say(() => { throw Object.assign(new Error('No dispute found for this job'), { statusCode: 404, code: 'NO_DISPUTE' }); }), /GIVING UP on open .*dispute record is missing/s);
 });
 
 // ── shutdown → start fleet handoff ───────────────────────────────────────────
