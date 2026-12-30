@@ -8,6 +8,7 @@
 const { createHash } = require('node:crypto');
 const { idOf } = require('../door/book');
 const { isOver } = require('../door/codes');
+const { HelperError } = require('./errors');
 
 const PREFIX = 'helpers:';
 const nameOf = (sovagent) => PREFIX + sovagent;
@@ -16,10 +17,18 @@ const sovagentOf = (harnessId) => (String(harnessId).startsWith(PREFIX) ? String
 
 const SOON_MS = 5000;
 
-/** @param {() => object|null} door - createDoor's, or null: at a start the hires go on before it is made */
-function createDoorCalls(door) {
-  /** Without it nobody can say what was bought, and "nothing" would be a wrong answer: so whoever asks, asks again. */
-  const there = () => { const is = door(); if (is) return is; throw Object.assign(new Error('The local door isn\'t there yet'), { code: 'HELPERS_DOOR', laterMs: SOON_MS }); };
+/**
+ * @param {() => object|null} door - createDoor's, or null: at a start the hires go on before it is made
+ * @param {{isMissing?: () => boolean}} [o] - the start is through, and it couldn't be made: this run has none
+ */
+function createDoorCalls(door, { isMissing = () => false } = {}) {
+  /** Without it nobody can say what was bought, and "nothing" would be a wrong answer: so whoever asks, asks again, or goes on without it where none comes. */
+  const there = () => {
+    const is = door();
+    if (is) return is;
+    if (isMissing()) throw new HelperError('HELPERS_NOT_NOW');
+    throw Object.assign(new Error('The local door isn\'t there yet'), { code: 'HELPERS_DOOR', laterMs: SOON_MS });
+  };
   const get = (id) => there().book.get(id) ?? null;
   const isUnpaid = (p) => !isOver(p.state) && !p.paid.length;
   return {
@@ -27,6 +36,7 @@ function createDoorCalls(door) {
     numberOf: (sovagent, key) => idOf(nameOf(sovagent), key),
     place: (sovagent, wish, forHire) => there().place(nameOf(sovagent), { kind: 'agent', ...wish }, { forHire }),
     isThere: () => Boolean(door()),
+    isMissing: () => !door() && isMissing(),
     get,
     isOpen: (p) => Boolean(p) && !isOver(p.state),
     isUnpaid,

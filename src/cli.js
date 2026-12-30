@@ -17963,7 +17963,7 @@ function helpersOf(state) {
     state.helpers = createHelpers({
       hiresOf: (id) => { const agentInfo = own(id); return agentInfo && sealedHiresOf(state).of(agentInfo); },
       walletOf: (id) => { const wallet = own(purseOf(path.join(AGENTS_DIR, id))); return isBuyer(wallet) ? wallet : null; },
-      calls: createDoorCalls(() => state._frontDoor?.door ?? null), inBlock: (agentInfo, job, hire) => paymentLookOf(state).inBlock(agentInfo, job, hire),
+      calls: createDoorCalls(() => state._frontDoor?.door ?? null, { isMissing: () => state.startupComplete === true && !state._frontDoor }), inBlock: (agentInfo, job, hire) => paymentLookOf(state).inBlock(agentInfo, job, hire),
       chain: () => chainSourceOf(state), warnings: accountWarnings(), common: [platformIAddressOf(network)].filter(Boolean),
       // Without signing in: the lists are public, and which sovagent looks for help is nobody's to know.
       getServices: (o) => anybody().getServices(o), getCategories: () => anybody().getServiceCategories(),

@@ -271,12 +271,64 @@ test('before the local door is there, right after a start: what needs a helper\'
   assert.equal(x.hire.kept().helpers.length, 1);
   assert.equal((await x.asks({ what: 'finish', id: 'f1', no: 1, rating: null, text: null })).isDone, false);
   await assert.rejects(x.s.worker.desk.getFile({ stored, into }), (e) => e.code !== 'HIRE_FILE_NONE' && e.laterMs > 0);
-  await assert.rejects(x.host.of('writer').close(x.hire), (e) => e.laterMs > 0);
+  await assert.rejects(x.host.of('writer').close(x.hire), { code: 'HELPERS_DOOR' });
   assert.ok(!x.hire.kept().areHelpersClosed);
   x.host.heard({ purchaseId: id }); // nothing to look at yet, and no fault
   x.openDoor();
   assert.equal((await x.engage(wish)).code, 'HELPERS_WAITS');
   assert.equal(x.hire.kept().helpers.length, 1);
+});
+
+test('this dispatcher runs without its local door: a hire that had helpers ends for its buyer all the same, its owner reads once what to do, and the next start lets the helpers go', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  await x.engage({ listing: 'svc-2' });
+  const [one, two] = x.purchases();
+  await x.delivered({ 'page-2.txt': 'Lieve Marta' }, one);
+  await x.until(() => x.got().some((e) => e.state === 'delivered'));
+  await x.works(two);
+  x.door.stop();
+  Object.assign(x, { door: null, hasNoDoor: true });
+  const said = () => x.log.filter((l) => l.includes('without its local door'));
+
+  // While it goes on: nobody asks again and again, and what the worker wants from there is a no at once.
+  for (let i = 0; i < 3; i++) await x.host.of('writer').news(x.hire, async () => assert.fail('nobody knows of anything new'));
+  assert.equal(said().length, 1);
+  assert.match(said()[0], /^\[Helpers\] \S+: nothing is heard of the helpers of this hire, .*without its local door.*"\[ControlAPI\] Failed to start".*start the dispatcher again/);
+  assert.equal((await x.asks({ what: 'finish', id: 'f1', no: 2, rating: null, text: null })).code, 'HELPERS_NOT_NOW');
+  assert.equal((await x.engage({ listing: 'svc-3' })).code, 'HELPERS_NOT_NOW');
+  const { stored } = x.got().find((e) => e.files.length).files[0];
+  await assert.rejects(x.s.worker.desk.getFile({ stored, into: path.join(x.s.root, 'into') }), (e) => e.code === 'HIRE_FILE_NONE' && e.laterMs === undefined);
+
+  x.main.status = 'completed';
+  await x.until(async () => { await x.s.program.poll(); return x.hire.kept().isAttested; }, 'its end was never signed');
+  for (let i = 0; i < 3; i++) await x.host.of('writer').close(x.hire);
+  assert.equal(said().length, 2);
+  assert.match(said()[1], /this hire is over, and its helpers couldn't be told.*start the dispatcher again/);
+  assert.ok(!x.hire.kept().areHelpersClosed, 'nobody took them for told');
+  assert.deepEqual(x.did, []);
+
+  x.hasNoDoor = false;
+  await x.s.restart();
+  x.hire = x.s.seller.open(x.hire.ref);
+  x.openDoor();
+  assert.deepEqual(await x.host.look({ forHire: { sovagent: 'writer', ref: x.hire.ref }, seller: HELPER }, { offer: {} }), { cause: 'HELPERS_HIRE_OVER' }, 'and nobody is paid before that');
+  x.job = { status: 'in_progress' };
+  await x.s.program.poll(); // the first list of a start has the hires that lie here
+  await x.until(() => x.hire.kept().areHelpersClosed);
+  assert.deepEqual(x.did.map(([what]) => what), ['end']);
+  assert.equal(fs.existsSync(x.door.book.filesOf(one.id)), false);
+});
+
+test('a hire is over before the local door is there, right after a start: it is tried again, each time later', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  x.door.stop();
+  x.door = null;
+  await assert.rejects(x.host.of('writer').close(x.hire), (e) => e.code === 'HELPERS_DOOR' && e.laterMs === undefined);
+  assert.ok(!x.log.some((l) => l.includes('without its local door')));
 });
 
 test('no reason that there is makes one that was paid "not hired", also when it is over', async (t) => {

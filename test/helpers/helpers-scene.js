@@ -63,7 +63,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   const agentInfo = { id: 'writer', iAddress: WRITER };
   const parts = () => ({ agentInfo, sealed: s.seller, published: s.program.published, seller: s.program.seller });
   x.host = host ? host(x, parts) : createHelpers({
-    hiresOf: (id) => (id === 'writer' && x.isHere ? parts() : null), walletOf: () => x.wallet, calls: createDoorCalls(() => x.door), inBlock: async (...a) => { x.looked = a; if (x.isPaid instanceof Error) throw x.isPaid; return x.isPaid; },
+    hiresOf: (id) => (id === 'writer' && x.isHere ? parts() : null), walletOf: () => x.wallet, calls: createDoorCalls(() => x.door, { isMissing: () => x.hasNoDoor === true }), inBlock: async (...a) => { x.looked = a; if (x.isPaid instanceof Error) throw x.isPaid; return x.isPaid; },
     chain: () => ({ getIdentityNow: async (i) => (x.identities[i] ? { iAddress: i, name: x.names[i] ?? null, identity: x.identities[i] } : null) }), warnings: { of: async (all) => new Map(all.map((i) => [i, x.warned.has(i) ? x.warned.get(i) : null])) },
     getCategories: async () => { if (x.categories instanceof Error) throw x.categories; return x.categories; },
     getServices: async (o) => { x.searched.push(o); return { data: [x.their, ...x.others].slice(o.offset, o.offset + o.limit) }; },
@@ -79,7 +79,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
     });
   };
   x.openDoor();
-  t.after(() => x.door.stop());
+  t.after(() => x.door?.stop());
   x.today = () => spend.today('helpers:writer', Date.now());
   x.rules = (list) => buylists.put('helpers:writer', list);
   x.purchases = () => x.door.book.list(() => true).reverse();

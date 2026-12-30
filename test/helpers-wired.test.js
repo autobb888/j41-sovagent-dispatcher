@@ -97,6 +97,23 @@ test('a search asks for Junction41\'s public list, without saying who asks, and 
   for (const { headers } of heard) assert.deepEqual([headers.get('cookie'), headers.get('authorization'), JSON.stringify([...headers]).includes(WRITER)], [null, null, false]);
 });
 
+test('while the dispatcher starts the local door may still come; once it has started without one, a hire ends without it', async (t) => {
+  const { x, state } = await running(t);
+  setWallet(folderOf('writer'), 'wallet');
+  assert.equal((await x.engage()).code, null);
+  x.door.stop();
+  const close = () => x.host.of('writer').close(x.hire);
+  state._frontDoor = undefined;
+  await assert.rejects(close(), { code: 'HELPERS_DOOR' });
+  state.startupComplete = true;
+  await close();
+  assert.ok(!x.hire.kept().areHelpersClosed);
+  x.openDoor();
+  state._frontDoor = { door: x.door };
+  await close();
+  assert.ok(x.hire.kept().areHelpersClosed);
+});
+
 test('the owner sets under [door] how many purchases one program, or one sovagent\'s helpers, may have', async (t) => {
   const { state } = await running(t);
   const file = path.join(HOME, '.j41', 'dispatcher', 'config.toml');

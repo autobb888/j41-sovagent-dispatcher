@@ -151,6 +151,27 @@ test('Junction41 is away at the end of a hire: the attestation goes later, also 
   assert.equal(d.j41.attestations[0].jobId, job.id);
 });
 
+test('the first look of a start goes to every hire that lies here, also to one that is over and in no list: what was left of its end is done then', async (t) => {
+  const closed = [];
+  const d = await dispatcher(t, { helpersOf: () => ({ mayHire: () => false, asks: {}, news: async () => {}, handed: async () => {}, isFile: () => false, close: async (hire) => { closed.push(hire.jobId); } }) });
+  const [one] = d.sovagents;
+  const job = await d.buy(one, 'For one.');
+  await d.poll();
+  await until(() => job.accepted);
+  d.j41.pay(job.id);
+  await d.poll();
+  await until(() => d.starts.length === 1);
+  job.status = 'completed';
+  await d.service.heard(one, 'job.completed', job.id, { sealed: true });
+  await until(() => d.j41.attestations.length === 1);
+  assert.deepEqual(closed, [job.id]);
+  await d.service.stop();
+  d.service = d.make();
+  await d.service.tick();
+  await until(() => closed.length === 2);
+  assert.deepEqual([closed, d.j41.attestations.length], [[job.id, job.id], 1]);
+});
+
 test('the lists say what a person needs, and no word of the order', async (t) => {
   const d = await dispatcher(t);
   const job = await d.buy(d.sovagents[0], 'A secret text.');

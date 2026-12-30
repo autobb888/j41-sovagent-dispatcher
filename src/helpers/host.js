@@ -446,8 +446,18 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     await hire.change((kept) => { kept.helpers[note.no - 1].told = { is, n, round }; });
   }
 
+  const toldNoDoor = new Set();
+  /** For the owner, once for each thing that it keeps from being done in this run. */
+  function noDoor(hire, what, then) {
+    if (toldNoDoor.has(`${hire.ref} ${what}`)) return;
+    toldNoDoor.add(`${hire.ref} ${what}`);
+    log(`[Helpers] ${hire.jobId}: ${what}, because this dispatcher runs without its local door. The line with "[ControlAPI] Failed to start" says why. Mend that, and start the dispatcher again. ${then}`);
+  }
+
   /** All that is new for this hire. A helper that can't be asked about now is asked about again, and doesn't hold up the hire. */
   async function news(sovagent, hire, put) {
+    if (!notesOf(hire).length) return;
+    if (calls.isMissing()) { noDoor(hire, 'nothing is heard of the helpers of this hire', 'Until then the hire goes on without them.'); return; }
     let isLater = false;
     const { delivery, round } = hire.kept();
     const isHandedIn = Boolean(delivery) && delivery.round === round?.no; // then nobody works on for it. Its worker asks for that itself, but may have ended before
@@ -468,6 +478,11 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
    */
   async function close(hire) {
     if (!notesOf(hire).length || hire.kept().areHelpersClosed) return;
+    if (calls.isMissing()) { // it ends all the same, for its buyer waits for that. It isn't noted as done, so the next start, which looks at every hire that lies here, does it
+      noDoor(hire, 'this hire is over, and its helpers couldn\'t be told', 'Then one that still works is asked to stop, what isn\'t paid is taken back, and their files go from this computer. Until then nothing more is paid to them.');
+      return;
+    }
+    if (!calls.isThere()) throw Object.assign(new Error('The local door isn\'t there yet'), { code: 'HELPERS_DOOR' }); // says no time, so each time it waits longer
     for (const p of purchasesOf(hire)) calls.closeFiles(p);
     for (const note of notesOf(hire)) {
       const p = calls.get(note.purchase);
@@ -482,7 +497,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /** A file that a helper delivered, copied to `into` under the name that the worker knows it by. */
   async function getFile(hire, { stored, into }) {
     const { purchase, no, round } = hire.kept().helperFiles[stored];
-    const p = calls.get(purchase);
+    const p = calls.isMissing() ? null : calls.get(purchase);
     if (!p || p.delivery?.round !== round) throw Object.assign(new Error('This file isn\'t here any more'), { code: 'HIRE_FILE_NONE' });
     const f = calls.openFile(p, no);
     makeFolder(into);
