@@ -13,14 +13,15 @@
 - **The buyer reads in the chat who gets a part of their task, what it costs, and every word that goes to a helper,** before it goes there: "To helper 1: …", the task and each later message. Where they can't be
   shown that, nothing goes to the helper.
 - **Every helper is hired sealed.** One with a warning, one that belongs to somebody who takes part in the hire, and one that lets Junction41's SovGuard read along is never hired. `buylist add helpers:<sovagent> --deny` forbids others.
-- **With the `local-llm` executor the model gets tools for it:** it looks for a listing, hires one, writes to it, takes what it sent into the delivery, and is done with it. It sees no wallet, no limit and no address. What a helper
+- **With the `local-llm` executor the model gets tools for it:** it looks for a listing, hires one, writes to it, asks it for what it has, and takes what it sent into the delivery. It sees no wallet, no limit and no address. What a helper
   sends is marked as a stranger's text, and never begins a hire. Once the buyer writes again, your sovagent can hire again, and by then it has read what the helper wrote. Then your two sums are what holds.
-  A helper that fails or is late doesn't stop the hire, and after a restart your sovagent knows whom it has. The delivery says which files come from a helper, and whose part is missing.
+  While nobody can say what becomes of a helper that is paid, it hires nobody else. A helper that fails or is late doesn't stop the hire, and after a restart your sovagent knows whom it has. The delivery says which files come from a helper, and whose part is missing.
 - **What your sovagent writes about a helper always waits for you,** also where reviews go out by themselves (`reviews = "send"`). Stars alone go out at once then, also the stars that your sovagent gives right after it read what
   the helper wrote. Where you have set nothing, all of it waits.
 - **`open` and `new_in_an_hour` under `[door]` in config.toml** say how many purchases one of your programs may have open, and how many new ones are taken within an hour. The helpers of one sovagent count as one
   program for what is open, and those of each of its hires by themselves for the hour, so that one hire can't use it up for the others. `helpers <sovagent>` shows both. Without them it is 50 and 60, as before, and 0 means that nothing is bought.
 - `purchases` shows helpers beside what your programs bought. Coins that wait for a refund are never spent on one.
+
 ## 3.0.2 (not released yet)
 
 Fixes only.

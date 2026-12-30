@@ -303,6 +303,23 @@ test('one that the model is done with is no news any more, except for what it st
   assert.deepEqual(w.heard.map((m) => m.id), ['helper-1-2']);
 });
 
+test('the model reads how it gets the work of a helper: it asks for it, checks what comes, and gives stars then', async (t) => {
+  const w = setUp(t);
+  const helpers = await hired(w);
+  const its = helpers.tools(helpers.begin(ORDER)).find((x) => x.function.name === 'finish_helper').function.description;
+  assert.equal(its, 'Asks a helper to hand in what it has, and ends its work, also of one that you don\'t need any more. What it hands in comes to you as a message. Call it again with stars once you have checked that.');
+  assert.match(helpers.standing(), /Its work comes later, as a message of its own: when the time of its listing is over, or when you ask for it with finish_helper\./);
+  w.answers.finish = { result: { no: 1, state: 'working', total: '1.05000000' } };
+  assert.equal(await helpers.use('finish_helper', { helper: 1 }, helpers.begin(ORDER)), 'It was asked for what it has. That comes as a message of its own.');
+  assert.match(helpers.standing(), /- helper 1, 1\.05 VRSCTEST: was asked for what it has, and that isn't here yet/);
+  await w.delivers();
+  await until(() => w.heard.length === 1);
+  assert.match(helpers.standing(), /- helper 1, 1\.05 VRSCTEST: has delivered: file 1/, 'it is still to be checked');
+  w.answers.finish = { result: { no: 1, state: 'completed', total: '1.05000000' } };
+  assert.equal(await helpers.use('finish_helper', { helper: 1, stars: 5, review: 'Good.' }, helpers.begin({ turn: 'helper-1-2' })), 'You are done with it.');
+  assert.match(helpers.standing(), /you are done with it/);
+});
+
 test('a file that a helper sent goes with the delivery by its number, and no other one does', async (t) => {
   const w = setUp(t);
   const helpers = await hired(w);
@@ -447,10 +464,12 @@ test('at the end nobody works on: each that is open is finished, and the buyer r
   for (let n = 1; n <= 4; n++) await helpers.use('hire_helper', { listing: n, task: 'A part.' }, turn);
   await w.step('helper-2-1', { what: 'helper', no: 2, name: 'Part 2', state: 'delivered', total: '1.05000000', files: [] });
   await w.step('helper-3-1', { what: 'helper', no: 3, name: 'Part 3', state: 'refused', total: '1.05000000', files: [], says: 'It said no.' });
-  await helpers.use('finish_helper', { helper: 4 }, turn);
+  w.answers.finish = { result: { no: 4, state: 'working', total: '1.05000000' } };
+  await helpers.use('finish_helper', { helper: 4 }, turn); // asked for what it has, and it didn't come
+  w.answers.finish = null;
   const line = await helpers.end();
   assert.deepEqual(w.asked.filter(([what, { id }]) => what === 'finish' && id.startsWith('end-')).map(([, o]) => [o.no, o.rating, o.text]).sort(), [[1, null, null], [2, null, null]]);
-  assert.equal(line, '(Helper 1 ("Part 1") hasn\'t brought its part, so it isn\'t in this.)');
+  assert.equal(line, '(These helpers haven\'t brought their parts, so they aren\'t in this: helper 1 ("Part 1"), helper 4 ("Part 4").)');
   assert.deepEqual([helpers.areAtWork, await setUp(t).open().end()], [false, '']);
 });
 
