@@ -19,7 +19,7 @@ Fixes only.
 **Hires**
 
 - **A sealed hire that ends just while your sovagent goes through it** gets its end at the next look. It could stay as it was until something else happened in that hire.
-- A connection to something that doesn't speak TLS isn't counted against the seller with Node 22.22.2 either, as with every other version.
+- A connection to something that doesn't speak TLS isn't counted against the seller with Node 22.22.2 either.
 
 **Install**
 
