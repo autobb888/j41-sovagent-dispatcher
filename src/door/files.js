@@ -5,10 +5,13 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { LATER_CODES } = require('../buy/ending');
 const { keptFor } = require('../junction41-rules');
 const { callError, isOver } = require('./codes');
 
 const KEEP_MS = keptFor();
+/** Of a file: it couldn't be had just now. */
+const LATER = new Set([...LATER_CODES, 'HIRE_FILE_WAITS', 'NO_CONNECTION']);
 
 /** @param {{book: object, now?: () => number}} o */
 function createFiles({ book, now = Date.now }) {
@@ -22,14 +25,14 @@ function createFiles({ book, now = Date.now }) {
   const roundOf = (p, key) => (p.delivery?.key === key ? p.delivery.round : (p.delivery?.round ?? 0) + 1);
 
   return {
-    /** Fetches a delivery and notes its files. Gives null, or why it isn't here: {code}. What came stays for the next try. */
+    /** Fetches a delivery and notes its files. Gives null, or why it isn't here: {code}, `retryable` where they couldn't be had just now. What came stays for the next try. */
     async save(p, delivery, hire) {
       const round = roundOf(p, delivery.key);
       const into = path.join(book.filesOf(p.id), String(round));
       let got;
       try { got = await hire.fetch(into); } catch (e) { return e; }
       const missing = got.find((f) => f.code || !f.path);
-      if (missing) return { code: missing.code ?? 'HIRE_FILE_ABSENT' };
+      if (missing) return { code: missing.code ?? 'HIRE_FILE_ABSENT', retryable: LATER.has(missing.code) };
       const root = book.filesOf(p.id);
       const files = got.map((f, i) => {
         const at = path.relative(root, path.resolve(f.path));

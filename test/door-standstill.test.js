@@ -10,6 +10,7 @@ const { runPurchasesCommand } = require('../src/door/command');
 const { createWork } = require('../src/door/work');
 const { createRuleSpend } = require('../src/harness-buylist');
 const attention = require('../src/lists/attention');
+const { HireError } = require('../src/sealed-hires/errors');
 const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene } = require('./helpers/door-scene');
 
@@ -103,6 +104,62 @@ test('a payment that nobody can say anything about for half an hour is the owner
   await x.open();
   await x.goesTo(id, 'delivered');
   assert.deepEqual([x.broadcasts.length, await listed(x, id)], [1, []]);
+});
+
+/** Paid, and the seller works on it. Then `away` begins, and the work is delivered meanwhile. */
+async function deliveredWhile(x, away) {
+  const does = x.delivers;
+  x.delivers = null;
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  const { jobId } = await x.goesTo(id, 'working');
+  await x.until(() => x.worker.desks.has(jobId), () => 'its work never began');
+  away();
+  x.delivers = does;
+  return { id, isDelivered: () => x.j41.jobs.get(jobId).status === 'delivered' };
+}
+
+for (const [what, begins, ends, cause] of [
+  ['this computer\'s Verus node doesn\'t answer', (x) => { x.nodeIsDown = true; }, (x) => { x.nodeIsDown = false; }, 'DELIVERY_UNCHECKED'],
+  ['Junction41 doesn\'t hand out its message', (x) => { x.front = ({ at }) => (/^GET .*\/frames/.test(at) ? 'cut' : undefined); }, (x) => { x.front = null; }, 'NO_CONNECTION'],
+  ['Junction41 doesn\'t hand out its files', (x) => { x.front = ({ at }) => (/^GET .*\/sealed-files\//.test(at) ? { status: 503, code: 'DOWN' } : undefined); }, (x) => { x.front = null; }, null],
+]) {
+  test(`the work is delivered while ${what}: the purchase stays with the seller, is no matter for the owner, and is looked at again in a moment`, async (t) => {
+    const x = await createDoorScene(t);
+    await x.open();
+    const { id, isDelivered } = await deliveredWhile(x, () => begins(x));
+    const states = new Set();
+    let p = null;
+    await x.until(async () => { p = await x.get(id); states.add(p.state); return isDelivered() && (cause ? p.cause === cause : Boolean(p.cause)); }, () => JSON.stringify(p));
+    assert.deepEqual([[...states], p.state, p.reason, p.files, p.next.includes('accept')], [['working'], 'working', null, [], false]);
+    assert.deepEqual(await listed(x, id), [], 'nobody has to do anything yet');
+
+    await wasLongAgo(x, id, (is) => ({ stuck: { since: ago(31), why: is.cause } }));
+    await x.until(async () => (await listed(x, id)).length > 0, () => 'half an hour later its owner knows nothing of it');
+    assert.match((await listed(x, id))[0].text, /doesn't get on/);
+
+    ends(x);
+    const back = Date.now();
+    p = await x.goesTo(id, 'delivered');
+    assert.ok(Date.now() - back < 60_000, `${Date.now() - back} ms after it was back`);
+    assert.deepEqual([p.files.length, p.cause, await listed(x, id)], [3, null, []]);
+  });
+}
+
+test('a delivery that isn\'t here for another reason than the way to it is its owner\'s to look into, as before', async () => {
+  const p = { id: 'p1', kind: 'agent', buyerAgent: 'one', jobId: 'job-1', offer: { sealed: false }, paid: [], spent: '1.05000000' };
+  const client = { getJob: async () => ({ id: 'job-1', status: 'delivered', sellerVerusId: 'iS', currency: 'VRSCTEST', delivery: { hash: 'ab', signedAt: null } }), getExtensions: async () => [], request: async () => ({ data: [] }) };
+  const goes = async (no) => {
+    let is = null;
+    const work = createWork({ tools: { openBuyer: async () => ({ keys: {}, agent: { client } }), sealedBuy: async () => null }, move: (id, patch) => { is = patch; return { ...p, ...patch }; }, saveFiles: async () => no, tellMessage: async () => {} });
+    const { again } = await work.steps.follow(p);
+    return [is.state, is.reason, is.cause, again];
+  };
+  for (const no of [new HireError('NO_CONNECTION'), Object.assign(new Error('x'), { code: 'DOWN', statusCode: 503 }), { code: 'HIRE_FILE_WAITS', retryable: true }]) assert.deepEqual(await goes(no), ['working', null, no.code, 20_000]);
+  const full = Object.assign(new Error('x'), { code: 'ENOSPC', syscall: 'write' });
+  for (const [no, reason] of [[full, 'files_dont_fit'], [{ code: 'HIRE_FILE_ABSENT', retryable: false }, 'files_missing'], [{ code: 'SOVGUARD_STOPPED', retryable: false }, 'held_back'], [new HireError('DELIVERY_UNPROVEN'), 'files_missing']]) {
+    assert.deepEqual((await goes(no)).slice(0, 3), ['needs_owner', reason, no.code]);
+  }
+  assert.deepEqual((await goes(null))[0], 'delivered');
 });
 
 test('the same for data: a payment that Junction41 doesn\'t take, or that nobody knows of, is told to its owner after half an hour, and is made once', async (t) => {

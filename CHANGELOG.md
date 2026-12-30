@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.2 (not released yet)
+
+Fixes only.
+
+**Buying for a program**
+
+- **Work that was delivered while your Verus node or Junction41 doesn't answer stays `working`,** and is looked at again a moment later. Until now the purchase went to `needs_owner` with the reason `error`, for ten minutes if it was
+  the node, though nothing was wrong with the work and you had nothing to do. If it stays so for half an hour, your list says so (`j41-dispatcher attention`).
+
 ## 3.0.1 (30 December 2026)
 
 Fixes only.
