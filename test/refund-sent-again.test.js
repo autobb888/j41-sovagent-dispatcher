@@ -147,8 +147,8 @@ test('without a Verus node of our own, Junction41 and the node that is named bot
   const at = (confirmations) => ({ txid: TXID, blockhash: confirmations ? 'aa' : undefined, confirmations });
   r.is = deep(3);
   for (const [its, words] of [
-    [null, /Junction41 says that a block has [0-9a-f]{64}, and your Verus node doesn't show that\. Nothing is noted until both say so\./], [at(0), /doesn't show that/], [at(-1), /doesn't show that/],
-    [new Error('ECONNREFUSED'), /and your Verus node doesn't answer/], [{ ...at(9), txid: 'ab'.repeat(32) }, /doesn't answer/],
+    [null, /Junction41 shows [0-9a-f]{64} in a block, and your Verus node doesn't, since .* UTC\. Until both say the same it stays as it is here, and nothing else is sent for it\./], [at(0), /and your Verus node doesn't, since/], [at(-1), /and your Verus node doesn't, since/],
+    [new Error('ECONNREFUSED'), /Your Verus node hasn't answered since/], [{ ...at(9), txid: 'ab'.repeat(32) }, /Your Verus node hasn't answered since/],
   ]) {
     r.chain[TXID] = its;
     await r.round();
@@ -158,20 +158,194 @@ test('without a Verus node of our own, Junction41 and the node that is named bot
   [r.is, r.chain[TXID]] = [WAITS, at(3)];
   await r.round();
   assert.deepEqual([r.isRefunded(), r.told], [false, []], 'the other way round too');
-  assert.doesNotMatch(r.said, /Junction41 says that a block/);
+  assert.doesNotMatch(r.said, /Junction41 shows/);
   r.is = deep(3);
   await r.round();
   assert.deepEqual([r.isOwed(), r.isRefunded(), r.marker(), r.told.length], [false, true, null, 1], r.said);
 
   const sent = r.sentAgain.length;
-  for (const [j41, its] of [[deep(50), at(9)], [deep(9), at(50)], [deep(50), null], [null, at(50)], [deep(50), new Error('ECONNREFUSED')]]) {
+  for (const [j41, its, isSaid] of [[deep(50), at(9)], [deep(9), at(50)], [deep(50), new Error('ECONNREFUSED')], [deep(50), null, true], [null, at(50), true], [deep(9), at(9)]]) {
     [r.is, r.chain[TXID]] = [j41, its];
     await r.round();
-    assert.deepEqual([fs.existsSync(KEPT('job-both-say')), r.listed(), r.sentAgain.length], [true, undefined, sent], `${JSON.stringify([j41, its])}: neither deep enough nor gone`);
+    assert.deepEqual([fs.existsSync(KEPT('job-both-say')), r.listed()?.state, r.sentAgain.length], [true, isSaid && 'on_its_way', sent], `${JSON.stringify([j41, its])}: neither deep enough nor gone`);
   }
   [r.is, r.chain[TXID]] = [deep(10), at(11)];
   await r.round();
   assert.equal(fs.existsSync(KEPT('job-both-say')), false);
+});
+
+/** Time goes on for this program by `ms` more. */
+function later(t) {
+  const { now } = Date;
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => now() + ahead);
+  return (ms) => { ahead += ms; };
+}
+const MINUTE = 60_000;
+const SINCE = 'since \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC';
+
+test('Junction41 and the node don\'t agree, or the node is away: the list says so and since when, what helps, and one event comes', async (t) => {
+  const pass = later(t);
+  for (const [jobId, j41, its, words, helps] of [
+    ['job-differs-1', deep(3), null, `Junction41 shows ${TXID} in a block, and your Verus node doesn't, ${SINCE}\\.`, /name another Verus node as rpc_url under \[chain\] in config\.toml, and start the dispatcher again/],
+    ['job-differs-2', WAITS, { txid: TXID, blockhash: 'aa', confirmations: 3 }, `Your Verus node shows ${TXID} in a block, and Junction41 doesn't, ${SINCE}\\.`, /tell Junction41/],
+    ['job-differs-3', WAITS, new Error('ECONNREFUSED'), `Your Verus node hasn't answered ${SINCE}, so nobody can say whether a block has ${TXID}\\.`, /name another Verus node as rpc_url/],
+  ]) {
+    const r = refund(t, jobId, async () => TXID, [async () => ({ txid: TXID })]);
+    const heard = [];
+    r.state.emitEvent = (type, data) => { heard.push([type, data]); };
+    r.is = WAITS;
+    await r.round();
+    [r.is, r.chain[TXID]] = [j41, its];
+    await r.round();
+    const { since } = r.marker().differs;
+    let item = r.listed();
+    assert.deepEqual([item.state, item.isYours, item.do, heard], ['on_its_way', false, null, []], jobId);
+    assert.match(item.text, new RegExp(`${words} Until both say the same it stays as it is here, and nothing else is sent for it\\. That is usual for a few minutes\\.`));
+    assert.match(r.said, new RegExp(words), 'the log says it, whichever of them has it');
+    pass(5 * MINUTE);
+    const { renameSync } = fs;
+    const full = t.mock.method(fs, 'renameSync', (from, to) => { if (String(to).endsWith('.inflight.json')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); return renameSync(from, to); });
+    await r.round();
+    assert.deepEqual(heard, [], 'it couldn\'t be noted that it was told');
+    full.mock.restore();
+    for (const _round of [1, 2]) {
+      await r.round();
+      item = r.listed();
+      assert.deepEqual([item.state, item.isYours, r.marker().differs.since, r.told, r.isOwed()], ['on_its_way', true, since, [], true]);
+      assert.match(item.text, helps);
+      assert.doesNotMatch(item.text, /usual|nothing for you to do/i);
+      assert.deepEqual(heard.map(([type, is]) => [type, is.jobId, is.agentId, is.amount, is.buyerAddress, is.reason]), [['refund.needs_review', jobId, 'agent-1', 1, 'iBuyerTest', item.text]], 'once');
+    }
+    r.said = '';
+    cli.refundsList(r.state);
+    assert.match(r.said, new RegExp(`1 refund\\(s\\) that aren't settled[^]*${words}[^]*NOT-SETTLED`));
+    assert.doesNotMatch(r.said, /nothing to do/i);
+    const { client } = r.state._testAgentSession;
+    const { getTxStatus } = client;
+    client.getTxStatus = async () => { throw new Error('ECONNREFUSED'); };
+    await r.round();
+    assert.equal(r.marker().differs.since, since, 'Junction41 says nothing now: it stays as it was');
+    client.getTxStatus = getTxStatus;
+    r.said = '';
+    assert.deepEqual(await cli.refundsReport(r.state, jobId, TXID), { recorded: false, queued: true });
+    assert.match(r.said, new RegExp(words));
+    await assert.rejects(() => cli.refundsReport(r.state, jobId, 'ab'.repeat(32)), (e) => new RegExp(`it may still confirm\\. .*${words}`).test(e.message) && !/about an hour/.test(e.message));
+    const { stderr, status } = require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'refunds', 'unblock', jobId], { env: { ...process.env, HOME, NODE_ENV: 'production' }, encoding: 'utf8', timeout: 60_000, input: '' });
+    assert.equal(status, 1);
+    assert.match(stderr, new RegExp(words));
+
+    r.is = WAITS;
+    delete r.chain[TXID];
+    await r.round();
+    assert.deepEqual([r.marker().differs, r.listed().isYours], [undefined, false], 'both say that no block has it');
+    [r.is, r.chain[TXID]] = [j41, its];
+    await r.round();
+    [r.is, r.chain[TXID]] = [deep(3), { txid: TXID, blockhash: 'aa', confirmations: 3 }];
+    await r.round();
+    assert.deepEqual([r.isRefunded(), r.told.length, r.listed(), heard.length, JSON.parse(fs.readFileSync(KEPT(jobId), 'utf8')).differs], [true, 1, undefined, 1, undefined]);
+  }
+});
+
+test('a refund that counts, and one of them doesn\'t show it any more: that is said too, and an absent node says nothing against it', async (t) => {
+  const pass = later(t);
+  const r = refund(t, 'job-counts-2', async () => TXID, []);
+  const heard = [];
+  r.state.emitEvent = (type, data) => { heard.push(data.reason); };
+  r.is = IN_A_BLOCK;
+  await r.round();
+  const at = { txid: TXID, blockhash: 'aa', confirmations: 3 };
+  [r.is, r.chain[TXID]] = [deep(3), new Error('ECONNREFUSED')];
+  await r.round();
+  assert.equal(r.listed(), undefined);
+  for (const [j41, its, words] of [[deep(3), null, 'Junction41 shows'], [null, at, 'Your Verus node shows'], [null, new Error('ECONNREFUSED'), 'Your Verus node hasn\'t answered']]) {
+    [r.is, r.chain[TXID]] = [j41, its];
+    pass(5 * MINUTE);
+    await r.round();
+    const { state, text } = r.listed();
+    assert.equal(state, 'on_its_way');
+    assert.ok(text.startsWith(words), text);
+    assert.match(r.said, new RegExp(words));
+    r.said = '';
+    cli.refundsList(r.state);
+    assert.match(r.said, new RegExp(`1 refund\\(s\\) that aren't settled[^]*${words}`));
+    assert.equal(r.said.match(/job-counts-2/g).length, 1, 'in one group only');
+  }
+  assert.equal(heard.length, 1);
+  await assert.rejects(() => cli.refundsReport(r.state, 'job-counts-2', 'ab'.repeat(32)), /it may still confirm\. .*Your Verus node hasn't answered/);
+  fs.writeFileSync(KEPT('job-counts-2'), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT('job-counts-2'), 'utf8')), goneAt: 1, isOver: true }));
+  assert.equal(r.listed().state, 'lost');
+  [r.is, r.chain[TXID]] = [null, at];
+  await r.round();
+  assert.equal(r.listed().state, 'on_its_way', 'one of them shows it in a block: so nobody pays it by hand');
+  r.is = deep(3);
+  await r.round();
+  assert.deepEqual([r.listed(), fs.existsSync(KEPT('job-counts-2'))], [undefined, true]);
+});
+
+test('one that was noted as over, and one of them shows it in a block: so it isn\'t over. Where the node is only away, it stays over', async (t) => {
+  const r = refund(t, 'job-over-or-not', async () => TXID, [async () => ({ txid: TXID })]);
+  r.is = WAITS;
+  await r.round();
+  const marker = path.join(DIR, 'refund-locks', 'job-over-or-not.inflight.json');
+  const is = r.marker();
+  for (const [who, words] of [['junction41', /^Junction41 shows/], ['node', /^Your Verus node shows/], [null, /can't be mined any more.*Unblock it/]]) {
+    fs.writeFileSync(marker, JSON.stringify({ ...is, isOver: true, differs: { who, node: 'your Verus node', since: Date.now() } }));
+    assert.match(r.listed().text, words);
+    r.said = '';
+    cli.refundsList(r.state);
+    assert.equal(/aren't settled/.test(r.said), who !== null);
+    assert.equal(/can't be mined any more/.test(r.said), who === null);
+  }
+  fs.writeFileSync(marker, JSON.stringify({ ...is, differs: { who: 'junction41', node: 'your Verus node', since: Date.now() } }));
+  cli.updatePendingRefunds((m) => { delete m['job-over-or-not']; });
+  r.said = '';
+  cli.refundsList(r.state);
+  assert.match(r.said, /1 in-flight marker\(s\) with NO ledger entry/);
+  assert.doesNotMatch(r.said, /Until both say the same/, 'no round looks at it any more');
+});
+
+test('the node that is asked is the dispatcher\'s own, and it is off: the list says how to start it', async (t) => {
+  const pass = later(t);
+  const r = refund(t, 'job-own-off', async () => TXID, [async () => ({ txid: TXID })]);
+  r.is = WAITS;
+  await r.round();
+  r.state.chainSource = { describe: () => ({ state: 'configured', isOwn: true }), getTransaction: async () => { throw new Error('ECONNREFUSED'); } };
+  r.is = deep(3);
+  await r.round();
+  pass(5 * MINUTE);
+  const { isYours, text } = r.listed();
+  assert.equal(isYours, true);
+  assert.match(text, /Your Verus node hasn't answered since .* If it stays so, see how your own Verus node is: j41-dispatcher node status\. If it is off, start it: j41-dispatcher node start\.$/);
+});
+
+test('refunds report, while no dispatcher runs, and one of them shows no block of a refund that counts: it says that, and since when', async (t) => {
+  const r = refund(t, 'job-at-terminal', async () => TXID, []);
+  r.is = IN_A_BLOCK;
+  await r.round();
+  fs.writeFileSync(KEPT('job-at-terminal'), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT('job-at-terminal'), 'utf8')), goneAt: 1 }));
+  [r.is, r.chain[TXID]] = [WAITS, new Error('ECONNREFUSED')];
+  r.said = '';
+  assert.deepEqual(await cli.refundsReport(r.state, 'job-at-terminal', TXID), { recorded: false, queued: true });
+  assert.match(r.said, new RegExp(`Your Verus node hasn't answered ${SINCE}`));
+  assert.doesNotMatch(r.said, /can't be seen now/);
+  [r.is, r.chain[TXID]] = [WAITS, null];
+  await cli.refundsReport(r.state, 'job-at-terminal', TXID);
+  assert.equal(JSON.parse(fs.readFileSync(KEPT('job-at-terminal'), 'utf8')).differs, undefined);
+});
+
+test('an rpc_url that can\'t be asked: the refund waits, and the list names what is wrong with it at once', async (t) => {
+  const r = refund(t, 'job-bad-url', async () => TXID, [async () => ({ txid: TXID })]);
+  r.is = WAITS;
+  await r.round();
+  const heard = [];
+  r.state.emitEvent = (_type, { reason }) => { heard.push(reason); };
+  r.state.chainSource = require('../src/access-contract-keycheck').chainSourceFromConfig({ platform: { network: 'verustest' }, chain: { rpc_url: 'ftp://127.0.0.1' } });
+  r.is = deep(3);
+  await r.round();
+  const { isYours, text } = r.listed();
+  assert.deepEqual([isYours, r.isOwed(), heard], [true, true, [text]]);
+  assert.match(text, new RegExp(`Whether a block has ${TXID} can't be seen: \\[chain\\] rpc_url .*Mend that in config\\.toml, and start the dispatcher again\\.`));
 });
 
 test('a node that shows no transactions, or none at all: then Junction41\'s word counts', async (t) => {

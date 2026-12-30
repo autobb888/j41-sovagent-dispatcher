@@ -8,6 +8,7 @@ const path = require('node:path');
 const { readRefundLedger } = require('../refund-ledger');
 const { loadDisputeReports, reportAgeMs: disputeAgeMs, STALE_DISPUTE_REPORT_MS } = require('../dispute-refund-reports');
 const { loadStrandedReports, reportAgeMs, STALE_REPORT_MS } = require('../stranded-refunds');
+const { OWN_NODE } = require('../chain-rpc');
 const { ownerPaysText } = require('../hosting/refunds');
 const { DEAD_AFTER_BLOCKS } = require('../payment-expiry');
 const { untrusted } = require('../untrusted');
@@ -62,10 +63,12 @@ function keptRefunds(dir) {
     try { return [JSON.parse(fs.readFileSync(path.join(dir, LOCKS, f), 'utf8'))]; } catch { return []; }
   }).filter((is) => typeof is?.jobId === 'string' && is.rawhex && txidIn(is));
 }
-/** Those that no block has any more, as items of the list. */
-const lostBlocks = (dir) => keptRefunds(dir).filter((is) => is.goneAt).map((is) => itemOf(is.jobId, is.isOver ? 'lost' : 'on_its_way', {
-  jobId: jobOf(is.jobId, is), agentId: is.agentInfoId, amount: is.amount, currency: is.currency, buyer: is.buyerAddress, since: is.goneAt, txid: txidIn(is),
-}, { txid: txidIn(is), isCounted: true }));
+/** Is there something to say of one that counts? No block has it any more, or Junction41 and the node that is asked here don't agree on it. */
+const isNews = (is) => Boolean(is.goneAt || is.differs);
+/** Those of them, as items of the list. Where one of the two shows it in a block, it isn't lost. */
+const lostBlocks = (dir) => keptRefunds(dir).filter(isNews).map((is) => itemOf(is.jobId, is.isOver && !isUnsettled(is) ? 'lost' : 'on_its_way', {
+  jobId: jobOf(is.jobId, is), agentId: is.agentInfoId, amount: is.amount, currency: is.currency, buyer: is.buyerAddress, since: is.goneAt ?? is.differs.since, txid: txidIn(is),
+}, { txid: txidIn(is), isCounted: true, differs: is.differs }));
 
 /**
  * Which of the queue is shown: what waits, what is blocked, and markers without an entry.
@@ -81,8 +84,30 @@ function choose(entries, markerOf, { all = false } = {}) {
 const run = (what) => `j41-dispatcher refunds ${what}`;
 const said = (v, most = 300) => untrusted(v ?? '', most);
 
+/**
+ * `differs`, in a marker or in what is kept of a refund: since when Junction41 and the node that is asked here don't say the same of its transaction. `who`
+ * shows it in a block: 'junction41' or 'node'. Null: the node doesn't answer. `why`: config.toml names none that could.
+ * One of them is often a block behind the other. So a person hears it at the second look of a running dispatcher, which looks every 5 minutes.
+ */
+const OFTEN_OVER_MS = 4 * 60_000;
+const isYoursNow = ({ since, why }) => Boolean(why) || Date.now() - since >= OFTEN_OVER_MS;
+/** Where one of the two shows it in a block it isn't over, whatever was noted before. */
+const isUnsettled = ({ differs, isOver }) => Boolean(differs && (differs.who || !isOver));
+function differsText(differs, txid) {
+  const { who, node, since, why, isOwn } = differs;
+  const Node = `${node[0].toUpperCase()}${node.slice(1)}`;
+  const at = `since ${(isoOf(since) ?? '').slice(0, 16).replace('T', ' ')} UTC`;
+  const [is, helps] = who === 'junction41' ? [`Junction41 shows ${txid} in a block, and ${node} doesn't, ${at}`, null]
+    : who === 'node' ? [`${Node} shows ${txid} in a block, and Junction41 doesn't, ${at}`, 'If it stays so, tell Junction41.']
+    : why ? [`Whether a block has ${txid} can't be seen: ${why}`, 'Mend that in config.toml, and start the dispatcher again.']
+    : [`${Node} hasn't answered ${at}, so nobody can say whether a block has ${txid}`, null];
+  return `${is}. Until both say the same it stays as it is here, and nothing else is sent for it. ${
+    isYoursNow(differs) ? helps ?? `If it stays so, ${isOwn ? OWN_NODE : 'name another Verus node as rpc_url under [chain] in config.toml, and start the dispatcher again'}.` : 'That is usual for a few minutes.'}`;
+}
+
 /** What is to be done: `do` is the command, `isYours` says that it goes on only with a person. */
-function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isAtOwnNode, isOver, spentAt, owner, isCounted, sees } = {}) {
+function stepOf(state, key, { reason, txid, txids, isByHand, isKept, isAtOwnNode, isOver, spentAt, owner, isCounted, sees, differs } = {}) {
+  if (isUnsettled({ differs, isOver }) && (state === 'blocked' || state === 'on_its_way')) return { isYours: isYoursNow(differs), text: differsText(differs, txid), do: null };
   switch (state) {
     case 'blocked': return isOver ? { isYours: true, text: `It was signed as ${txid}, and that one can't be mined any more, so it isn't sent again. Unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`), or: run(`report ${key} <txid>`) }
       : spentAt ? { isYours: true, text: `Something else spent the money that ${txid} was to pay with, so that one can't go through. From block ${spentAt + DEAD_AFTER_BLOCKS} on (one comes about every minute) unblock it, and the refund is sent anew.`, do: run(`unblock ${key}`) }
@@ -139,7 +164,7 @@ function collect({ dir, all = false }) {
     const marker = isBlocked.has(e.jobId) ? markerOf(e.jobId) : null;
     items.push(itemOf(e.jobId, marker ? (e.status === 'approved' && isOnItsWay(marker) ? 'on_its_way' : 'blocked') : e.held?.txids ? 'maybe_paid' : e.held ? 'held' : e.status ?? 'unknown', {
       jobId: jobOf(e.jobId, e), agentId: e.agentInfoId, amount: marker?.amount ?? e.refundAmount, currency: marker?.currency ?? e.orphan?.currency, buyer: marker?.buyerAddress ?? e.buyerAddress, buyerName: e.buyerDisplayName, who: e.orphan?.buyerVerusId, since: e.enqueuedAt, txid: txidIn(marker) ?? e.refundTxid,
-    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker) ?? e.refundTxid, sees: e.onYourWord?.sees, isKept: Boolean(marker?.rawhex), isAtOwnNode: marker?.isAtOwnNode, isOver: Boolean(marker?.isOver), spentAt: marker?.spentAt, txids: e.held?.txids, owner: e.ownerName ?? e.owner }));
+    }, { reason: e.held?.reason ?? (e.status === 'rejected' ? e.rejectedReason : e.reason), txid: txidIn(marker) ?? e.refundTxid, sees: e.onYourWord?.sees, isKept: Boolean(marker?.rawhex), isAtOwnNode: marker?.isAtOwnNode, isOver: Boolean(marker?.isOver), spentAt: marker?.spentAt, txids: e.held?.txids, owner: e.ownerName ?? e.owner, differs: marker?.differs }));
   }
   items.push(...lost);
   for (const key of markersWithout(dir, isBlocked)) {
@@ -160,4 +185,4 @@ function collect({ dir, all = false }) {
   return { items, next: null, notAsked };
 }
 
-module.exports = { canStillPay, collect, choose, isOnItsWay, keptPath, keptRefunds, lostBlocks, readMarker, markerPath, markersWithout, txidIn };
+module.exports = { canStillPay, collect, choose, differsText, isNews, isOnItsWay, isUnsettled, isYoursNow, keptPath, keptRefunds, lostBlocks, readMarker, markerPath, markersWithout, txidIn };

@@ -1604,13 +1604,20 @@ j41-dispatcher refunds unblock <job-id>   # clear an in-flight marker — only a
 
 **A refund on its way.** A refund counts once it is in a block: with a Verus node of
 your own that one says so. Without one J41 and the node that `rpc_url` names (on testnet a
-public one, if you name none) both have to say so, and where no node is named J41 alone. Until then `refunds list` says that it was sent and
-waits, and the same signed transaction goes out again at each round (every 5 minutes, while
-the dispatcher runs). There is nothing to do, and the buyer can't be paid twice by it. From
-its signature on `refunds reject` can't take it back, unless no block can take it any more. The
-buyer and J41 are told once a block has it. If no block can take it any more, `refunds list`
-says so and names `refunds unblock <id>`. While no dispatcher runs, `refunds report <id> <txid>`
-with that same transaction notes it: it asks once, and sends nothing.
+public one, if you name none) both have to say so, and where no node is named J41 alone. Until
+then `refunds list` says that it was sent and waits, and the same signed transaction goes out
+again at each round (every 5 minutes, while the dispatcher runs). There is nothing to do, and the
+buyer can't be paid twice by it. From its signature on `refunds reject` can't take it back, unless
+no block can take it any more. The buyer and J41 are told once a block has it.
+
+If J41 and that node don't say the same, or the node doesn't answer, the refund stays as it is, and
+`refunds list` says which of them shows it in a block, and since when they differ. For a few minutes
+that is usual. If it lasts, the event `refund.needs_review` comes once, and the list says what helps:
+as a rule another Verus node as `rpc_url` under `[chain]`, and a new start of the dispatcher.
+
+If no block can take it any more, `refunds list` says so and names `refunds unblock <id>`. While no
+dispatcher runs, `refunds report <id> <txid>` with that same transaction notes it: it asks once, and
+sends nothing.
 
 The chain can still replace its newest blocks. So the signed transaction stays on disk, and
 the money that it needs is used for nothing else, until the refund is ten blocks deep. If its
@@ -1950,7 +1957,8 @@ Event types emitted in **both modes** (poll and webhook):
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
   `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue). `needs_review` also comes once for a refund
-  that was sent, whose block the chain replaced, and that no other block can have any more: the `reason` says what to do
+  that was sent, whose block the chain replaced, and that no other block can have any more, and once for a refund that J41 and the Verus node
+  that is asked here don't agree on for longer than a few minutes: the `reason` says what to do
 - `refund.held` — a refund that doesn't fit what the Verus node that this computer asks shows: no payment, or not the buyer's address; or one that may have been paid already
 - `contract.payment_unconfirmed` — a contract payment the Verus node that the seller's computer asks has not confirmed after 4 minutes:
   `side` is `seller` (you sold it) or `buyer` (your seller answers no calls for it; do not pay again)

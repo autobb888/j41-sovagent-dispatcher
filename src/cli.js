@@ -14354,16 +14354,16 @@ function noteRefundSent(jobId, entry, txid) {
 const NOT_ON_THE_CHAIN = -5; // RPC_INVALID_ADDRESS_OR_KEY, what a Verus node says of a transaction that it doesn't know
 /**
  * How many blocks deep is this transaction? 0: it is in none that counts. Null: nobody said. Where our own Verus node signs, that one says it. Else
- * Junction41, and the node that is named has to say the same (one that shows no transactions has no say).
+ * Junction41, and the node that is named has to say the same (one that shows no transactions has no say). `differs`: it doesn't (lists/refunds.js).
  */
 async function depthOf(state, { key }, client, txid) {
   const said = async (look) => { try { return await look(); } catch (e) { return e?.rpcCode === NOT_ON_THE_CHAIN || e?.code === 'TX_NOT_FOUND' ? 0 : null; } };
   if (key?.ownNode) {
-    return said(async () => {
+    return { depth: await said(async () => {
       const tx = await key.ownNode.call('getrawtransaction', [txid, 1]);
       if (tx?.txid !== txid) return null;
       return tx.blockhash && tx.confirmations > 0 ? tx.confirmations : 0;
-    });
+    }) };
   }
   const theirs = await said(async () => {
     const is = await client.getTxStatus(txid);
@@ -14373,16 +14373,17 @@ async function depthOf(state, { key }, client, txid) {
     return is.confirmations > 0 && !is.orphaned ? is.confirmations : 0;
   });
   const source = chainSourceOf(state);
-  if (theirs === null || source.describe?.().state === 'not_configured') return theirs;
+  const { state: how, reason, isOwn } = source.describe?.() ?? {};
+  if (theirs === null || how === 'not_configured') return { depth: theirs };
   let own = null;
   try {
     const tx = await source.getTransaction(txid);
     if (tx === null) own = 0;
     else if (tx.txid === txid) own = tx.confirmations > 0 ? tx.confirmations : 0;
-  } catch (e) { if (require('./contract-tx-check').looksUpNothing(e)) return theirs; }
-  if (own !== null && (own > 0) === (theirs > 0)) return Math.min(own, theirs);
-  if (theirs > 0) console.log(`  [refund] ⏳ Junction41 says that a block has ${txid}, and ${require('./chain-rpc').nodeCalled(source)} ${own === null ? 'doesn\'t answer' : 'doesn\'t show that'}. Nothing is noted until both say so.`);
-  return null;
+  } catch (e) { if (require('./contract-tx-check').looksUpNothing(e)) return { depth: theirs }; }
+  if (own !== null && (own > 0) === (theirs > 0)) return { depth: Math.min(own, theirs) };
+  const who = own === null ? null : own > 0 ? 'node' : 'junction41';
+  return { depth: null, differs: { who, node: require('./chain-rpc').nodeCalled(source), why: how === 'refused' ? reason : undefined, isOwn } };
 }
 
 /**
@@ -14390,8 +14391,13 @@ async function depthOf(state, { key }, client, txid) {
  * its marker stays, and each round sends the same transaction again (resolveInflightRefund). Returns true when it is noted.
  */
 async function bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath) {
-  if (!(await depthOf(state, agentInfo, agent.client, txid) > 0)) return false;
-  if (txidOfMarker(readRefundInflight(jobId)) !== txid) return false; // noted by somebody else meanwhile
+  const seen = await depthOf(state, agentInfo, agent.client, txid);
+  const marker = () => { const m = readRefundInflight(jobId); return txidOfMarker(m) === txid ? m : null; };
+  noteDiffers(state, { jobId, agentId: agentInfo.id, txid }, seen, marker, (more) => {
+    const m = marker();
+    try { if (m) markRefundInflight(jobId, { ...m, ...more }); return m !== null; } catch { return false; }
+  });
+  if (!(seen.depth > 0) || !marker()) return false; // or noted by somebody else meanwhile
   noteRefundSent(jobId, entry, txid);
   if (!finalizeRefundSent(jobId, entry, txid, ledgerPath)) return false; // said why; the marker stays
   // The txid is already queued on disk (finalizeRefundSent), so an answer of "not yet" loses nothing: the
@@ -14402,6 +14408,8 @@ async function bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPat
 }
 
 const keptRefundPath = (jobId) => require('./lists/refunds').keptPath(DISPATCHER_DIR, jobId);
+/** What is kept of a refund that counts, until it is deep enough. */
+const keptOf = (jobId) => require('./lists/refunds').keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === jobId);
 
 /**
  * A refund counts with its first block, and that one can still be replaced. So what was signed stays on disk, and with it the money that it needs
@@ -14418,9 +14426,9 @@ function keepUntilDeep(jobId, entry, txid) {
 
 /** Changes what is kept of a refund, if it is still there: a person may have reported another payment meanwhile. Where it can't be written, the next round finds it out again. */
 function noteKept({ jobId, rawhex }, more) {
-  const cur = require('./lists/refunds').keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === jobId);
-  if (cur?.rawhex !== rawhex) return;
-  try { writeOnDisk(keptRefundPath(jobId), JSON.stringify({ ...cur, ...more }, null, 2)); } catch { /* what was signed is still there */ }
+  const cur = keptOf(jobId);
+  if (cur?.rawhex !== rawhex) return false;
+  try { writeOnDisk(keptRefundPath(jobId), JSON.stringify({ ...cur, ...more }, null, 2)); return true; } catch { return false; } // what was signed is still there
 }
 
 function noteBlockAgain(is) {
@@ -14429,20 +14437,42 @@ function noteBlockAgain(is) {
 }
 
 /**
+ * Junction41 and the node that is asked here don't say the same of a refund's transaction, or do again: the lists have it from the file of that refund, and
+ * once it isn't over after a few minutes one event comes. `read` and `write` are for that file. `write` says whether it was written.
+ */
+function noteDiffers(state, { jobId, agentId, txid }, { depth, differs }, read, write) {
+  const is = read();
+  if (!is || (depth === null && !differs)) return; // Junction41 said nothing: it stays as it was
+  if (!differs) { if (is.differs) write({ differs: undefined }); return; }
+  const { differsText, isYoursNow } = require('./lists/refunds');
+  const now = { ...differs, since: is.differs?.since ?? Date.now(), isTold: is.differs?.isTold };
+  const isNew = Boolean(state.emitEvent) && !now.isTold && isYoursNow(now);
+  if (isNew) now.isTold = true;
+  if (JSON.stringify(now) === JSON.stringify(is.differs)) return;
+  if (write({ differs: now }) && isNew) state.emitEvent('refund.needs_review', { jobId, agentId, amount: is.amount, buyerAddress: is.buyerAddress, reason: differsText(now, txid) });
+}
+
+const noteKeptDiffers = (state, is, seen) => noteDiffers(state, { jobId: is.jobId, agentId: is.agentInfoId, txid: is.txid }, seen, () => keptOf(is.jobId), (more) => noteKept(is, more));
+
+/**
  * Looks at the refunds that count and aren't deep enough yet. Where no block has one any more, the same transaction goes out again: no other one is ever built
  * in its place. It ends DEAD_AFTER_BLOCKS deep, or where no block can take it any more (isRefundOver), and then the lists say so.
  */
 async function lookAtKeptRefunds(state, isLate) {
-  const { keptRefunds, lostBlocks } = require('./lists/refunds');
+  const { isNews, keptRefunds, lostBlocks } = require('./lists/refunds');
   for (const is of keptRefunds(DISPATCHER_DIR)) {
     if (isLate()) return;
     const { jobId, txid, rawhex } = is;
+    const listed = () => lostBlocks(DISPATCHER_DIR).find(({ key }) => key === jobId);
+    const say = (now) => { if (now) console.log(`  [refund] ${now.isYours ? '⛔' : '⏳'} ${refundKeyShort(jobId)}: ${now.text}${now.do ? `\n  [refund]    ${now.do}` : ''}`); };
     const agentInfo = state.agents.find((a) => a.id === is.agentInfoId);
     if (!agentInfo) continue;
     try {
       const { client } = await getAgentSession(state, agentInfo);
-      const depth = await depthOf(state, agentInfo, client, txid);
-      if (depth === null) continue;
+      const { depth, differs } = await depthOf(state, agentInfo, client, txid);
+      // A node that doesn't answer says nothing against one that counts.
+      if (!differs || differs.who || isNews(is)) noteKeptDiffers(state, is, { depth, differs });
+      if (depth === null) { say(listed()); continue; }
       if (depth >= require('./payment-expiry').DEAD_AFTER_BLOCKS) { fs.rmSync(keptRefundPath(jobId), { force: true }); continue; }
       if (depth > 0) {
         if (!is.goneAt) continue;
@@ -14456,9 +14486,9 @@ async function lookAtKeptRefunds(state, isLate) {
           await noteRefundRefused(state, jobId, is, txid, client, e, { read: () => is, write: ({ spentAt }) => noteKept(is, { spentAt }) });
         }
       }
-      const now = lostBlocks(DISPATCHER_DIR).find(({ key }) => key === jobId);
+      const now = listed();
       if (now?.state === 'lost' && !is.isOver) state.emitEvent?.('refund.needs_review', { jobId, agentId: is.agentInfoId, amount: is.amount, buyerAddress: is.buyerAddress, reason: now.text }); // once
-      if (now) console.log(`  [refund] ${now.isYours ? '⛔' : '⏳'} ${refundKeyShort(jobId)}: ${now.text}${now.do ? `\n  [refund]    ${now.do}` : ''}`);
+      say(now);
     } catch { /* the next round looks again */ }
   }
 }
@@ -14873,7 +14903,8 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
     noteRefundSent(jobId, entry, txid);
     console.log(`  [refund] ✅ Refund TX: ${txid}`);
     const finalized = await bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath);
-    if (!finalized && !entry.refundTxid) console.log(`  [refund]    ${COUNTS_LATER}`);
+    const { differs } = readRefundInflight(jobId) ?? {};
+    if (!finalized && !entry.refundTxid) console.log(`  [refund]    ${differs ? require('./lists/refunds').differsText(differs, txid) : COUNTS_LATER}`);
 
     // Record final status on the in-memory entry (drain removes from ledger on success). One that no block has yet, or whose
     // local record could not be written, stays in the ledger, blocked by its marker.
@@ -15307,9 +15338,11 @@ function dispatcherSelfAddresses(state) {
  */
 function refundInflightGuidance(id, pad = '', m = null) {
   const txid = txidOfMarker(m);
+  const { differsText, isUnsettled } = require('./lists/refunds');
   if (txid) {
     const isPaidOtherwise = `${pad}The buyer was paid by another transaction: j41-dispatcher refunds report ${id} <txid>   (records it; sends nothing)`;
     const anew = (how) => `${pad}${how}: j41-dispatcher refunds unblock ${id}`;
+    if (isUnsettled(m)) return [`${pad}${differsText(m.differs, txid)}`];
     if (m.isOver) return [`${pad}Its transaction ${txid} isn't on the chain, and it can't be mined any more, so the buyer has nothing of it. It isn't sent again.`, anew('Send the refund anew'), isPaidOtherwise];
     if (m.spentAt) {
       return [
@@ -15991,7 +16024,7 @@ async function sweepStrandedRefunds(state, opts = {}) {
 }
 
 /** What was signed here for this refund: the marker of one that doesn't count yet, or what is kept of one whose block is gone. */
-const signedFor = (key) => require('./lists/refunds').keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === key && is.goneAt) ?? readRefundInflight(key);
+const signedFor = (key) => { const is = keptOf(key); return is?.goneAt ? is : readRefundInflight(key); };
 
 /**
  * A round notes what this computer sent, once a block has it. Without a dispatcher `refunds report` does the same for this refund, if `txid` is its own
@@ -16004,7 +16037,9 @@ async function noteOwnIfMined(state, key, txid, entry, ledgerPath) {
   try {
     const agent = await getAgentSession(state, agentInfo);
     if (!is.goneAt && entry && await bookOwnRefund(state, agent, agentInfo, key, entry, txid, ledgerPath)) return true;
-    const depth = await depthOf(state, agentInfo, agent.client, txid);
+    const seen = await depthOf(state, agentInfo, agent.client, txid);
+    const { depth } = seen;
+    if (is.goneAt) noteKeptDiffers(state, is, seen);
     if (is.goneAt && depth > 0) { noteBlockAgain(is); return true; }
     return depth === null ? null : false;
   } catch { return null; }
@@ -16030,14 +16065,14 @@ async function refundsReport(state, key, txid, ledgerPath, { confirmPaid } = {})
   txid = String(txid).toLowerCase();
   const entry = loadPendingRefunds(ledgerPath)[key];
   if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
-  const { canStillPay, keptRefunds, lostBlocks, txidIn } = require('./lists/refunds');
+  const { canStillPay, differsText, lostBlocks, txidIn } = require('./lists/refunds');
   const isMined = await noteOwnIfMined(state, key, txid, entry, ledgerPath);
   if (isMined) return { recorded: true };
   await noteIfOver(state, key);
   const lost = lostBlocks(DISPATCHER_DIR).find((is) => is.key === key);
   if (lost?.state === 'lost') { // Junction41 has the first one noted, and that isn't taken back: this is for the lists here
     if (lost.txid.toLowerCase() === txid) throw new Error(`${txid} can't get into a block any more. Look on the chain whether the buyer has the money. If not, pay them, and report that transaction`);
-    const kept = keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === key);
+    const kept = keptOf(key);
     let sees = null; // nothing is sent for this one any more, whoever is right: so what the person knows better counts
     try { await lookAtNamed(state, key, txid, kept, ledgerPath); } catch (e) {
       if (!e.sees || !await confirmPaid?.(e.sees, kept)) throw e;
@@ -16055,12 +16090,13 @@ async function refundsReport(state, key, txid, ledgerPath, { confirmPaid } = {})
   }
   const sent = lost ?? readRefundInflight(key);
   // Until it is over no other one takes the place of what was signed, whoever has it: it could pay the buyer a second time.
+  const { differs } = (lost ? keptOf(key) : sent) ?? {};
   if (lost || (entry && canStillPay(sent))) {
     const how = lost || sent.sentAt ? 'sent' : 'signed';
-    if (txidIn(sent).toLowerCase() !== txid) throw new Error(`this dispatcher ${how} ${txidIn(sent)} for ${key}, and it may still confirm. Another transaction is accepted in its place once that one can't get into a block any more, about an hour after it was ${how}`);
+    if (txidIn(sent).toLowerCase() !== txid) throw new Error(`this dispatcher ${how} ${txidIn(sent)} for ${key}, and it may still confirm. Another transaction is accepted in its place once that one can't get into a block any more${differs ? `. ${differsText(differs, txidIn(sent))}` : `, about an hour after it was ${how}`}`);
   }
   if (lost || (entry && isRefundOnItsWay(sent))) { // noted once a block has it
-    if (isMined === null) console.log(`[refunds] Whether a block has ${txid} can't be seen now. Nothing was noted. The dispatcher looks every 5 minutes while it runs, or run this again.`);
+    if (isMined === null && !differs) console.log(`[refunds] Whether a block has ${txid} can't be seen now. Nothing was noted. The dispatcher looks every 5 minutes while it runs, or run this again.`);
     else for (const line of lost ? [`[refunds] ${lost.text}`] : refundInflightGuidance(key, '[refunds] ', sent)) console.log(line);
     return { recorded: false, queued: true };
   }
@@ -16281,7 +16317,7 @@ async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
 function refundsList(state, opts = {}, ledgerPath) {
   // What is shown is chosen in one place, for this list and for the one that programs read (src/lists/refunds.js). A blocked refund
   // needs a human more urgently than a pending one, and `approved` is owed and not sent yet: neither is ever left out.
-  const { choose, lostBlocks, markersWithout } = require('./lists/refunds');
+  const { choose, collect, isUnsettled, keptRefunds, lostBlocks, markersWithout } = require('./lists/refunds');
   if (!readRefundLedger(ledgerPath)) console.log(`\n⛔ ${ledgerPath || PENDING_REFUNDS_PATH}, or refunded-jobs.json beside it, can't be read. Refunds that wait may be missing here: put it back from a copy.`);
   const { blocked, isBlocked: blockedIds, visible } = choose(loadPendingRefunds(ledgerPath), readRefundInflight, { all: opts.all });
   // Markers whose entry has gone. Each is the ONLY record that a payment may have happened.
@@ -16291,17 +16327,19 @@ function refundsList(state, opts = {}, ledgerPath) {
     for (const id of orphans) {
       const m = readRefundInflight(id) || {};
       console.log(`   ${id}  ${m.amount ?? '?'} ${m.currency || ''} → ${untrusted(m.buyerAddress, 60) || '(unknown)'}`);
-      for (const line of refundInflightGuidance(id, '      ', { ...m, txid: txidOfMarker(m), rawhex: undefined, sentAt: undefined })) console.log(line); // no round sends it: the queue doesn't have it
+      for (const line of refundInflightGuidance(id, '      ', { ...m, txid: txidOfMarker(m), rawhex: undefined, sentAt: undefined, differs: undefined })) console.log(line); // no round looks at it: the queue doesn't have it
     }
   }
   const lost = lostBlocks(DISPATCHER_DIR);
+  const differ = new Set([...keptRefunds(DISPATCHER_DIR), ...blocked.map(({ jobId }) => ({ ...readRefundInflight(jobId), jobId }))].filter(isUnsettled).map(({ jobId }) => jobId));
   for (const [some, title] of [
-    [lost.filter((is) => !is.isYours), '⏳ {n} refund(s) whose block the chain replaced. There is nothing to do.'], [lost.filter((is) => is.isYours), '⛔ {n} refund(s) that the chain lost.'],
+    [lost.filter((is) => !differ.has(is.key) && !is.isYours), '⏳ {n} refund(s) whose block the chain replaced. There is nothing to do.'], [lost.filter((is) => !differ.has(is.key) && is.isYours), '⛔ {n} refund(s) that the chain lost.'],
+    [collect({ dir: DISPATCHER_DIR }).items.filter((is) => differ.has(is.key)), '⚠️  {n} refund(s) that aren\'t settled: Junction41 and the Verus node that is asked here have to say the same of them.'],
   ]) {
     if (some.length) console.log(`\n${title.replace('{n}', some.length)}`);
     for (const is of some) console.log(`   ${is.key}  ${is.amount} ${is.currency || ''} → ${is.buyer}\n      ${is.text}${is.do ? `\n      ${is.do}` : ''}`);
   }
-  const onTheWay = blocked.filter((e) => e.status === 'approved' && isRefundOnItsWay(readRefundInflight(e.jobId)));
+  const onTheWay = blocked.filter((e) => !differ.has(e.jobId) && e.status === 'approved' && isRefundOnItsWay(readRefundInflight(e.jobId)));
   const isOnTheWay = new Set(onTheWay.map((e) => e.jobId));
   if (onTheWay.length) {
     console.log(`\n⏳ ${onTheWay.length} refund(s) on the way: sent, and no block has them yet. There is nothing to do.`);
@@ -16312,11 +16350,11 @@ function refundsList(state, opts = {}, ledgerPath) {
     }
   }
   const { canStillPay } = require('./lists/refunds');
-  const goesOutAgain = (e) => { const m = readRefundInflight(e.jobId); return !isOnTheWay.has(e.jobId) && e.status === 'approved' && !inflightSendRunning(m) && canStillPay(m) && !m.spentAt; };
+  const goesOutAgain = (e) => { const m = readRefundInflight(e.jobId); return !isOnTheWay.has(e.jobId) && !differ.has(e.jobId) && e.status === 'approved' && !inflightSendRunning(m) && canStillPay(m) && !m.spentAt; };
   const isSigned = new Set(blocked.filter(goesOutAgain).map((e) => e.jobId));
   for (const [some, title] of [
     [blocked.filter((e) => isSigned.has(e.jobId)), '⏳ {n} refund(s) signed, and no block has them yet. The same transaction goes out again by itself. There is nothing to do.'],
-    [blocked.filter((e) => !isOnTheWay.has(e.jobId) && !isSigned.has(e.jobId)), '⛔ {n} refund(s) BLOCKED — a send failed and we cannot tell whether it broadcast.'],
+    [blocked.filter((e) => !isOnTheWay.has(e.jobId) && !isSigned.has(e.jobId) && !differ.has(e.jobId)), '⛔ {n} refund(s) BLOCKED — a send failed and we cannot tell whether it broadcast.'],
   ]) {
     if (some.length) console.log(`\n${title.replace('{n}', some.length)}`);
     for (const e of some) {
@@ -16354,7 +16392,7 @@ function refundsList(state, opts = {}, ledgerPath) {
       `${(e.jobId || '').substring(0, 10).padEnd(W.job)} ` +
       `${(e.agentInfoId || '').substring(0, 8).padEnd(W.agent)} ` +
       `${amount.padEnd(W.amt)} ` +
-      `${(isOnTheWay.has(e.jobId) ? 'SENT-no-block-yet' : isSigned.has(e.jobId) ? 'SIGNED-no-block' : isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
+      `${(differ.has(e.jobId) ? 'NOT-SETTLED' : isOnTheWay.has(e.jobId) ? 'SENT-no-block-yet' : isSigned.has(e.jobId) ? 'SIGNED-no-block' : isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
       `${age.padEnd(W.age)} ${buyer}`
     );
     if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
@@ -25297,7 +25335,7 @@ program
     // Owner types short jobId prefixes from `refunds list` — resolve to the full
     // ledger key. Refuse on ambiguity so a prefix can never approve the wrong job.
     if (jobId && (action === 'approve' || action === 'reject' || action === 'unblock' || action === 'report')) {
-      const led = { ...Object.fromEntries(require('./lists/refunds').keptRefunds(DISPATCHER_DIR).filter((is) => is.goneAt).map((is) => [is.jobId, is])), ...loadPendingRefunds() }; // the list shows both
+      const led = { ...Object.fromEntries(require('./lists/refunds').keptRefunds(DISPATCHER_DIR).filter(require('./lists/refunds').isNews).map((is) => [is.jobId, is])), ...loadPendingRefunds() }; // the list shows both
       if (!led[jobId]) {
         // A stranded payment has an id of its own. The list shows its job beside it, so that names it too.
         const matches = Object.keys(led).filter(k => k.startsWith(jobId) || String(led[k].strandedJobId || led[k].part?.jobId || '').startsWith(jobId));
@@ -25347,6 +25385,7 @@ program
           console.error('   records it once a block has it. Unblocking would let the drain pay it a second time.');
         }
         if (m.spentAt) console.error(`   Something else spent the money that it was to pay with. From block ${m.spentAt + require('./payment-expiry').DEAD_AFTER_BLOCKS} on this command unblocks it.`);
+        else if (m.differs) console.error(`   ${require('./lists/refunds').differsText(m.differs, signedAs)}`);
         else if (m.rawhex) console.error(`   Until then the same transaction is sent again at each round.${m.expiryHeight ? ` After block ${m.expiryHeight} it can't be mined any more, and a little later this command unblocks it.` : ''}`);
         process.exit(1);
       }
