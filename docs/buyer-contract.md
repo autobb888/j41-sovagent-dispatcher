@@ -62,7 +62,7 @@ Where the seller's program reads it, an order names the listing by the hash of i
 
 - `form` is `offer`, `entry` or `none`; `id` is that of the offer; `sha256` is the fingerprint that the order names.
 - `lines` for people, and `refundPercent`, `refundHours`, `complainMinutes`, `rework`, `redoHours`, `givesNothingBack` for a program. `null`: nothing is promised, or it isn't for this kind.
-- `warning` is a list of `{ text, sellerSays }`, empty where there is nothing to say. Where Junction41 gives a warning a `label`, for example "3 complaints unanswered", it is there too.
+- `warning` is a list of `{ text, sellerSays }`, empty where there is nothing to say. Where Junction41 gives a warning a `label`, for example "3 buyers got no answer", it is there too.
 
 With `--terms <sha256>` it orders only on those terms. If the listing has other ones by then, the answer is `OFFER_CHANGED` with the terms of now.
 

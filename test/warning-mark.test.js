@@ -27,9 +27,9 @@ test('one form: Junction41\'s words, also for a kind that nobody here knows, on 
 });
 
 test('where Junction41 gives a label, that stands in the place of the word "Warning", cleaned and short, and the text that it belongs to comes right behind it', () => {
-  const MANY = { kind: 'no_answer', times: 3, last: '2027-01-04', text: '3 buyers complained and got no answer, the last on 4 January', label: '3 complaints unanswered' };
-  assert.equal(markOf([MANY]), '[!] 3 complaints unanswered: 3 buyers complained and got no answer, the last on 4 January');
-  assert.equal(markOf([...OWES, MANY]), '[!] 3 complaints unanswered: 3 buyers complained and got no answer, the last on 4 January; Owes 1 buyer a refund since 20 December');
+  const MANY = { kind: 'no_answer', times: 3, last: '2027-01-04', text: '3 buyers complained and got no answer, the last on 4 January', label: '3 buyers got no answer' };
+  assert.equal(markOf([MANY]), '[!] 3 buyers got no answer: 3 buyers complained and got no answer, the last on 4 January');
+  assert.equal(markOf([...OWES, MANY]), '[!] 3 buyers got no answer: 3 buyers complained and got no answer, the last on 4 January; Owes 1 buyer a refund since 20 December');
   assert.equal(marked('shop@', [MANY]), `shop@  ${markOf([MANY])}`);
   for (const label of [undefined, null, 3, {}, ['x'], '', '  ', '\u200b', '\u001b']) assert.equal(markOf([{ ...MANY, label }]), `[!] Warning: ${MANY.text}`, JSON.stringify(label));
   assert.equal(markOf([{ text: '  ', label: 'x' }]), '', 'a label says nothing by itself');
@@ -40,9 +40,9 @@ test('where Junction41 gives a label, that stands in the place of the word "Warn
 
 test('the label also stands in what is read before a hire, and in its data', () => {
   const { readBefore } = require('../src/terms-shown');
-  const { lines, terms } = readBefore({ service: { serviceType: 'agent' }, warning: [{ ...OWES[0], label: '3 complaints unanswered', sellerSays: 'My server was away.' }, OWES[0]] });
-  assert.deepEqual(lines.slice(0, 3), [`  [!] 3 complaints unanswered: ${OWES[0].text}`, '      The seller says: My server was away.', `  [!] Warning: ${OWES[0].text}`]);
-  assert.deepEqual(terms.warning, [{ text: OWES[0].text, sellerSays: 'My server was away.', label: '3 complaints unanswered' }, { text: OWES[0].text, sellerSays: null }]);
+  const { lines, terms } = readBefore({ service: { serviceType: 'agent' }, warning: [{ ...OWES[0], label: '3 buyers got no answer', sellerSays: 'My server was away.' }, OWES[0]] });
+  assert.deepEqual(lines.slice(0, 3), [`  [!] 3 buyers got no answer: ${OWES[0].text}`, '      The seller says: My server was away.', `  [!] Warning: ${OWES[0].text}`]);
+  assert.deepEqual(terms.warning, [{ text: OWES[0].text, sellerSays: 'My server was away.', label: '3 buyers got no answer' }, { text: OWES[0].text, sellerSays: null }]);
 });
 
 test('all accounts of a list are asked about at once, a hundred at most, and an answer holds for a minute', async () => {

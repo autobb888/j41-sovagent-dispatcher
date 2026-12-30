@@ -559,7 +559,7 @@ test('the mark of an account stands beside its name on the page: the accounts of
   assert.deepEqual(asked.map((a) => a.length), [100, 50]);
   assert.equal(await marks('jobs'), 2);
   assert.match(pg.els.root.textContent, /The buyer: \[!\] Warning/);
-  const label = '3 complaints unanswered';
+  const label = '3 buyers got no answer';
   const words = async (...is) => { warning.splice(0, warning.length, ...is); c.state.warnings = {}; await c.load(false); return pg.els.root.textContent.match(/The buyer: \[!\] .*?: Some[a-z]+(; Something)?/)?.[0]; };
   assert.equal(await words({ text: 'Something' }, { text: 'Somebody', label }), `The buyer: [!] ${label}: Somebody; Something`, 'Junction41\'s label stands in the place of the word');
   for (const none of [undefined, null, 3, '', ' \u200b ']) assert.equal(await words({ text: 'Something', label: none }), 'The buyer: [!] Warning: Something');

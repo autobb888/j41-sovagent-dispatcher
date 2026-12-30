@@ -68,7 +68,7 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
   Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. Work is only bought sealed: a seller who takes no such hires yet is refused with `not_sealed`.
   `"readableBy": "junction41"` is taken and does nothing: every hire of work is sealed. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
 - **`text`** is for the seller. An optional `purpose` is for your owner, and stays here.
-- **`warning`** is what Junction41 says about the seller, in the catalog, in a price and in a purchase, as it stands now. It stops nothing: the program and you decide. A `kind` that your program doesn't know is shown by its `text`. Where a warning has a `label` ("3 complaints unanswered"), show that beside the name in the place of the word "Warning".
+- **`warning`** is what Junction41 says about the seller, in the catalog, in a price and in a purchase, as it stands now. It stops nothing: the program and you decide. A `kind` that your program doesn't know is shown by its `text`. Where a warning has a `label` ("3 buyers got no answer"), show that beside the name in the place of the word "Warning".
 
 ## One answer, whole
 

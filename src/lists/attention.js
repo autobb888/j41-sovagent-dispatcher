@@ -222,7 +222,7 @@ function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen,
   if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and it isn\'t there in time. You can complain anew.', do: complainWith(agentId, jobId) };
   if (is === 'unanswered') {
     return {
-      text: `The seller hasn't answered your complaint, and their time for it ended at ${dayOf(new Date(since).toISOString())}. It stays open until they answer it or you take it back, and as long as it does a warning stands beside their name. If you take it back, this job can't be disputed again.`,
+      text: `The seller hasn't answered your complaint, and their time for it ended at ${dayOf(new Date(since).toISOString())}. It stays open until they answer it or you take it back, and as long as it does buyers can see a warning beside their name. If you take it back, this job can't be disputed again.`,
       do: `j41-dispatcher dispute-withdraw ${agentId} ${jobId}`,
     };
   }
@@ -235,7 +235,7 @@ function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen,
   }
   const waits = `The buyer disputes this hire, and it waits for ${isGuest ? 'an answer.' : 'your answer.'}`;
   const over = isOverdue && `The buyer complained about this hire, and ${isGuest ? 'the' : 'your'} time to answer ended at ${dayOf(new Date(endedAt).toISOString())}. ${staysOpen
-    ? `The complaint stays open until ${isGuest ? 'it is answered' : 'you answer it'} or the buyer takes it back, and as long as it does buyers see a warning beside ${isGuest ? 'the name of this sovagent' : 'your name'}.`
+    ? `The complaint stays open until ${isGuest ? 'it is answered' : 'you answer it'} or the buyer takes it back, and as long as it does buyers can see a warning beside ${isGuest ? 'the name of this sovagent' : 'your name'}.`
     : 'You can still answer as long as the complaint is open.'}`;
   return {
     ...(over && { isOverdue, until: null, since: endedAt }),

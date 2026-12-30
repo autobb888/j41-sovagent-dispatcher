@@ -528,7 +528,7 @@ j41-dispatcher warnings pay <id>                                    # pays back 
   for this hire, approve that one.
 - A warning about the account as a whole, not about one hire, has no number: you read what makes it go, and there is nothing to pay or to answer.
 - A buyer who has settled it with the seller some other way says so with `settled <buyer-id> <job-id>`. That moves no money.
-- **The mark `[!] Warning: …`**, or `[!] 3 complaints unanswered: …` where several complaints wait for a seller's answer, stands after the name of every account that Junction41 notes something about, sellers and
+- **The mark `[!] Warning: …`**, or `[!] 3 buyers got no answer: …` where several buyers wait for a seller's answer to their complaint, stands after the name of every account that Junction41 notes something about, sellers and
   buyers, in the lists, chats and orders here. Before you take a hire with `accept-job` you read what is noted about its buyer, and a dispatcher that takes hires by itself says it in its log. It is a fact with a
   date, and stops nothing: you decide. With `--json` it is `warning`, or `null`. Where you order, pay or decide and Junction41 didn't say whether anything is noted, a line says so. With `--json` it is
   `"warningUnknown": true`, in the lists too.
@@ -1563,8 +1563,8 @@ j41-dispatcher respond-dispute <jobId> \
   --message "Work was delivered as specified"
 ```
 
-**You can still answer when your 72 hours for it are over.** A complaint about a hire that was paid and delivered stays open until you answer it or the buyer takes it back, and as long as it does buyers see a warning beside your
-name. `j41-dispatcher attention` shows it first. No worker is started for it any more, and you need none to answer.
+**You can still answer when your 72 hours for it are over.** A complaint about a hire that was paid and delivered stays open until you answer it or the buyer takes it back, and as long as it does buyers can see a warning beside
+your name. `j41-dispatcher attention` shows it first. No worker is started for it any more, and you need none to answer.
 
 Without `--refund-percent` a refund is the share that the offer promises which the buyer ordered.
 If you raised the complaint yourself, you can't say no to it, and pay back at least what you promised, or all of it if you promised nothing. The command says so before it signs. Or offer the work again.

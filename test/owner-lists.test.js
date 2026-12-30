@@ -333,11 +333,11 @@ test('complaints whose time to answer is over: they stand first, and what is sai
   assert.deepEqual(is.items.slice(0, late.length), late, 'above money that waits');
   assert.deepEqual([late[0].since, late[0].until, late[0].amount], [OLDER, null, '2']);
   const text = (no) => items.find((i) => i.id === jobNo(no)).text;
-  const STAYS = 'The buyer complained about this hire, and your time to answer ended at 2026-12-24 10:00 UTC. The complaint stays open until you answer it or the buyer takes it back, and as long as it does buyers see a warning beside your name.';
+  const STAYS = 'The buyer complained about this hire, and your time to answer ended at 2026-12-24 10:00 UTC. The complaint stays open until you answer it or the buyer takes it back, and as long as it does buyers can see a warning beside your name.';
   assert.equal(text(1), STAYS);
   // Free, nothing delivered, not paid, the promised work didn't come, data that was checked: these may end by themselves, and nobody here knows how.
   for (const no of [2, 3, 4, 5, 6]) assert.equal(text(no), 'The buyer complained about this hire, and your time to answer ended at 2026-12-24 10:00 UTC. You can still answer as long as the complaint is open.', `number ${no}`);
-  assert.equal(text(11), 'The buyer complained about this hire, and the time to answer ended at 2026-12-24 10:00 UTC. The complaint stays open until it is answered or the buyer takes it back, and as long as it does buyers see a warning beside the name of this sovagent. Only its owner can give money back, and sees this at Junction41.');
+  assert.equal(text(11), 'The buyer complained about this hire, and the time to answer ended at 2026-12-24 10:00 UTC. The complaint stays open until it is answered or the buyer takes it back, and as long as it does buyers can see a warning beside the name of this sovagent. Only its owner can give money back, and sees this at Junction41.');
   assert.match(items.find((i) => i.id === jobNo(11)).do, /--agent letters --action rework\|rejected --message/);
   assert.equal(items.find((i) => i.id === jobNo(1)).do, `j41-dispatcher respond-dispute ${jobNo(1)} --agent agent-1 --action refund|rework|rejected --message <text>`);
   // Not over by Junction41's clock: as before, with its time.
@@ -377,7 +377,7 @@ test('a buyer\'s complaint that the seller doesn\'t answer: it stays open, and t
   const { items, notAsked } = await createLists({ dir: f.dir, running, warnings: { add: async (rows, whoOf) => { whom.push(...rows.map(whoOf)); return rows; } }, now: () => NOW }).attention();
   assert.deepEqual([items.map((i) => i.id), notAsked, whom], [[jobNo(1)], [], ['iSeller']]);
   assert.deepEqual([items[0].since, items[0].until, items[0].do], [OLD, null, `j41-dispatcher dispute-withdraw agent-1 ${jobNo(1)}`]);
-  assert.equal(items[0].text, 'The seller hasn\'t answered your complaint, and their time for it ended at 2026-12-24 10:00 UTC. It stays open until they answer it or you take it back, and as long as it does a warning stands beside their name. If you take it back, this job can\'t be disputed again.');
+  assert.equal(items[0].text, 'The seller hasn\'t answered your complaint, and their time for it ended at 2026-12-24 10:00 UTC. It stays open until they answer it or you take it back, and as long as it does buyers can see a warning beside their name. If you take it back, this job can\'t be disputed again.');
   assert.doesNotMatch(attentionLines({ items, notAsked }).join('\n'), /wait for your answer/);
 });
 
