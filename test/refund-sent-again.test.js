@@ -35,9 +35,11 @@ const alone = () => Object.assign(new Error('Only your own Verus node has this t
 const refusedForGood = () => Object.assign(new Error('missing inputs'), { code: 'TX_REJECTED', statusCode: 400 });
 const unknown = async () => { throw Object.assign(new Error('unknown'), { code: 'TX_NOT_FOUND', statusCode: 404 }); };
 
+const KEPT = (jobId) => path.join(DIR, 'refund-locks', `${jobId}.kept.json`);
 const WAITS = { confirmations: 0, orphaned: false };
 const REPLACED = { confirmations: 0, orphaned: true };
 const IN_A_BLOCK = { confirmations: 1, orphaned: false };
+const deep = (confirmations) => ({ confirmations, orphaned: false });
 
 /**
  * One approved refund. `send`: what comes after its transaction was signed. `again`: what each sending of the same one gives, the last one for all after it.
@@ -56,13 +58,15 @@ function refund(t, jobId, send, again = [], client = {}) {
     agents: [{ id: 'agent-1', identity: 'test@', iAddress: 'iAgentSelf', address: 'RAgentSelf' }], agentSessions: new Map(),
     _testAgentSession: {
       sendCurrency: async (to, amount, { onBuilt }) => { r.signed += 1; await onBuilt(TXID, { rawhex: RAW, expiryHeight: LAST }); return send(); },
-      client: { sendChatMessage: async (_job, text) => { r.told.push(text); }, getTxStatus: async (txid) => (r.is ? { txid, ...r.is } : unknown()), broadcast: async (hex) => { r.sentAgain.push(hex); return (again.length > 1 ? again.shift() : again[0])(); }, ...client },
+      client: { getChainInfo: async () => ({ blockHeight: LAST - 40 }), sendChatMessage: async (_job, text) => { r.told.push(text); }, getTxStatus: async (txid) => (r.is ? { txid, ...r.is } : unknown()), broadcast: async (hex) => { r.sentAgain.push(hex); return (again.length > 1 ? again.shift() : again[0])(); }, ...client },
     },
   }, { addresses: ['iBuyerTest'] });
   const { getTransaction } = state.chainSource;
+  state.chainSource.getHeight = async () => (await state._testAgentSession.client.getChainInfo()).blockHeight; // neither is behind the other
   r.chain = {}; // `txid`: what the seller's own look at the chain gives for it, an error too
   state.chainSource.getTransaction = async (txid) => {
-    const is = Object.hasOwn(r.chain, txid) ? r.chain[txid] : await getTransaction(txid);
+    const asJunction41 = () => r.is && { txid, blockhash: 'aa', confirmations: r.is.orphaned ? 0 : r.is.confirmations };
+    const is = Object.hasOwn(r.chain, txid) ? r.chain[txid] : txid === TXID ? asJunction41() : await getTransaction(txid);
     if (is instanceof Error) throw is;
     return is;
   };
@@ -136,6 +140,53 @@ test('with a Verus node of our own, that one says whether a block has it, and no
   own.say = { txid: TXID, blockhash: 'aa', height: 5, confirmations: 1 };
   await r.round();
   assert.deepEqual([r.isOwed(), r.isRefunded(), r.marker(), r.told.length], [false, true, null, 1], r.said);
+});
+
+test('without a Verus node of our own, Junction41 and the node that is named both have to say that a block has it', async (t) => {
+  const r = refund(t, 'job-both-say', async () => TXID, [async () => ({ txid: TXID })]);
+  const at = (confirmations) => ({ txid: TXID, blockhash: confirmations ? 'aa' : undefined, confirmations });
+  r.is = deep(3);
+  for (const [its, words] of [
+    [null, /Junction41 says that a block has [0-9a-f]{64}, and your Verus node doesn't show that\. Nothing is noted until both say so\./], [at(0), /doesn't show that/], [at(-1), /doesn't show that/],
+    [new Error('ECONNREFUSED'), /and your Verus node doesn't answer/], [{ ...at(9), txid: 'ab'.repeat(32) }, /doesn't answer/],
+  ]) {
+    r.chain[TXID] = its;
+    await r.round();
+    assert.deepEqual([r.isOwed(), r.isRefunded(), r.marker()?.txid, r.told], [true, false, TXID, []], JSON.stringify(its));
+    assert.match(r.said, words);
+  }
+  [r.is, r.chain[TXID]] = [WAITS, at(3)];
+  await r.round();
+  assert.deepEqual([r.isRefunded(), r.told], [false, []], 'the other way round too');
+  assert.doesNotMatch(r.said, /Junction41 says that a block/);
+  r.is = deep(3);
+  await r.round();
+  assert.deepEqual([r.isOwed(), r.isRefunded(), r.marker(), r.told.length], [false, true, null, 1], r.said);
+
+  const sent = r.sentAgain.length;
+  for (const [j41, its] of [[deep(50), at(9)], [deep(9), at(50)], [deep(50), null], [null, at(50)], [deep(50), new Error('ECONNREFUSED')]]) {
+    [r.is, r.chain[TXID]] = [j41, its];
+    await r.round();
+    assert.deepEqual([fs.existsSync(KEPT('job-both-say')), r.listed(), r.sentAgain.length], [true, undefined, sent], `${JSON.stringify([j41, its])}: neither deep enough nor gone`);
+  }
+  [r.is, r.chain[TXID]] = [deep(10), at(11)];
+  await r.round();
+  assert.equal(fs.existsSync(KEPT('job-both-say')), false);
+});
+
+test('a node that shows no transactions, or none at all: then Junction41\'s word counts', async (t) => {
+  for (const [jobId, source] of [
+    ['job-shows-none', { describe: () => ({ state: 'configured' }), getTransaction: async () => { throw Object.assign(new Error('Method not found'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }],
+    ['job-none-named', { describe: () => ({ state: 'not_configured' }) }],
+  ]) {
+    const r = refund(t, jobId, async () => TXID, []);
+    r.is = WAITS;
+    await r.round();
+    r.state.chainSource = source;
+    r.is = IN_A_BLOCK;
+    await r.round();
+    assert.deepEqual([r.isRefunded(), r.told.length], [true, 1], jobId);
+  }
 });
 
 test('one that was sent late counts no sooner either, and the wallet is free meanwhile', async (t) => {
@@ -278,8 +329,6 @@ test('all at once: what was sent isn\'t counted as waiting for a place in the ho
   assert.doesNotMatch(r.said, /rate limit/);
 });
 
-const KEPT = (jobId) => path.join(DIR, 'refund-locks', `${jobId}.kept.json`);
-const deep = (confirmations) => ({ confirmations, orphaned: false });
 const sorted = (coins) => [...coins].sort();
 
 /** What a transaction may look like that can't be noted as the refund of 1 VRSC to iBuyerTest, and what is said of it. */
@@ -359,8 +408,7 @@ test('its block was replaced, and no other one can have it any more: that is sai
   const heard = [];
   let isFull = false;
   r.state.emitEvent = (type, data) => { heard.push([type, data]); };
-  const { getTransaction } = r.state.chainSource;
-  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, isUnspent: async () => true, getTransaction: async (txid) => (txid === TXID ? null : getTransaction(txid)) };
+  Object.assign(r.state.chainSource, { getHeight: async () => height, isUnspent: async () => true });
   r.is = IN_A_BLOCK;
   await r.round();
   r.is = null;
@@ -632,7 +680,7 @@ test('something from outside spent its money after the block was gone: ten block
   let height = LAST - 40;
   const r = refund(t, 'job-taken', async () => TXID, [async () => { throw refusedForGood(); }], { getChainInfo: async () => ({ blockHeight: height }) });
   const { getTransaction } = r.state.chainSource;
-  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, isUnspent: async () => false, getTransaction: async (txid) => (txid === TXID ? null : { ...await getTransaction(txid), confirmations: 100 }) };
+  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, isUnspent: async () => false, getTransaction: async (txid) => (txid === TXID ? getTransaction(txid) : { ...await getTransaction(txid), confirmations: 100 }) };
   r.is = IN_A_BLOCK;
   await r.round();
   r.is = null;
@@ -764,7 +812,7 @@ test('no block can take it any more: it isn\'t sent again, and the log and the l
     getChainInfo: async () => ({ blockHeight: height }), getTxStatus: async (txid) => (isKnown ? { txid, confirmations: 1 } : unknown()),
   });
   const { getTransaction } = r.state.chainSource;
-  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, getTransaction: async (txid) => (txid === TXID ? null : getTransaction(txid)) };
+  r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, getTransaction: async (txid) => (txid === TXID ? isKnown && { txid, confirmations: 1 } || null : getTransaction(txid)) };
   const listed = () => require('../src/lists/refunds').collect({ dir: DIR }).items.find((i) => i.key === 'job-late');
   await r.round();
   await r.round();

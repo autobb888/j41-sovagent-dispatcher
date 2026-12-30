@@ -58,7 +58,7 @@ function world(t, { rows = [], ...job } = {}) {
     agents: [agentInfo], active: new Map([[w.id, worker]]), seen: new Map([[w.id, start]]), available: [], queue: [], retries: new Map(), pendingPayment: new Map(), modelGone: new Map(),
     capabilities: new Map([['agent-1', { services: [] }]]), reactivationQueue: [], agentSessions: new Map(), chainSource: chain.node, computeSupply: { getLeases: () => [] },
     _lastSentStatus: new Map(), _lastExtensionCheck: new Map(), _pendingWorkspace: new Map(), _containerCrashes: new Map(), _agentErrors: new Map(),
-    _testAgentSession: { client, sendCurrency: async (to, amount) => { w.refunds.push([to, amount]); return 'cc'.repeat(32); } }, emitEvent: (type, data) => w.events.push({ type, ...data }),
+    _testAgentSession: { client, sendCurrency: async (to, amount) => { w.refunds.push([to, amount]); w.isThere.add('cc'.repeat(32)); w.pays['cc'.repeat(32)] = amount; return 'cc'.repeat(32); } }, emitEvent: (type, data) => w.events.push({ type, ...data }),
     _paymentDeps: { respawnReadyResumes: async () => { w.respawned = (w.respawned ?? 0) + 1; } },
   };
   w.poll = () => cli.pollForJobs(w.state);

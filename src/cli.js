@@ -14352,20 +14352,37 @@ function noteRefundSent(jobId, entry, txid) {
 }
 
 const NOT_ON_THE_CHAIN = -5; // RPC_INVALID_ADDRESS_OR_KEY, what a Verus node says of a transaction that it doesn't know
-/** How many blocks deep is this transaction? 0: it is in none that counts. Null: nobody said. Our own Verus node says it where there is one, else Junction41. */
-async function depthOf({ key }, client, txid) {
-  try {
-    if (key?.ownNode) {
+/**
+ * How many blocks deep is this transaction? 0: it is in none that counts. Null: nobody said. Where our own Verus node signs, that one says it. Else
+ * Junction41, and the node that is named has to say the same (one that shows no transactions has no say).
+ */
+async function depthOf(state, { key }, client, txid) {
+  const said = async (look) => { try { return await look(); } catch (e) { return e?.rpcCode === NOT_ON_THE_CHAIN || e?.code === 'TX_NOT_FOUND' ? 0 : null; } };
+  if (key?.ownNode) {
+    return said(async () => {
       const tx = await key.ownNode.call('getrawtransaction', [txid, 1]);
       if (tx?.txid !== txid) return null;
       return tx.blockhash && tx.confirmations > 0 ? tx.confirmations : 0;
-    }
+    });
+  }
+  const theirs = await said(async () => {
     const is = await client.getTxStatus(txid);
     // Fix round 1, M5: only an answer naming exactly this txid. A confirmed answer about another tx
     // proves nothing about this refund.
     if (typeof is?.txid !== 'string' || is.txid.toLowerCase() !== txid.toLowerCase()) return null;
     return is.confirmations > 0 && !is.orphaned ? is.confirmations : 0;
-  } catch (e) { return e?.rpcCode === NOT_ON_THE_CHAIN || e?.code === 'TX_NOT_FOUND' ? 0 : null; }
+  });
+  const source = chainSourceOf(state);
+  if (theirs === null || source.describe?.().state === 'not_configured') return theirs;
+  let own = null;
+  try {
+    const tx = await source.getTransaction(txid);
+    if (tx === null) own = 0;
+    else if (tx.txid === txid) own = tx.confirmations > 0 ? tx.confirmations : 0;
+  } catch (e) { if (require('./contract-tx-check').looksUpNothing(e)) return theirs; }
+  if (own !== null && (own > 0) === (theirs > 0)) return Math.min(own, theirs);
+  if (theirs > 0) console.log(`  [refund] ⏳ Junction41 says that a block has ${txid}, and ${require('./chain-rpc').nodeCalled(source)} ${own === null ? 'doesn\'t answer' : 'doesn\'t show that'}. Nothing is noted until both say so.`);
+  return null;
 }
 
 /**
@@ -14373,7 +14390,7 @@ async function depthOf({ key }, client, txid) {
  * its marker stays, and each round sends the same transaction again (resolveInflightRefund). Returns true when it is noted.
  */
 async function bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath) {
-  if (!(await depthOf(agentInfo, agent.client, txid) > 0)) return false;
+  if (!(await depthOf(state, agentInfo, agent.client, txid) > 0)) return false;
   if (txidOfMarker(readRefundInflight(jobId)) !== txid) return false; // noted by somebody else meanwhile
   noteRefundSent(jobId, entry, txid);
   if (!finalizeRefundSent(jobId, entry, txid, ledgerPath)) return false; // said why; the marker stays
@@ -14424,7 +14441,7 @@ async function lookAtKeptRefunds(state, isLate) {
     if (!agentInfo) continue;
     try {
       const { client } = await getAgentSession(state, agentInfo);
-      const depth = await depthOf(agentInfo, client, txid);
+      const depth = await depthOf(state, agentInfo, client, txid);
       if (depth === null) continue;
       if (depth >= require('./payment-expiry').DEAD_AFTER_BLOCKS) { fs.rmSync(keptRefundPath(jobId), { force: true }); continue; }
       if (depth > 0) {
@@ -15987,7 +16004,7 @@ async function noteOwnIfMined(state, key, txid, entry, ledgerPath) {
   try {
     const agent = await getAgentSession(state, agentInfo);
     if (!is.goneAt && entry && await bookOwnRefund(state, agent, agentInfo, key, entry, txid, ledgerPath)) return true;
-    const depth = await depthOf(agentInfo, agent.client, txid);
+    const depth = await depthOf(state, agentInfo, agent.client, txid);
     if (is.goneAt && depth > 0) { noteBlockAgain(is); return true; }
     return depth === null ? null : false;
   } catch { return null; }
