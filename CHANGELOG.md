@@ -23,6 +23,7 @@ Fixes only.
 - **No worker is started for a complaint whose time to answer is over,** or that you have answered. Before, each start of the dispatcher began up to three of them for it, and then said that something was broken. While you can still answer in time, the last one is followed by a line with the command for it. `respond-dispute` works after that time too, also for a sealed hire.
 - **`buyer empty` and `wallet pass-on` say how to take back a complaint** that keeps them from emptying a wallet.
 - **What Junction41 says about one seller is said for each of your sovagents,** also where it is the same sentence for two of them.
+- **`buyer empty` takes along what Junction41 gave a new name.** That is 1 VRSCTEST from now on, enough to pay a first small hire. Before it was 0.02, for the chain's fees, and pieces that small still stay for them.
 
 ## 3.1.0 (30 December 2026)
 

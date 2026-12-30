@@ -9,7 +9,6 @@ const { askYes } = require('../ask');
 const { lookAt, nodeCalled } = require('../chain-rpc');
 const { createBook } = require('../door/book');
 const { FEE_SATS } = require('../fee-tank');
-const { junction41Number } = require('../junction41-rules');
 const { sendFailure } = require('../money-outcome');
 const { lastBlockFor } = require('../payment-expiry');
 const { isPlainCoin, coinsLeftAlone, leftInWords } = require('../plain-coins');
@@ -26,8 +25,8 @@ const MOST = 50;
 const LEAST_SATS = 1000;
 /** A job that isn't over. */
 const OPEN = ['requested', 'accepted', 'in_progress', 'paused', 'rework', 'delivered', 'disputed'];
-/** What Junction41 sends to the address of a new key, for the chain's fees. It stays there; a larger piece came there by mistake. */
-const STARTING_SATS = Math.round(junction41Number('startup-fund') * 1e8);
+/** A piece of money at the address of its key that is no larger than this stays there, for the chain's fees. What Junction41 gives a new name can be more: that pays hires too, and goes along. */
+const KEPT_FOR_FEES_SATS = 2_000_000;
 
 /** Refuses while something that `id` bought is open: of its programs, or by hand. */
 async function whileNothingIsOpen(id, { client, dir }) {
@@ -110,7 +109,7 @@ async function typedAddress(typed, { id, iAddress, address }, d) {
  */
 function piecesOf(utxos, { iAddress, address }) {
   const there = (utxos ?? []).filter((u) => Number.isSafeInteger(u.satoshis) && [iAddress, address].includes(u.address));
-  const all = there.filter((u) => isPlainCoin(u) && (u.address === iAddress || u.satoshis > STARTING_SATS)).sort((a, b) => b.satoshis - a.satoshis);
+  const all = there.filter((u) => isPlainCoin(u) && (u.address === iAddress || u.satoshis > KEPT_FOR_FEES_SATS)).sort((a, b) => b.satoshis - a.satoshis);
   const pieces = [];
   for (let i = 0; i < all.length; i += MOST) {
     const some = all.slice(i, i + MOST);

@@ -162,7 +162,7 @@ test('--yes stands for no address, and one that is wrong, its own or revoked is 
 test('more pieces than one payment takes go in several, and each is said', async (t) => {
   const w = await shop(t, { coins: Array(51).fill(1_000_000) });
   const own = w.rig.facts('newbie').address;
-  // What Junction41 sends for the chain's fees stays. More than that came there by mistake, and goes along.
+  // A small piece at the address of its key stays, for the chain's fees. A larger one goes along.
   w.coins.push(...at(own, 2_000_000, 300_000_000));
   const { code, out } = await w.run('buyer', 'empty', 'newbie', '--yes');
   assert.equal(code, 0, out);
@@ -171,6 +171,15 @@ test('more pieces than one payment takes go in several, and each is said', async
   assert.match(out, /2 transactions/);
   for (const { txid } of w.sent) assert.ok(out.includes(txid));
   assert.equal(w.stamp().txid, w.sent[1].txid);
+});
+
+test('what Junction41 gave a new name goes along, because it can pay a hire: only small pieces stay for the chain\'s fees, whatever Junction41 gives', async (t) => {
+  const w = await shop(t, { coins: [] });
+  const own = w.rig.facts('newbie').address;
+  w.coins = at(own, 100_000_000, 2_000_000);
+  const { code, out } = await w.run('buyer', 'empty', 'newbie', '--yes');
+  assert.equal(code, 0, out);
+  assert.deepEqual(w.sent.map((s) => [s.in, s.to]), [[1, [['bob', 100_000_000 - FEE]]]], 'and the piece of 0.02 stays');
 });
 
 test('nothing there, or less than the network takes: nothing is sent, and nobody is asked for an address', async (t) => {
