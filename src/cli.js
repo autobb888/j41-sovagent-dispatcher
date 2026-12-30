@@ -16534,6 +16534,11 @@ async function payBackForWarning(state, id, { agentId, confirm }, ledgerPath = P
 async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
   const entry = ledger[jobId];
+  const lost = require('./lists/refunds').lostBlocks(DISPATCHER_DIR).find(({ key }) => key === jobId); // it counted, so the queue says "refunded", or has it no more
+  if (lost) {
+    for (const line of [lost.text, lost.do]) if (line) console.log(`[refunds] ${line}`);
+    return entry ?? null;
+  }
   if (!entry) throw new Error(`No pending refund entry for job ${jobId}`);
   if (entry.agentInfoId) refundIsOwn(entry.agentInfoId);
   // M7: every write below changes only this entry's own fields, on a fresh locked read.
@@ -25261,7 +25266,7 @@ program
     // Owner types short jobId prefixes from `refunds list` — resolve to the full
     // ledger key. Refuse on ambiguity so a prefix can never approve the wrong job.
     if (jobId && (action === 'approve' || action === 'reject' || action === 'unblock' || action === 'report')) {
-      const led = loadPendingRefunds();
+      const led = { ...Object.fromEntries(require('./lists/refunds').keptRefunds(DISPATCHER_DIR).filter((is) => is.goneAt).map((is) => [is.jobId, is])), ...loadPendingRefunds() }; // the list shows both
       if (!led[jobId]) {
         // A stranded payment has an id of its own. The list shows its job beside it, so that names it too.
         const matches = Object.keys(led).filter(k => k.startsWith(jobId) || String(led[k].strandedJobId || led[k].part?.jobId || '').startsWith(jobId));
@@ -25381,9 +25386,9 @@ program
       // double-check what was being denied.
       const ledger = loadPendingRefunds();
       const entry = ledger[jobId];
-      if (!entry) { console.error(`❌ No pending refund entry for job ${jobId}`); process.exit(1); }
       const isGone = await refundsRejectRefusal(state, jobId);
       if (isGone) { console.error(`❌ ${isGone}.`); process.exit(1); }
+      if (!entry) { console.error(`❌ No pending refund entry for job ${jobId}`); process.exit(1); }
       console.log(`\n[refunds] About to REJECT:`);
       console.log(`  Job:     ${jobId}`);
       console.log(`  Amount:  ${entry.refundAmount ?? '?'} ${entry.orphan?.currency || NATIVE_COIN}`);

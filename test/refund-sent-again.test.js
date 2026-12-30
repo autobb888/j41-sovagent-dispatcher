@@ -562,6 +562,31 @@ test('refunds reject takes no refund that is being sent, or that a block may sti
   assert.equal(cli.loadPendingRefunds()['job-counts'].status, 'refunded');
 });
 
+test('refunds approve on a refund whose block was lost says how it is and what to do, also where the queue has it no more', async (t) => {
+  const r = refund(t, 'job-gone-1', async () => TXID, []);
+  r.is = IN_A_BLOCK;
+  await r.round();
+  assert.equal(cli.loadPendingRefunds()['job-gone-1'], undefined);
+  const kept = { ...JSON.parse(fs.readFileSync(KEPT('job-gone-1'), 'utf8')), goneAt: 1 };
+  const command = (...args) => require('node:child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'refunds', ...args], { env: { ...process.env, HOME, NODE_ENV: 'production' }, encoding: 'utf8', timeout: 60_000, input: '' });
+  for (const inQueue of [false, true]) {
+    if (inQueue) cli.updatePendingRefunds((m) => { m['job-gone-1'] = { status: 'refunded', refundTxid: TXID, agentInfoId: 'agent-1', buyerAddress: 'iBuyerTest', refundAmount: 1 }; });
+    for (const [isOver, words] of [[true, /It was refunded as [^]*First look on the chain whether the buyer has the money[^]*j41-dispatcher refunds report job-gone-1 <txid>/], [undefined, /no block has that one now[^]*sent again by itself/]]) {
+      fs.writeFileSync(KEPT('job-gone-1'), JSON.stringify({ ...kept, isOver }));
+      r.said = '';
+      await cli.refundsApprove(r.state, 'job-gone-1', { yes: true });
+      assert.match(r.said, words);
+      assert.doesNotMatch(r.said, /already refunded/);
+      const { status, stdout, stderr } = command('approve', 'job-gone', '--yes'); // the beginning of its number is enough
+      assert.equal(status, 0, stdout + stderr);
+      assert.match(stdout, words);
+    }
+    assert.match(command('reject', 'job-gone', '--yes').stderr, /❌ The refund of job-gone-1 was already sent, so it can't be taken back/);
+  }
+  assert.deepEqual([r.signed, r.sentAgain], [1, []]);
+  assert.match(command('approve', 'job-none', '--yes').stderr, /No pending refund entry for job job-none/);
+});
+
 test('where nobody can look, nothing is noted, and it says what helps', async (t) => {
   const theirs = 'cd'.repeat(32);
   const r = refund(t, 'job-dark');
