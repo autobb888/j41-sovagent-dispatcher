@@ -72,7 +72,9 @@ test('a whole hire: ordered in the browser, talked about, with files both ways, 
   assert.equal(job.status, 'completed');
   await s.program.poll();
   assert.equal(s.program.seller.list().filter((h) => h.stage !== 'over').length, 0);
-  assert.doesNotMatch(known(s, job), /gedicht|pflaume|pruimen|Reim|rijm/i, 'Junction41 has the words, or the name of a file');
+  const words = /gedicht|pflaume|pruimen|(?<![\w-])(?:Reim|rijm)(?![\w-])/i; // four letters stand by chance inside of what is encrypted, in one run of eight
+  assert.match('"text":"Mit Reim, bitte"', words);
+  assert.doesNotMatch(known(s, job), words, 'Junction41 has the words, or the name of a file');
 
   // Another browser with the same key opens all of it anew.
   const other = await s.opensInBrowser(job);
@@ -118,7 +120,7 @@ test('a complaint out of the browser: the seller reads why, and the answer that 
   await b.news();
   const { action, refundPercent, code } = b.hire.answer((await s.site(`/v1/jobs/${job.id}/dispute`)).dispute);
   assert.deepEqual([action, refundPercent, code], ['refund', 50, null]);
-  assert.doesNotMatch(known(s, job), /Hälfte|helft|werk/i);
+  assert.doesNotMatch(known(s, job), /Hälfte|helft|(?<![\w-])werk(?![\w-])/i); // on its own: four letters stand by chance inside of what is encrypted
 });
 
 test('the award of a bounty on the website is a sealed hire here, with the bounty\'s words, and is delivered like any other', async (t) => {
