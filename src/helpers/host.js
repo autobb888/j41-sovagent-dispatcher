@@ -149,7 +149,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   async function tellBuyer(p) {
     const { hire, note } = placeOf(p);
     const who = await whoIs(p);
-    const text = `I'm giving a part of this to a helper: ${who}, for ${plain(p.offer.total)} ${p.offer.currency}. I pay that, you don't.`;
+    const text = `I'm giving a part of this to helper ${note.no}: ${who}, for ${plain(p.offer.total)} ${p.offer.currency}. I pay that, you don't.`;
     const n = await hire.change((kept) => {
       const its = kept.helpers[note.no - 1];
       its.who = who;
@@ -163,7 +163,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /** They were told, and then nothing was ordered: they read that too. */
   async function takeBackWord(hire, note, p) {
     if (!note.said || note.isUnsaid || p.jobId || calls.isOpen(p)) return;
-    await hire.say({ id: `helper-${note.no}-none`, kind: 'chat', text: `The helper wasn't hired after all, and got nothing from me: ${note.who}.` });
+    await hire.say({ id: `helper-${note.no}-none`, kind: 'chat', text: `Helper ${note.no} wasn't hired after all, and got nothing from me: ${note.who}.` });
     await hire.change((kept) => { kept.helpers[note.no - 1].isUnsaid = true; });
   }
 

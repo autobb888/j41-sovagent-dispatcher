@@ -337,6 +337,24 @@ test('a helper\'s file keeps its number in its name however long that is, cuts n
   assert.deepEqual(lies(), all);
 });
 
+test('the delivery says which files come from a helper: a line of the program, also after a new start, and only for files that are in it', async (t) => {
+  const w = setUp(t);
+  const helpers = await hired(w);
+  await w.delivers('helper-1-2', { files: [['ab', 'brief".txt'], ['cd', 'map.txt'], ['ef', 'notes.txt']].map(([n, name]) => ({ stored: n.repeat(16), name, type: 'application/octet-stream', size: 9 })) });
+  await until(() => w.heard.length === 1);
+  const put = (file) => helpers.use('deliver_helper_file', { helper: 1, file }, helpers.begin({ turn: 'helper-1-2' }));
+  assert.equal(await helpers.end(), '', 'none was passed on');
+  await put(1);
+  await put(1);
+  assert.equal(await helpers.end(), '("helper-1-brief\'.txt" comes from helper 1. I pass it on as it came.)');
+  await put(2);
+  assert.equal(await helpers.end(), '(The 2 files whose names begin with helper-1- come from helper 1. I pass them on as they came.)');
+  w.doors[0].stop();
+  const again = w.open();
+  fs.rmSync(path.join(w.at.work, 'out', 'helper-1-map.txt'));
+  assert.equal(await again.end(), '("helper-1-brief\'.txt" comes from helper 1. I pass it on as it came.)');
+});
+
 test('stars and words go only together, and a no is said in the dispatcher\'s sentence', async (t) => {
   const w = setUp(t);
   const helpers = await hired(w);
@@ -405,7 +423,7 @@ test('at the end nobody works on: each that is open is finished, and the buyer r
   await helpers.use('finish_helper', { helper: 4 }, turn);
   const line = await helpers.end();
   assert.deepEqual(w.asked.filter(([what, { id }]) => what === 'finish' && id.startsWith('end-')).map(([, o]) => [o.no, o.rating, o.text]).sort(), [[1, null, null], [2, null, null]]);
-  assert.equal(line, '(The helper "Part 1" hasn\'t brought its part, so it isn\'t in this.)');
+  assert.equal(line, '(Helper 1 ("Part 1") hasn\'t brought its part, so it isn\'t in this.)');
   assert.deepEqual([helpers.areAtWork, await setUp(t).open().end()], [false, '']);
 });
 

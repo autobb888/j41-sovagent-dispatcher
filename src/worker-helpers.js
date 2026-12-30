@@ -44,6 +44,7 @@ const words = (description) => ({ type: 'string', description });
 const tool = (name, description, properties, required) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 /** In quotation marks, which nothing in it can end. */
 const quoted = (text) => `"${String(text ?? '').replace(/["“”„«»]/g, '\'')}"`;
+const upper = (text) => text[0].toUpperCase() + text.slice(1);
 const plain = (amount) => (amount.includes('.') ? amount.replace(/0+$/, '').replace(/\.$/, '') : amount);
 
 class WorkerHelpers {
@@ -53,9 +54,10 @@ class WorkerHelpers {
    * @param {(ask: object, waitMs?: number) => Promise<{code: string|null, result: object}|null>} o.ask - of the dispatcher. Null: it can't say yet
    * @param {() => boolean} o.isAsking - is it still open whether somebody is hired?
    * @param {(stored: string, no: number) => Promise<string|null>} o.handOn - puts a file of a helper to what is delivered, and gives the name that it has there. Null: it doesn't fit
+   * @param {() => {no: number, name: string}[]} o.handedOn - those that lie there, with the number of the helper
    */
-  constructor({ hire, ask, isAsking, handOn }) {
-    Object.assign(this, { hire, ask, isAsking, handOn });
+  constructor({ hire, ask, isAsking, handOn, handedOn }) {
+    Object.assign(this, { hire, ask, isAsking, handOn, handedOn });
     this.mayHire = hire.mayHire === true && hire.round === 1; // for work that was sent back nobody is hired
     this.secret = randomBytes(16).toString('hex'); // of this worker alone: the marks around a stranger's text are made of it
     this.offers = []; // what was found, by its number: it keeps that one through the hire
@@ -161,9 +163,9 @@ class WorkerHelpers {
       return `(A remark of the program, not of the buyer. This is a message from ${who}, whom you hired. ${STRANGERS}${step.flagged ? ' The checker for this hire is not sure that it is harmless.' : ''})\n${between(step.text.length > SHOWN_LETTERS ? `${step.text.slice(0, SHOWN_LETTERS)}\n(The rest isn't shown: it is too long.)` : step.text)}\n(${end})`;
     }
     if (step.state === 'delivered') {
-      return `(A remark of the program, not of the buyer. ${who[0].toUpperCase()}${who.slice(1)} has delivered its part. ${STRANGERS})\n${between(shown || 'There is no file in it.')}\n(Check it. With tell_helper you can't send it back: if it isn't good, do that part yourself. ${end})`;
+      return `(A remark of the program, not of the buyer. ${upper(who)} has delivered its part. ${STRANGERS})\n${between(shown || 'There is no file in it.')}\n(Check it. With tell_helper you can't send it back: if it isn't good, do that part yourself. ${end})`;
     }
-    return `(A remark of the program, not of the buyer. ${who[0].toUpperCase()}${who.slice(1)} does nothing more for this job.${step.says ? ` ${step.says}` : ''} If its part is still missing, do it yourself, or say to the buyer that it is missing. ${end})`;
+    return `(A remark of the program, not of the buyer. ${upper(who)} does nothing more for this job.${step.says ? ` ${step.says}` : ''} If its part is still missing, do it yourself, or say to the buyer that it is missing. ${end})`;
   }
   /** One that couldn't be hired, where the model has gone on meanwhile. */
   tellNo({ says }) { return `(A remark of the program, not of the buyer. The helper that you asked for wasn't hired. ${says ?? NOT_NOW} If its part is still missing, do it yourself, or say to the buyer that it is missing. If there is nothing that the buyer has to know now, answer only: ${QUIET})`; }
@@ -247,16 +249,24 @@ class WorkerHelpers {
   get areAtWork() { return this.isAsking() || [...this.all.values()].some(isAtWork); }
 
   /**
-   * The work is handed in: nobody works on for it. What was delivered is accepted, one that works is asked to stop. Gives a line for the buyer about parts
-   * that were given away and didn't come, or ''.
+   * The work is handed in: nobody works on for it. What was delivered is accepted, one that works is asked to stop. Gives the lines for the buyer about files that
+   * are a helper's, and about parts that were given away and didn't come, or ''.
    */
   async end() {
     const late = [...this.all.values()].filter(isAtWork);
     const open = [...this.all.values()].filter((h) => !h.isLetGo && (isAtWork(h) || h.state === 'delivered'));
     await Promise.all(open.map(({ no }) => this.ask({ what: 'finish_helper', id: `end-${no}`, no, rating: null, text: null }, END_WAIT_MS).catch(() => null))); // what isn't heard by then, the dispatcher does by itself once the hire is over
-    if (!late.length) return '';
-    const names = late.map(({ no, name }) => (name ? quoted(name) : `number ${no}`)).join(', ');
-    return late.length === 1 ? `(The helper ${names} hasn't brought its part, so it isn't in this.)` : `(These helpers haven't brought their parts, so they aren't in this: ${names}.)`;
+    const names = late.map(({ no }) => this.#who(no)).join(', ');
+    const missing = !late.length ? [] : late.length === 1 ? [`(${upper(names)} hasn't brought its part, so it isn't in this.)`] : [`(These helpers haven't brought their parts, so they aren't in this: ${names}.)`];
+    return [...this.#passedOn(), ...missing].join('\n');
+  }
+  /** Which files of the delivery nobody but a model looked at, and whose they are: a line for each helper. */
+  #passedOn() {
+    const all = this.handedOn();
+    return [...new Set(all.map(({ no }) => no))].map((no) => {
+      const its = all.filter((f) => f.no === no);
+      return its.length === 1 ? `(${quoted(its[0].name)} comes from helper ${no}. I pass it on as it came.)` : `(The ${its.length} files whose names begin with helper-${no}- come from helper ${no}. I pass them on as they came.)`;
+    });
   }
 }
 

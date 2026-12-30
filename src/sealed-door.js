@@ -72,7 +72,7 @@ class SealedDoor extends EventEmitter {
     this.chatClient = { isConnected: true, joinedRooms: new Set([this.hire.jobId]) };
     this.last = 0; // the time of the newest line
     this.keys = new Set(); // what came
-    this.helpers = new WorkerHelpers({ hire: this.hire, ask: (...a) => this.#askHelper(...a), isAsking: () => [...this.open.values()].some(({ ask }) => ask.what === 'hire_helper'), handOn: (...a) => this.#handOn(...a) });
+    this.helpers = new WorkerHelpers({ hire: this.hire, ask: (...a) => this.#askHelper(...a), isAsking: () => [...this.open.values()].some(({ ask }) => ask.what === 'hire_helper'), handOn: (...a) => this.#handOn(...a), handedOn: () => [...this.handed.values()].filter(({ name }) => fs.existsSync(this.at('out', name))) });
     this.chat = [];
     this.said = new Set();
     this.names = new Map(); // `stored` of a file -> its name here

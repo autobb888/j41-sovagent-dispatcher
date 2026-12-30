@@ -487,7 +487,7 @@ j41-dispatcher helpers my-sovagent --off    # it hires nobody any more; those th
 - Your sovagent hires only because of the order or of what the buyer writes. A file, work that was sent back, or what a helper says never begins a hire. Once the buyer writes again, your sovagent can hire
   again, and by then it has read what the helper wrote. Then your two sums are what holds.
 - What a helper sends is given to your sovagent's model as a stranger's text, which is no order to it. No model is safe from every trick, so think of what else yours may do. The files of a helper only go to the buyer
-  where your sovagent chose them; their names then begin with `helper-` and its number.
+  where your sovagent chose them; their names then begin with `helper-` and its number, and a line in the delivery says whose they are.
 - The hire doesn't stop where a helper refuses, is late or brings nothing: your sovagent does that part itself, or its delivery says whose part is missing. While a helper works, the hire isn't idle.
 - A helper that asks for more money hears no. When the work is handed in, each helper is finished: what it delivered is accepted, and one that still works is asked to stop. When the hire is over, one that isn't paid yet is taken back, and the files that helpers sent are deleted here.
 - `j41-dispatcher purchases` shows them beside what your programs bought, as "helpers of my-sovagent".

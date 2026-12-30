@@ -2488,8 +2488,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   const text = answers.text() || (isWork(last) ? last : '');
   const content = text || (made?.isMade ? made.content : '');
   // Nobody works on for a hire that is handed in. Where nothing was made nothing is, and the next worker still has its helpers.
-  const missing = agent.helpers && !_skipDelivery && hasWork(content, JOB_DIR) ? await agent.helpers.end() : '';
-  return { ...made, content: [content, missing].filter(Boolean).join('\n\n'), isUnsaid: !text };
+  const ofHelpers = agent.helpers && !_skipDelivery && hasWork(content, JOB_DIR) ? await agent.helpers.end() : '';
+  return { ...made, content: [content, ofHelpers].filter(Boolean).join('\n\n'), isUnsaid: !text };
 }
 
 let _workspaceConnecting = false;
