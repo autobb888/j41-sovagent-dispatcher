@@ -522,6 +522,46 @@ test('no dispatcher runs: refunds report asks by itself whether a block can stil
   }
 });
 
+test('refunds reject takes no refund that is being sent, or that a block may still take', async (t) => {
+  const r = refund(t, 'job-back-off', async () => { throw alone(); }, []);
+  await r.round();
+  const marker = r.marker();
+  assert.equal(marker.sentAt, undefined);
+  const reject = () => cli.refundsReject(r.state, 'job-back-off', { reason: 'no' });
+  const status = () => cli.loadPendingRefunds()['job-back-off'].status;
+  const isRunning = { running: true, pid: process.pid, nonce: require('../src/steal-gate').BOOT_NONCE };
+  for (const [more, words] of [
+    [{}, /is signed, and a block may still take it, so it can't be taken back/], [{ spentAt: LAST - 40 }, /is signed, and a block may still take it/], [{ sentAt: 1 }, /was already sent, so it can't be taken back/],
+    [isRunning, /is being sent right now, so it can't be taken back/], [{ ...isRunning, rawhex: undefined, txid: undefined }, /is being sent right now/],
+  ]) {
+    cli.markRefundInflight('job-back-off', { ...marker, ...more });
+    assert.throws(reject, words, JSON.stringify(more));
+    assert.equal(status(), 'approved');
+  }
+  cli.markRefundInflight('job-back-off', marker);
+  const { spawnSync } = require('node:child_process');
+  const said = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'refunds', 'reject', 'job-back-off', '--yes'], { env: { ...process.env, HOME, NODE_ENV: 'production' }, encoding: 'utf8', timeout: 60_000, input: '' });
+  assert.equal(said.status, 1, said.stdout + said.stderr);
+  assert.match(said.stderr, /❌ The refund of job-back-off is signed, .*can't be taken back/);
+  assert.doesNotMatch(said.stdout, /About to REJECT/, 'it says so before it asks');
+  let height = LAST + 9;
+  Object.assign(r.state._testAgentSession.client, { getChainInfo: async () => ({ blockHeight: height }) });
+  r.state.chainSource.getHeight = async () => height;
+  r.chain[TXID] = null;
+  assert.match(await cli.refundsRejectRefusal(r.state, 'job-back-off'), /a block may still take it/);
+  height = LAST + 10;
+  assert.equal(await cli.refundsRejectRefusal(r.state, 'job-back-off'), null, 'no block can take that one any more, and the command finds that out');
+  assert.equal(reject().status, 'rejected');
+
+  const done = refund(t, 'job-counts', async () => TXID, []);
+  done.is = WAITS;
+  await done.round();
+  done.is = IN_A_BLOCK;
+  await done.round();
+  assert.throws(() => cli.refundsReject(done.state, 'job-counts'), /was already sent, so it can't be taken back/);
+  assert.equal(cli.loadPendingRefunds()['job-counts'].status, 'refunded');
+});
+
 test('where nobody can look, nothing is noted, and it says what helps', async (t) => {
   const theirs = 'cd'.repeat(32);
   const r = refund(t, 'job-dark');
