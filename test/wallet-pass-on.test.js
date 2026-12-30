@@ -156,6 +156,7 @@ test('nothing goes while it owes a refund, by the files here or by Junction41', 
   w.complain('job-12', { action: 'refund', refund_percent: 50, refund_txid: 'ab'.repeat(32) });
   w.complain('job-13', { action: 'pending' });
   w.complain('job-14', null);
+  bought(w, 'd', { state: 'working', todo: 'follow', isDone: true }); // over and paid: only its files aren't here yet
   const { code, out } = await w.passOn('--yes');
   assert.equal(code, 0, out);
 });

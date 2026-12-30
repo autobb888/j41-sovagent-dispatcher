@@ -31,7 +31,7 @@ const STARTING_SATS = Math.round(junction41Number('startup-fund') * 1e8);
 
 /** Refuses while something that `id` bought is open: of its programs, or by hand. */
 async function whileNothingIsOpen(id, { client, dir }) {
-  const ofPrograms = createBook({ dir }).open().filter((p) => p.buyerAgent === id);
+  const ofPrograms = createBook({ dir }).open().filter((p) => p.buyerAgent === id && !p.isDone); // for one that only waits for its files nothing can be to pay
   let jobs;
   try { jobs = (await client.getMyJobs({ role: 'buyer', status: OPEN.join(','), limit: 100 })).data.filter((j) => !ofPrograms.some((p) => p.jobId === j.id)); } catch (e) {
     throw refuse('OPEN_NOT_CHECKED', `Junction41 doesn't say now whether something that ${id} bought is still open (${untrusted(e.message, 200)}). Try again in a while.`);

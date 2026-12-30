@@ -262,7 +262,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     p = noteByHand(p);
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
     const redo = is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()), isOwners: await hire.isOwners(p.complaint) }; // on whose complaint they do it again
-    let next = { lateSince: null, notHereSince: null, heldMessage: null, isDone: false, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
+    let next = { lateSince: null, notHereSince: null, heldMessage: null, isDone: false, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard ?? p.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
     // No news comes when the seller's time is over, and it may begin with a payment.
     let again = !next.redo || next.redo.isOver ? undefined : next.redo.from === null ? HOUR_AGAIN_MS : Math.min(DAY_MS, Math.max(0, Date.parse(next.redo.from) - now()) + 500);
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
@@ -277,8 +277,11 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
         if (next.state === 'delivered' || next.isDone) Object.assign(next, { state: isWaiting ? 'working' : 'needs_owner', todo: 'follow' });
         Object.assign(next, { reason: isWaiting ? next.reason : reasonOf(no), cause: no.code });
         again = againIn(next, no, mayCome);
+        if (next.state === 'completed') next.notHereSince = null; // nothing more can come
       } else next = { ...next, deliverySignedAt: is.delivery.signedAt };
     }
+    // What wasn't here by now never comes: Junction41 has removed it.
+    if (is.isGone && next.state === 'completed' && (p.notHereSince || !p.delivery)) Object.assign(next, { reason: 'files_missing', cause: 'TEXTS_REMOVED' });
     const isOverThere = next.todo === null || next.isDone;
     if (isOverThere && p.more) takeMore.back(p); // nobody pays that any more
     move(p.id, { ...next, ...(isOverThere ? { more: null } : {}) });

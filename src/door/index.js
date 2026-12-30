@@ -247,7 +247,7 @@ function createDoor({
   }
 
   function room(harnessId, state) {
-    const its = book.open().filter((p) => p.harnessId === harnessId);
+    const its = book.open().filter((p) => p.harnessId === harnessId && !p.isDone); // one that is over there and only waits for its files takes nobody's place
     const inTheHour = book.list((p) => p.harnessId === harnessId && now() - Date.parse(p.createdAt) < HOUR_MS);
     if (inTheHour.length >= NEW_MAX) {
       const retryAfter = Math.max(1, Math.ceil((Date.parse(inTheHour.at(-1).createdAt) + HOUR_MS - now()) / 1000));

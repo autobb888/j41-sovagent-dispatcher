@@ -15,7 +15,7 @@ const { feeOn, fixed, satsOf } = require('../door/money');
 const { idOf: reviewIdOf } = require('../door/reviews');
 const { createRuleSpend } = require('../harness-buylist');
 const { guestIn } = require('../hosting/guest');
-const { doorTime } = require('../junction41-rules');
+const { doorTime, junction41Number } = require('../junction41-rules');
 const { createPacksStore } = require('../orders/packs-store');
 const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { NOT_REDONE, adviceFor } = require('../send-back');
@@ -82,8 +82,9 @@ function aboutPurchase(p, now) {
   // Junction41 has the work as delivered, and it couldn't be had here: the time to complain runs all the same.
   const isRunning = p.notHereSince && p.reviewUntil && !p.endedAt;
   const orComplain = `After this time it counts as accepted, and it is too late to complain. To complain before: ${complainWith(p.buyerAgent, p.jobId)}`;
-  if (p.state === 'needs_owner') return { ...(isRunning ? { ...paid, until: p.reviewUntil } : { isMoney: true, do: show }), text: `A purchase of ${what} can't go on: ${why(p)}.${isRunning ? ` It is delivered. ${orComplain}` : ''}` };
-  if (p.isDone) return { ...paid, ...letThrough, since: p.notHereSince, text: `A purchase of ${what} is over and counts as accepted, and its files aren't here yet: ${whyNotHere(p.cause)}. It is tried again.` };
+  const isKept = `Junction41 keeps files for ${junction41Number('sealed-files-kept')} days after the end of a hire.`;
+  if (p.state === 'needs_owner') return { ...(isRunning ? { ...paid, until: p.reviewUntil } : { isMoney: true, do: show }), text: `A purchase of ${what} can't go on: ${why(p)}.${isRunning ? ` It is delivered. ${orComplain}` : p.isDone ? ` It is over and counts as accepted, and its files aren't here yet. ${isKept}` : ''}` };
+  if (p.isDone) return { ...paid, ...letThrough, since: p.notHereSince, text: `A purchase of ${what} is over and counts as accepted, and its files aren't here yet: ${whyNotHere(p.cause)}. It is tried again. ${isKept}` };
   if (isRunning) return { ...paid, ...letThrough, until: p.reviewUntil, text: `A purchase of ${what} is delivered, and it isn't here yet: ${whyNotHere(p.cause)}. It is tried again. ${orComplain}` };
   if (p.toPay && !p.endedAt) return { amount: feeOn(p.toPay), isMoney: true, text: `You said yes to ${what} being done again. It isn't paid yet, and the seller waits for that.`, do: `j41-dispatcher pay-rework ${p.buyerAgent} ${p.jobId}` };
   if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };

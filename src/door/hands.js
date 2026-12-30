@@ -27,6 +27,7 @@ const { promisedUntil } = require('../promised-work');
 const { reviewUntil } = require('../review-window');
 const { HireError } = require('../sealed-hires/errors');
 const { partsOf } = require('../sealed-hires/junction41');
+const { OVER } = require('../sealed-hires/steps');
 const { heldError } = require('../sealed-hires/look-at');
 const { saveFiles, saveText } = require('../sealed-hires/save-files');
 const { dataOf, entriesOf } = require('../sealed-hires/show-hire');
@@ -205,6 +206,21 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
 }
 
 /**
+ * A hire whose texts Junction41 has removed, some months after its end. The order that this side signed isn't shown any more, so nothing can be held against it, and
+ * nothing of it can come or be done: what is left is how it ended.
+ */
+function goneHands({ status, sealed, timestamps, declined, payment }) {
+  const no = async () => { throw new HireError('TEXTS_REMOVED'); };
+  return {
+    look: async () => ({
+      status, isGone: true, reviewUntil: null, isTaken: sealed?.accepted === true || Boolean(timestamps?.accepted), declined: declined?.reason ?? null, isPaid: Boolean(payment?.txid), delivery: null, dispute: null, redo: null, asks: [], trouble: null,
+    }),
+    messages: async () => [],
+    ...Object.fromEntries(['fetch', 'say', 'accept', 'sendBack', 'dispute', 'withdraw', 'cancel', 'costOf', 'agree', 'decline', 'declineRework', 'reworkCost', 'acceptRework'].map((name) => [name, no])),
+  };
+}
+
+/**
  * @param {object} o
  * @param {object} o.tools - this computer, as for src/buy; its sessions are those of the running dispatcher
  * @param {{buyerAgent: string, jobId: string, isSealed: boolean}} o.of - the purchase
@@ -212,16 +228,17 @@ function readableHands({ tools, buyerAgentId, keys, agent, job }) {
 async function handsOn({ tools, of: { buyerAgent, jobId, isSealed } }) {
   const { keys, agent } = await tools.openBuyer(buyerAgent, (code, message) => { throw Object.assign(new Error(message), { code }); });
   const job = await agent.client.getJob(jobId);
-  const sealed = await tools.sealedBuy(buyerAgent, agent, jobId, { job });
+  const isGone = Boolean(job.textsRemovedAt) && OVER.has(job.status);
+  const sealed = isGone ? null : await tools.sealedBuy(buyerAgent, agent, jobId, { job });
   // What was ordered sealed never goes on as a hire that Junction41 can read, whatever it shows.
-  if (isSealed && !sealed) throw new HireError('HIRE_VIEW_DIFFERS', { field: 'the order' });
+  if (isSealed && !sealed && !isGone) throw new HireError('HIRE_VIEW_DIFFERS', { field: 'the order' });
   const isComplaint = async (signature) => Boolean(signature) && (await agent.client.getDispute(jobId))?.reason_signature === signature;
   /** Neither the one with this signature, nor the seller's, nor one that Junction41 opened by itself: the owner made it, on the website, by phone or with a command. */
   const isOwners = async (signature) => {
     const is = await agent.client.getDispute(jobId);
     return is?.raised_by !== job.sellerVerusId && !isSystemRaisedDispute(is) && !(signature && is?.reason_signature === signature);
   };
-  return { keys, agent, job, isComplaint, isOwners, ...(sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
+  return { keys, agent, job, isComplaint, isOwners, ...(isGone ? goneHands(job) : sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
 }
 
 module.exports = { bothRead, handsOn, noting };
