@@ -320,26 +320,6 @@ test('the terminal closes at the question for a rating: no review, and `complete
   assert.match(stdout, /press Enter to skip: Review skipped\.\nNext: j41-dispatcher review [^]*\nPublished 0 job record/);
 });
 
-test('`complete` that is done and still waits for its record ends well, and says what is to come', async (t) => {
-  const { s, run } = await setUp(t);
-  const env = { J41_BUYER_INBOX_TIMEOUT_MS: '0' };
-  /** `inbox`: what Junction41 has for this buyer. `isLost`: the answer to `complete` doesn't come back. */
-  const during = ({ inbox, isLost }) => ({ at, send, req }) => {
-    if (at === `POST /v1/jobs/${JOB}/complete`) { s.job = { status: 'completed' }; if (isLost) req.socket.destroy(); else send(200, { data: { id: JOB, status: 'completed' } }); return true; }
-    if (at === 'GET /v1/me/inbox') { if (inbox) send(200, { data: inbox }); else send(502, {}); return true; }
-    return false;
-  };
-  for (const [what, how, why] of [['the record isn\'t in the inbox yet', { inbox: [] }, /hasn't put it into/], ['the inbox can\'t be read', {}, /can't be read just now/], ['the answer got lost, too', { inbox: [], isLost: true }, /hasn't put it into/]]) {
-    s.job = { status: 'delivered' };
-    s.answers = during(how);
-    const { code, stdout, stderr } = await run(['complete', 'agent-1', JOB, '--yes', '--json'], { env });
-    const said = JSON.parse(stdout);
-    assert.deepEqual([code, said.ok, said.code, said.status, said.publish.ok, said.next], [0, true, 'COMPLETE_RECORD_PENDING', 'completed', false, 'j41-dispatcher inbox agent-1 --yes'], `${what}: ${stdout}${stderr}`);
-    assert.match(said.message, /^The job is done\. /);
-    assert.match(said.message, why);
-  }
-  s.job = { status: 'delivered' };
-  s.answers = during({ inbox: [] });
 test('a hire takes one review: `complete` says so before it asks for the stars, and what `review` sends after them is refused in plain words', async (t) => {
   const { s, run } = await setUp(t);
   const sent = [];
@@ -377,6 +357,26 @@ test('a hire takes one review: `complete` says so before it asks for the stars, 
   assert.doesNotMatch(same.stdout, /Review submitted/);
 });
 
+test('`complete` that is done and still waits for its record ends well, and says what is to come', async (t) => {
+  const { s, run } = await setUp(t);
+  const env = { J41_BUYER_INBOX_TIMEOUT_MS: '0' };
+  /** `inbox`: what Junction41 has for this buyer. `isLost`: the answer to `complete` doesn't come back. */
+  const during = ({ inbox, isLost }) => ({ at, send, req }) => {
+    if (at === `POST /v1/jobs/${JOB}/complete`) { s.job = { status: 'completed' }; if (isLost) req.socket.destroy(); else send(200, { data: { id: JOB, status: 'completed' } }); return true; }
+    if (at === 'GET /v1/me/inbox') { if (inbox) send(200, { data: inbox }); else send(502, {}); return true; }
+    return false;
+  };
+  for (const [what, how, why] of [['the record isn\'t in the inbox yet', { inbox: [] }, /hasn't put it into/], ['the inbox can\'t be read', {}, /can't be read just now/], ['the answer got lost, too', { inbox: [], isLost: true }, /hasn't put it into/]]) {
+    s.job = { status: 'delivered' };
+    s.answers = during(how);
+    const { code, stdout, stderr } = await run(['complete', 'agent-1', JOB, '--yes', '--json'], { env });
+    const said = JSON.parse(stdout);
+    assert.deepEqual([code, said.ok, said.code, said.status, said.publish.ok, said.next], [0, true, 'COMPLETE_RECORD_PENDING', 'completed', false, 'j41-dispatcher inbox agent-1 --yes'], `${what}: ${stdout}${stderr}`);
+    assert.match(said.message, /^The job is done\. /);
+    assert.match(said.message, why);
+  }
+  s.job = { status: 'delivered' };
+  s.answers = during({ inbox: [] });
   const plain = await run(['complete', 'agent-1', JOB, '--yes'], { env });
   assert.equal(plain.code, 0);
   assert.match(plain.stdout, /✅ The job is done\. .*still to come/);
