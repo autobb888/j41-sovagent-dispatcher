@@ -38,4 +38,7 @@ const LIMITS = {
   asksInAMinute: 120,
 };
 
-module.exports = { WAY, WORK, NUMBER_MAX, LIMITS, fileOf, numberOf };
+/** Of a file's name in a delivery: short enough for every disk. */
+const NAME_BYTES = 200;
+
+module.exports = { WAY, WORK, NUMBER_MAX, LIMITS, NAME_BYTES, fileOf, numberOf };

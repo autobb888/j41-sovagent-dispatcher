@@ -313,6 +313,30 @@ test('a helper\'s file that doesn\'t fit beside what lies in the delivery isn\'t
   assert.match(await put(2), /^The buyer gets it/);
 });
 
+test('a helper\'s file keeps its number in its name however long that is, cuts no letter in two, and never takes the place of another file', async (t) => {
+  const w = setUp(t);
+  const helpers = await hired(w);
+  const long = `${'😀'.repeat(60)}a.txt`;
+  await w.delivers('helper-1-2', { files: [['ab', long], ['cd', 'brief.txt']].map(([n, name]) => ({ stored: n.repeat(16), name, type: 'application/octet-stream', size: 9 })) });
+  await until(() => w.heard.length === 1);
+  const out = path.join(w.at.work, 'out');
+  const put = (its, file) => its.use('deliver_helper_file', { helper: 1, file }, its.begin({ turn: 'helper-1-2' }));
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, 'helper-1-brief.txt'), 'made by the worker itself');
+  await put(helpers, 1);
+  assert.match(await put(helpers, 2), /as helper-1-2-brief\.txt\./);
+  const lies = () => fs.readdirSync(out).sort();
+  const [name] = lies().filter((is) => is.includes('😀'));
+  assert.match(name, /^helper-1-(😀)+a\.txt$/u);
+  assert.ok(Buffer.byteLength(name) <= 200, 'what is longer is cut from the front at the hand-in, and the number with it');
+  assert.equal(fs.readFileSync(path.join(out, 'helper-1-brief.txt'), 'utf8'), 'made by the worker itself');
+  const all = lies();
+  w.doors[0].stop();
+  const again = w.open();
+  assert.match(await put(again, 2), /as helper-1-2-brief\.txt\./, 'the same file again, also from the next worker, is the same one');
+  assert.deepEqual(lies(), all);
+});
+
 test('stars and words go only together, and a no is said in the dispatcher\'s sentence', async (t) => {
   const w = setUp(t);
   const helpers = await hired(w);

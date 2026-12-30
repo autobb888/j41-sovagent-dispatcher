@@ -83,4 +83,11 @@ function replace(file, text, { tmp: next = `${file}.tmp` } = {}) {
 /** A name for a half-written file that no other program uses. */
 const ownTmp = (file) => `${file}.${process.pid}.tmp`;
 
-module.exports = { ownTmp, isMissing, ifThere, withFile, flushFolder, makeFolder, write, cleanUp, replace };
+/** The end of a name in at most so many bytes, since that says what it is. No letter is cut in two. */
+function endOfName(name, bytes) {
+  const letters = [...name];
+  while (Buffer.byteLength(letters.join('')) > bytes) letters.shift();
+  return letters.join('');
+}
+
+module.exports = { endOfName, ownTmp, isMissing, ifThere, withFile, flushFolder, makeFolder, write, cleanUp, replace };

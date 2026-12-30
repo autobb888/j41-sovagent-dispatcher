@@ -14,9 +14,9 @@ const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const { platformMs } = require('./answer-journal');
-const { ifThere, makeFolder, replace, withFile } = require('./disk-files');
+const { endOfName, ifThere, makeFolder, replace, withFile } = require('./disk-files');
 const { showFiles, unchecked } = require('./files-for-model');
-const { fileOf, LIMITS, numberOf } = require('./sealed-way');
+const { fileOf, LIMITS, NAME_BYTES, numberOf } = require('./sealed-way');
 const { WorkerHelpers } = require('./worker-helpers');
 
 const LOG = 'hire-log.jsonl';
@@ -76,6 +76,7 @@ class SealedDoor extends EventEmitter {
     this.chat = [];
     this.said = new Set();
     this.names = new Map(); // `stored` of a file -> its name here
+    this.handed = new Map(); // `stored` of a helper's file that goes with the delivery -> { no, name }: whose it is, and its name there
     this.asks = new Map(); // more money: id -> { id, requester, amount, status, createdAt }
     this.paid = []; // { key, amount, tokens, round }
     this.deliveries = new Map(); // round -> { code } once it is known, else null
@@ -151,6 +152,7 @@ class SealedDoor extends EventEmitter {
       this.helpers.answered(line.helped, line.code, line.result);
       if (line.isLate) this.chat.push({ id: `no-${line.helped.id}`, at: line.at, round: this.round, no: line.result });
     }
+    else if (line.handed) this.handed.set(line.handed, { no: line.no, name: line.name });
     else if (line.said) {
       this.said.add(line.said);
       this.chat.push({ id: line.said, at: line.at, text: line.text });
@@ -245,18 +247,24 @@ class SealedDoor extends EventEmitter {
     }
     return answers.get(ask.id) ?? null;
   }
+  /** Whose it is stands first. A file with that name is the worker's own, and stays. */
+  #nameFor(stored, no) {
+    const as = (head) => head + endOfName(this.names.get(stored), NAME_BYTES - head.length);
+    let name = as(`helper-${no}-`);
+    for (let i = 2; fs.existsSync(this.at('out', name)); i++) name = as(`helper-${no}-${i}-`);
+    return name;
+  }
   /**
    * A file that a helper sent, beside what this worker made, and the name that it has there. By reading and writing, and whole before it has its name. Null
    * where it doesn't fit: over the most that one delivery holds, no file of it would go (sealed-hand-in.js).
    */
   async #handOn(stored, no) {
-    let its = this.names.get(stored);
-    while (Buffer.byteLength(its) > 200) its = its.slice(1); // its end says what it is
-    const name = `helper-${no}-${its}`;
+    const name = this.handed.get(stored)?.name ?? this.#nameFor(stored, no);
     const from = this.at('files', this.names.get(stored));
     makeFolder(this.at('out'));
     const others = fs.readdirSync(this.at('out'), { recursive: true }).filter((at) => at !== name).map((at) => fs.lstatSync(this.at('out', at))).filter((is) => is.isFile());
     if (others.length >= LIMITS.files || others.reduce((sum, { size }) => sum + size, fs.statSync(from).size) > LIMITS.bytes) return null;
+    if (!this.handed.has(stored)) this.#note({ handed: stored, no, name }); // before it lies there: the next worker finds it by this name
     copyFile(from, this.at(`${stored}.tmp`));
     fs.renameSync(this.at(`${stored}.tmp`), this.at('out', name));
     return name;

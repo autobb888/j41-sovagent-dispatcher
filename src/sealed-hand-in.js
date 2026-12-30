@@ -6,7 +6,8 @@
 const path = require('node:path');
 const { buildStoredZip, listOutputFiles } = require('./delivery-package');
 const { filesFit } = require('./sealed-measure');
-const { LIMITS } = require('./sealed-way');
+const { endOfName } = require('./disk-files');
+const { LIMITS, NAME_BYTES } = require('./sealed-way');
 
 /** The dispatcher may add the text as one more file. */
 const ANSWER = { name: 'answer-99.txt', type: 'text/plain', size: LIMITS.text };
@@ -16,8 +17,7 @@ const ZIP = 'files.zip';
 function named(files) {
   const names = new Set();
   return files.map(({ name, data }) => {
-    let is = name.replace(/[/\\]/g, '-').replace(/\p{C}/gu, '');
-    while (Buffer.byteLength(is) > 200) is = is.slice(1); // its end says what it is
+    let is = endOfName(name.replace(/[/\\]/g, '-').replace(/\p{C}/gu, ''), NAME_BYTES);
     for (let i = 2, first = is; names.has(is) || !is; i++) is = `${i}-${first || 'file'}`;
     names.add(is);
     return { name: is, data, type: 'application/octet-stream' };
