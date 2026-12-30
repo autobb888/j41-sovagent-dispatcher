@@ -290,6 +290,29 @@ test('a file that a helper sent goes with the delivery by its number, and no oth
   assert.equal(fs.readFileSync(path.join(w.at.work, 'out', 'helper-1-brief.txt'), 'utf8'), 'De brief.');
 });
 
+test('a helper\'s file that doesn\'t fit beside what lies in the delivery isn\'t put there: it can\'t push the other files out', async (t) => {
+  const w = setUp(t);
+  const helpers = await hired(w);
+  await w.delivers('helper-1-2', { files: ['ab', 'cd'].map((n, i) => ({ stored: n.repeat(16), name: `${i + 1}.txt`, type: 'application/octet-stream', size: 9 })) });
+  await until(() => w.heard.length === 1);
+  const out = path.join(w.at.work, 'out');
+  const lies = () => fs.readdirSync(out).sort();
+  const put = (file) => helpers.use('deliver_helper_file', { helper: 1, file }, helpers.begin({ turn: 'helper-1-2' }));
+  fs.mkdirSync(path.join(out, 'maps'), { recursive: true });
+  const its = path.join(out, 'maps', 'all.bin');
+  fs.writeFileSync(its, '');
+  fs.truncateSync(its, 100 * 1024 * 1024 - 17); // two files of nine bytes are one byte too many
+  assert.match(await put(1), /^The buyer gets it/);
+  assert.match(await put(2), /^It doesn't fit into the delivery: its files are at most 100 MB together, and at most 50\. Nothing was put there\./);
+  assert.match(await put(1), /^The buyer gets it/, 'the same one again takes no more room');
+  assert.deepEqual(lies(), ['helper-1-1.txt', 'maps']);
+  fs.truncateSync(its, 0);
+  for (let i = 0; i < 48; i++) fs.writeFileSync(path.join(out, 'maps', `${i}.txt`), 'x');
+  assert.match(await put(2), /^It doesn't fit/, 'it would be the 51st');
+  fs.rmSync(its);
+  assert.match(await put(2), /^The buyer gets it/);
+});
+
 test('stars and words go only together, and a no is said in the dispatcher\'s sentence', async (t) => {
   const w = setUp(t);
   const helpers = await hired(w);

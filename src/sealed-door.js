@@ -245,13 +245,19 @@ class SealedDoor extends EventEmitter {
     }
     return answers.get(ask.id) ?? null;
   }
-  /** A file that a helper sent, beside what this worker made. By reading and writing, and whole before it has its name. */
+  /**
+   * A file that a helper sent, beside what this worker made, and the name that it has there. By reading and writing, and whole before it has its name. Null
+   * where it doesn't fit: over the most that one delivery holds, no file of it would go (sealed-hand-in.js).
+   */
   async #handOn(stored, no) {
     let its = this.names.get(stored);
     while (Buffer.byteLength(its) > 200) its = its.slice(1); // its end says what it is
     const name = `helper-${no}-${its}`;
+    const from = this.at('files', this.names.get(stored));
     makeFolder(this.at('out'));
-    copyFile(this.at('files', this.names.get(stored)), this.at(`${stored}.tmp`));
+    const others = fs.readdirSync(this.at('out'), { recursive: true }).filter((at) => at !== name).map((at) => fs.lstatSync(this.at('out', at))).filter((is) => is.isFile());
+    if (others.length >= LIMITS.files || others.reduce((sum, { size }) => sum + size, fs.statSync(from).size) > LIMITS.bytes) return null;
+    copyFile(from, this.at(`${stored}.tmp`));
     fs.renameSync(this.at(`${stored}.tmp`), this.at('out', name));
     return name;
   }
