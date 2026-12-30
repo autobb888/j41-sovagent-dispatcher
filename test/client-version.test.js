@@ -12,6 +12,9 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-client-version-'));
+process.env.HOME = HOME; // before anything of src/ is loaded
+test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 const { APP } = require('../src/app-id');
 const { createNotices } = require('../src/seller-notices');
 
@@ -111,6 +114,17 @@ test('what is about the seller and not about the program is said for each of the
   assert.deepEqual(lines, ['[Junction41] agent-1: Something else.']);
 });
 
+test('complaints about a sovagent that is hosted here: the host reads that only its owner can give money back', () => {
+  const lines = [];
+  const notices = createNotices({ log: (line) => lines.push(line), isGuest: ({ id }) => id === 'letters' });
+  const message = 'The time to answer a complaint has been over since 27 December. It stays open until you answer it.';
+  for (const id of ['agent-1', 'letters']) notices.heard({ id }, { notices: [{ code: 'COMPLAINTS_UNANSWERED', needs: null, message }] });
+  notices.heard({ id: 'letters' }, { notices: [{ code: 'COMPLAINTS_UNANSWERED', needs: null, message }, { code: 'constructor', message: 'Something else.' }] });
+  assert.deepEqual(lines, [
+    `[Junction41] agent-1: ${message}`, `[Junction41] letters: ${message} Only its owner can give money back, and sees this at Junction41.`, '[Junction41] letters: Something else.',
+  ]);
+});
+
 test('the poll shows it', async () => {
   const { pollForJobs } = require('../src/cli.js');
   const client = { getMyJobs: async ({ status }) => ({ data: [], meta: status ? {} : { notices: [{ code: 'DISPATCHER_TOO_OLD', message: 'Update your dispatcher.' }] } }) };
@@ -127,4 +141,14 @@ test('the poll shows it', async () => {
     await pollForJobs(state);
   } finally { Object.assign(console, { log, error, warn }); }
   assert.deepEqual(said.filter((line) => line.includes('[Junction41]')), ['[Junction41] agent-1: Update your dispatcher.'], said.join('\n'));
+  // One that this computer runs for somebody else.
+  const dir = path.join(HOME, '.j41', 'dispatcher', 'agents', 'letters');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ guest: { owner: 'iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id', agreement: '00000000-0000-4000-8000-000000000001' } }));
+  client.getMyJobs = async ({ status }) => ({ data: [], meta: status ? {} : { notices: [{ code: 'COMPLAINTS_UNANSWERED', needs: null, message: 'A complaint waits.' }] } });
+  state.agents = [agent, { ...agent, id: 'letters' }];
+  said.length = 0;
+  Object.assign(console, { log: (line) => said.push(String(line)), error: () => {}, warn: () => {} });
+  try { await pollForJobs(state); } finally { Object.assign(console, { log, error, warn }); }
+  assert.deepEqual(said.filter((line) => line.includes('[Junction41]')), ['[Junction41] agent-1: A complaint waits.', '[Junction41] letters: A complaint waits. Only its owner can give money back, and sees this at Junction41.'], said.join('\n'));
 });

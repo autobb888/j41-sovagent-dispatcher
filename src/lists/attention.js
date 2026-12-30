@@ -212,7 +212,7 @@ function heldHires(list) {
 }
 
 /** What a dispute asks of whoever runs this sovagent: see running.js for `is`. `isGuest`: they run it for somebody else, who alone can give money back (hosting/commands.js). */
-function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen, endedAt }, isGuest) {
+function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen, endedAt, since }, isGuest) {
   if (is === 'late') {
     return {
       text: `The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn't get the work. That stands until you deliver it or ${isGuest ? 'its owner pays it back' : 'pay it back'}.`,
@@ -220,6 +220,12 @@ function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen,
     };
   }
   if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and it isn\'t there in time. You can complain anew.', do: complainWith(agentId, jobId) };
+  if (is === 'unanswered') {
+    return {
+      text: `The seller hasn't answered your complaint, and their time for it ended at ${dayOf(new Date(since).toISOString())}. It stays open until they answer it or you take it back, and as long as it does a warning stands beside their name. If you take it back, this job can't be disputed again.`,
+      do: `j41-dispatcher dispute-withdraw ${agentId} ${jobId}`,
+    };
+  }
   const answer = (...ways) => `j41-dispatcher respond-dispute ${jobId} --agent ${agentId} --action ${ways.filter((way) => way !== 'refund' || !isGuest).join('|')} --message <text>`;
   if (is === 'own') {
     return {
@@ -238,9 +244,10 @@ function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen,
   };
 }
 
+const AS_BUYER = ['missing', 'unanswered'];
 const disputes = ({ items, notAsked }, agentsDir) => ({
   items: items.map((d) => item('dispute', d.jobId, {
-    ...(d.is === 'missing' && { key: `dispute:${d.jobId}:buyer` }), who: (d.is === 'missing' ? d.seller : d.buyer) ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d, Boolean(guestIn(path.join(agentsDir, d.agentId)))),
+    ...(AS_BUYER.includes(d.is) && { key: `dispute:${d.jobId}:buyer` }), who: (AS_BUYER.includes(d.is) ? d.seller : d.buyer) ?? null, agentId: d.agentId, since: d.since ?? null, until: d.until ?? null, amount: d.amount == null ? null : String(d.amount), currency: d.currency ?? null, ...ofDispute(d, Boolean(guestIn(path.join(agentsDir, d.agentId)))),
   })),
   notAsked,
 });

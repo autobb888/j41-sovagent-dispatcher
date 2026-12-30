@@ -173,11 +173,13 @@ j41-dispatcher data-purchases <buyer> --json
 | `ORDERED_ELSEWHERE` | this computer has no file of the order; one from a phone opens on the website, with that phone |
 | `ORDER_UNFINISHED`, `ORDER_IN_PROGRESS`, `PURCHASE_FILE_DAMAGED`, `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | as for `hire` and `pay`. Without the right `seal-seed.json` the data is fetched all the same, and opens once that file is back |
 
-`data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `dispute` (how your dispute stood when Junction41 was last asked: `status`, and in `by` until when the seller has to send the data again), `deliveryNumber: 2` if the data came again, `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
+`data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `dispute` (how your dispute stood when Junction41 was last asked: `status`, in `by` until when the seller has to send the data again, and `refundPercent` once they answered that they pay back), `deliveryNumber: 2` if the data came again, `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
 
 The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
 
 `dispute <buyer> <job-id> --reason <text> [--send-key] --yes --json` ends with `DISPUTED`. For data that you ordered, `--send-key` gives Junction41 the key of this one order with it, so that it can check the data: it can read that order then and nothing else, and deletes the key after the check. The key can't be sent later, and is never printed. `isChecked` says whether the data is being checked; `saleCheck` why it isn't, although the key was sent. The result comes after a few minutes: ask with `data-open`.
+
+A complaint about work that was paid and delivered stays open until the seller answers it, however long that takes. `dispute-withdraw` takes it back until they have. That job can't be disputed again then. As long as it is open, `buyer empty` doesn't empty the wallet.
 
 | Code | When |
 |---|---|

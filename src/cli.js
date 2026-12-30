@@ -5095,7 +5095,7 @@ const disputeCommand = program
     const isChecked = Boolean(saleKey) && !saleCheck;
     if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
     else if (isChecked) say(`   Junction41 is checking the ${bought} now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
-    say(`   You can take it back until the seller has answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
+    say(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
     if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
@@ -18309,7 +18309,7 @@ async function pollForJobs(state) {
       const agent = await getAgentSession(state, agentInfo);
 
       const { jobs: listed, meta, troubles } = await jobsOfPoll(agent.client, { most: Number(process.env.J41_MAX_JOBS_PER_POLL || 200) });
-      state.sellerNotices ??= createNotices({ log: (line) => console.log(line) });
+      state.sellerNotices ??= createNotices({ log: (line) => console.log(line), isGuest: (is) => Boolean(guestOf(is)) });
       state.sellerNotices.heard(agentInfo, meta);
       for (const trouble of troubles) console.error(`[Poll] ${agentInfo.id}: ${trouble}`);
       sayMarkedBuyers(state, agentInfo, listed).catch(() => {});

@@ -26,7 +26,7 @@ function rowOf(state, { agentDir, buyerId, now }) {
   const canDispute = isOver ? '' : isDated ? ` You can open a dispute until ${minute(partsExpireAt)}.` : ' You can open a dispute for 7 days after the payment.';
   const run = (name) => `j41-dispatcher ${name} ${buyerId} ${jobId}`;
   const isSecond = deliveryNo(state) === 2;
-  const soFar = disputeSoFar(state, run('data-open'));
+  const soFar = disputeSoFar(state, { open: run('data-open'), buyerId });
   const name = nameOf(record);
   const far = wrong ? `Paid, and it isn't what was ordered${isSecond ? ', the second time either' : ''}.` : step === 'opened' ? 'Opened.' : isSecond ? `The seller sent the ${name} again, and it isn't opened yet.` : 'Paid, and not opened.';
   const at = over ? { how: `It ended without ${name === 'skill' ? 'the skill' : 'data'}: ${ENDS[over.stage] || 'it was cancelled'}.` }

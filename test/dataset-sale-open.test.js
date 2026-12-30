@@ -719,8 +719,12 @@ test('wrong data, a dispute, and the right data: the second delivery is opened w
 
   job.view.status = 'disputed';
   const waits = (await open(world, id)).result;
-  assert.ok(waits.message.endsWith('Your dispute about it is open, and Junction41 tells you what comes of it.'), waits.message);
+  assert.ok(waits.message.endsWith(`Your dispute about it is open. If the seller doesn't answer, it ends by itself only where Junction41 checked the data and found it right. You can take it back until they have answered, but then this order can't be disputed again: j41-dispatcher dispute-withdraw buyer-1 ${id}`), waits.message);
   assert.deepEqual([waits.code, waits.next, stateOf(world).dispute], ['DATA_WRONG', undefined, { status: 'disputed' }]);
+  job.view.sale.disputeAnswer = { action: 'refund', refundPercent: 100 };
+  const agreed = (await open(world, id)).result;
+  assert.ok(agreed.message.endsWith('The seller answered your dispute, and pays back 100 %. Junction41 tells you when it is paid.'), agreed.message);
+  job.view.sale.disputeAnswer = null;
 
   const { deliverAgainBy } = askAgain(job, { now: world.j41.now(), codes: ['ROW_PROOF'] });
   world.j41.gets.length = 0;

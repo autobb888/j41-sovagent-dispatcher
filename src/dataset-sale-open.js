@@ -540,7 +540,7 @@ function dataIsWrong(o, failures, { signed, isTooOften }) {
   const until = o.state.partsExpireAt;
   const isOver = Date.parse(until) <= o.now();
   const dispute = disputeCommand(o, codes);
-  const soFar = disputeSoFar(o.state, again(o));
+  const soFar = disputeSoFar(o.state, { open: again(o), buyerId: o.buyerId });
   const canDispute = (more = '') => `ou can open a dispute ${until ? `until ${minute(until)}` : 'for 7 days after the payment'}${more}, and give Junction41 the key of this one order, so that it can check the ${nameOf(o.state.record)} itself: ${dispute}`;
   const [next, then] = soFar ? [soFar.next, soFar.says] : signed === false ? [undefined, `The seller's signature doesn't fit it, so it may be that this didn't come from the seller. ${support(o)}`]
     : isOver ? [undefined, `The time to open a dispute ended on ${minute(until)}. ${support(o)}`]

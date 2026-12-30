@@ -847,7 +847,7 @@ async function jobsScreen(inquirer, keys, agentId) {
     const agent = await createAgent(keys);
     let result;
     try { result = await agent.client.getMyJobs({ role: 'seller' }); } finally { agent.stop(); }
-    require('./seller-notices').createNotices({ log: (line) => console.log(`  ${line}\n`) }).heard({ id: agentId }, result.meta);
+    require('./seller-notices').createNotices({ log: (line) => console.log(`  ${line}\n`), isGuest: ({ id }) => Boolean(require('./hosting/guest').guestIn(path.join(AGENTS_DIR, id))) }).heard({ id: agentId }, result.meta);
 
     all = await accountWarnings().add(result.data || [], (j) => j.buyerVerusId);
     const jobs = all.slice(0, 15);

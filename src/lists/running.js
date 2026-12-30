@@ -27,6 +27,9 @@ function overdueIn(job, answer, d, until, now) {
   return { isOverdue: true, endedAt: until, staysOpen: Boolean(job.delivery) && job.payment?.verified === true && Number(job.amount) > 0 && d.outcome !== 'work_missing' && !isChecked };
 }
 
+/** Whose time runs in a dispute, and until when. */
+const clockOf = (answer) => [answer?.deadline_owner ?? unwrapDispute(answer)?.deadline_owner, answer?.deadline_at ?? unwrapDispute(answer)?.deadline_at ?? null];
+
 /** Until when the owner can pick the buyer of a sealed hire. Then it is declined. */
 function untilOf({ code, orderedAt }) {
   const at = code === NOT_INVITED ? saysNoAt(orderedAt, true) : null;
@@ -69,7 +72,8 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
 
   /**
    * What waits for this sovagent's owner. `is`: 'answer', the buyer disputes a hire and waits for an answer; 'own', the seller did, and it is open; 'late', this seller promised the work again
-   * and its time for that is over; 'missing', another one did for a hire of this sovagent's own. What the owner's programs bought stands in their purchases.
+   * and its time for that is over; 'missing', another one did for a hire of this sovagent's own; 'unanswered', this
+   * sovagent complained as the buyer, the seller's time to answer is over, and the complaint stays open. What the owner's programs bought stands in their purchases.
    */
   async function disputesOf(id) {
     const client = await clientOf(id);
@@ -77,7 +81,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     const notAsked = [];
     const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
     const selling = await allOf(id, { status: 'disputed,rework' });
-    const buying = await allOf(id, { role: 'buyer', status: 'rework' });
+    const buying = await allOf(id, { role: 'buyer', status: 'disputed,rework' });
     const bought = buying.jobs.filter((job) => !programs.has(job.id));
     if (selling.hasMore || buying.hasMore) notAsked.push({ what: `older disputes of ${id}`, why: `only the newest ${selling.hasMore ? selling.jobs.length : buying.jobs.length} are read` });
     const { answerOf, why } = await answersOf(id, client, [...selling.jobs, ...bought]);
@@ -90,7 +94,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     for (const job of selling.jobs) {
       const answer = answerOf(job);
       const d = unwrapDispute(answer);
-      const [owner, until] = [answer?.deadline_owner ?? d?.deadline_owner, answer?.deadline_at ?? d?.deadline_at ?? null];
+      const [owner, until] = clockOf(answer);
       if (job.status === 'rework') {
         const late = lateSince(job, { deadline_owner: owner, deadline_at: until });
         if (late) add('late', job, { since: late });
@@ -100,8 +104,14 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
       }
     }
     for (const job of bought) {
-      const late = lateSince(job, answerOf(job));
+      const answer = answerOf(job);
+      const late = lateSince(job, answer);
       if (late) add('missing', job, { since: late });
+      const d = unwrapDispute(answer);
+      const [owner, until] = clockOf(answer);
+      if (job.status !== 'disputed' || !d || (d.action ?? 'pending') !== 'pending' || owner === 'buyer' || d.raised_by === job.sellerVerusId) continue;
+      const { staysOpen, endedAt } = overdueIn(job, answer, d, until, now());
+      if (staysOpen) add('unanswered', job, { since: endedAt });
     }
     return { found, notAsked };
   }

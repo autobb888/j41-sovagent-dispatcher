@@ -239,7 +239,8 @@ test('data-purchases: each with its step, its time, its file and the command tha
   assert.match(rework.how, /^Paid, and it isn't what was ordered\. Junction41 checked it for your dispute, and it isn't what was sold\. The seller has until .* If it comes, this opens it: j41-dispatcher data-open/);
   assert.deepEqual([rework.next, rework.dispute], [dataOpen, { status: 'rework', by: sale.partsExpireAt }]);
   const open1 = await as({ ...bad, dispute: { status: 'disputed' } });
-  assert.deepEqual([open1.how, open1.next], ['Paid, and it isn\'t what was ordered. Your dispute about it is open, and Junction41 tells you what comes of it.', undefined]);
+  assert.match(open1.how, /^Paid, and it isn't what was ordered\. Your dispute about it is open\. If the seller doesn't answer, .*: j41-dispatcher dispute-withdraw buyer-1 [0-9a-f-]+$/);
+  assert.equal(open1.next, undefined);
   assert.equal((await as({ step: 'opened', partsExpireAt: sale.partsExpireAt, dispute: { status: 'disputed' } })).next, dataOpen);
   assert.match((await as({ ...bad, dispute: { status: 'defaulted' } })).how, /the seller owes you the whole amount/);
   fs.mkdirSync(path.join(parts, 'delivery-2'), { recursive: true });
@@ -495,7 +496,7 @@ test('a dispute without the key says so, and one about any other job is as befor
   fs.rmSync(path.join(other.world.buyerDir, 'data-purchases'), { recursive: true });
   const asked = await run(other.world, ['dispute', 'buyer-1', other.id, '--reason', 'x'], { stdin: 'y\n' });
   assert.match(asked.stdout, /a rental's connection ends at once\. Until the seller answers/);
-  assert.ok(asked.stdout.includes(`   You can take it back until the seller has answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw buyer-1 ${other.id}\n`), asked.stdout);
+  assert.ok(asked.stdout.includes(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw buyer-1 ${other.id}\n`), asked.stdout);
   assert.equal(other.world.j41.disputes.length, 1);
   assert.doesNotMatch(asked.stderr, /noted here/);
 });
