@@ -25,7 +25,7 @@ const { markOf } = require('../warning-mark');
 const { AT_WORK, circleOf, isHanging, isInTime, isTied, leftOf, lowerOf, namesOne, turnOf } = require('./checks');
 const { satsOf } = require('../door/money');
 const { sovagentOf } = require('./door-calls');
-const { HelperError } = require('./errors');
+const { HelperError, SAME_OWNER, ownerWords } = require('./errors');
 
 const AGAIN_MS = 30_000;
 /** An ask that nobody could answer for so long is a no: a helper is never worth the hire. */
@@ -96,7 +96,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     }));
     return all.flat();
   }
-  async function isOneOfThem(p, offer, mine) {
+  /** What keeps this one from helping (`fault`, see errors.js), or null. */
+  async function faultOf(p, offer, mine) {
     const theirs = [p.seller, offer.runBy?.host, offer.runBy?.owner].filter(Boolean);
     const noted = await warnings.of(theirs);
     if (theirs.some((who) => noted.get(who) === undefined)) throw notNow('HELPERS_WARNINGS');
@@ -105,7 +106,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   }
 
   /**
-   * For the door, before it orders and once more before it pays: the sums that hold, or { cause }. Throws where somebody couldn't be asked, and
+   * For the door, before it orders and once more before it pays: the sums that hold, or { cause, fault }. Throws where somebody couldn't be asked, and
    * then nothing is bought.
    * @param {object} p - the purchase, with `forHire` and `seller`
    * @param {{offer: object}} is - what the door found the helper's listing to be
@@ -127,8 +128,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (job.session && !job.session.endsAt) throw notNow('HELPERS_CLOCK');
     const minutes = minutesOf(offer.listing?.value);
     if (![hire.kept().endsAt, job.session?.endsAt].filter(Boolean).every((endsAt) => isInTime({ minutes, endsAt, now: now() })) || !job.session?.endsAt) return { cause: 'HELPERS_TIME' };
-    if (await isOneOfThem(p, offer, [parts.agentInfo.iAddress, wallet.iAddress, from])) return { cause: 'HELPERS_SELLER' };
-    return limits;
+    const fault = await faultOf(p, offer, [parts.agentInfo.iAddress, wallet.iAddress, from]);
+    return fault ? { cause: 'HELPERS_SELLER', fault } : limits;
   }
 
   /** The hire that a purchase is for, and what is noted of it there. */
@@ -238,8 +239,11 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     };
   }
   /** What the worker doesn't hear, for the owner. */
-  function tellOwner(hire, note, { reason, cause = null }) {
-    if (reason && reason !== 'helper_refused' && !THEIRS[reason]) log(`[Helpers] ${hire.jobId}, helper ${note.no}: ${REASONS[reason] ?? reason}${cause ? ` (${cause})` : ''}`);
+  function tellOwner(hire, note, { reason, cause = null, fault = null }) {
+    if (!reason || THEIRS[reason]) return;
+    const words = ownerWords({ cause, fault });
+    const said = reason === 'helper_refused' ? `it wasn't hired: ${words ?? cause}.${fault === 'belongs' ? ` ${SAME_OWNER}` : ''}` : `${REASONS[reason] ?? reason}${cause ? ` (${words ?? cause})` : ''}`;
+    log(`[Helpers] ${hire.jobId}, helper ${note.no}: ${said}`);
   }
 
   const waits = new Map(); // an ask that can't be answered yet → since when

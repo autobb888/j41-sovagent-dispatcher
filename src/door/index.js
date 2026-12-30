@@ -223,7 +223,7 @@ function createDoor({
     if (!q.forHire) return { offer, buyerAgent, cause: null };
     let limits;
     try { limits = await helpers.look(q, { offer, buyerAgent }); } catch (e) { throw away(e); }
-    return limits.cause ? { ...no('helper_refused', limits.cause), buyerAgent } : { offer, buyerAgent, limits, cause: null };
+    return limits.cause ? { ...no('helper_refused', limits.cause), fault: limits.fault ?? null, buyerAgent } : { offer, buyerAgent, limits, cause: null };
   }
   /** All that was bought for the same hire as this one. */
   const besides = (p) => book.list((other) => other.forHire?.ref === p.forHire.ref && other.id !== p.id);
@@ -272,7 +272,7 @@ function createDoor({
     const by = p.forHire ? 'helpers' : is.rule ? `rule:${is.rule.id}` : 'rule:none';
     audit({ action: { placed: 'allow', refused: 'refuse' }[state] ?? 'queue', by, requestId: p.id, harnessId: p.harnessId, decision: { placed: 'allow', refused: 'refuse' }[state] ?? 'queue', ...(reason ? { reason } : {}) });
     return {
-      state, reason, cause, taken, ruleId: taken.length ? is.rule.id : null, isOwners: false, offer: is.offer ?? p.offer ?? null, buyerAgent: is.buyerAgent ?? p.buyerAgent ?? null,
+      state, reason, cause, ...(p.forHire && { fault: is.fault ?? null }), taken, ruleId: taken.length ? is.rule.id : null, isOwners: false, offer: is.offer ?? p.offer ?? null, buyerAgent: is.buyerAgent ?? p.buyerAgent ?? null,
       todo: state === 'placed' ? 'buy' : null, expiresAt: state === 'pending_approval' ? iso(at + PENDING_MS) : null, endedAt: state === 'refused' ? iso(at) : null, judgedAt: at,
       orderBy: state === 'placed' ? p.orderBy ?? iso(at + ORDER_MS) : null, changes: null,
     };
@@ -363,7 +363,7 @@ function createDoor({
     return p;
   }
   /** An order that isn't to be paid any more is taken back at the seller, and ends with this reason. */
-  const takeBack = (p, why, cause = null) => move(p.id, { cancelled: why, todo: 'cancel', ...(cause && { cause }), ...(p.state === 'pending_approval' ? { state: 'placed', reason: null, cause: null, expiresAt: null } : {}) });
+  const takeBack = (p, why, cause = null, fault = null) => move(p.id, { cancelled: why, todo: 'cancel', ...(cause && { cause, fault }), ...(p.state === 'pending_approval' ? { state: 'placed', reason: null, cause: null, expiresAt: null } : {}) });
   /** It is ordered, and not paid. A rule that forbids it now stops it, and where the rule that allowed it is gone, the owner is asked. */
   async function stillAllowed(p) {
     if (harnessRevoked(p.harnessId)) return takeBack(p, 'harness_revoked');
@@ -372,7 +372,7 @@ function createDoor({
     if (p.forHire) {
       const is = await helpers.look(p, p); // the hire may be over by now, or in dispute, and the owner may have lowered a sum
       const cause = is.cause ?? (isOverSums(p, is) ? 'HELPERS_LIMIT' : null);
-      return cause ? takeBack(p, 'helper_refused', cause) : p;
+      return cause ? takeBack(p, 'helper_refused', cause, is.fault) : p;
     }
     if (isAllowed(p, m)) return p;
     p = forgetTaken(p);

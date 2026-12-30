@@ -241,7 +241,7 @@ function doorRoutes({ door, registry, harnessName: nameOf = (id) => { try { retu
     }] : []),
   ];
 
-  const ofOwner = (p, ...more) => ({ ...view(p, ...more), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, ruleId: p.ruleId, paid: p.paid, ...(p.review && { review: { id: reviewIdOf(p), ...reviewOf(p), text: p.review.text } }) });
+  const ofOwner = (p, ...more) => ({ ...view(p, ...more), buyerAgent: p.buyerAgent, harness: { id: p.harnessId, name: nameOf(p.harnessId) }, text: p.text, purpose: p.purpose, ruleId: p.ruleId, paid: p.paid, ...(p.fault && { fault: p.fault }), ...(p.review && { review: { id: reviewIdOf(p), ...reviewOf(p), text: p.review.text } }) });
   routes.push(
     {
       method: 'GET', path: '/v1/owner/purchases', handler: guard(async ({ url }) => {

@@ -2,6 +2,7 @@
 /** `j41-dispatcher purchases list|show|cancel|raise`: what the owner's programs bought through the local door, from the running dispatcher. */
 const { controlCall } = require('../control-client');
 const { untrusted, untrustedLines } = require('../untrusted');
+const { SAME_OWNER, ownerWords } = require('../helpers/errors');
 const { marked } = require('../warning-mark');
 
 const u = (v, max = 80) => untrusted(v == null ? '-' : String(v), max);
@@ -11,7 +12,8 @@ const WORDS = {
 };
 
 function lineOf(p) {
-  const why = p.reason ? `, ${u(p.reason)}${p.cause ? ` (${u(p.cause)})` : ''}` : '';
+  const words = ownerWords(p);
+  const why = p.reason ? `, ${u(p.reason)}${p.cause ? ` (${u(p.cause)}${words ? `: ${words}` : ''})` : ''}` : '';
   const is = p.state === 'working' && p.notHereSince ? 'delivered, and not here yet' : WORDS[p.state] ?? u(p.state);
   return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.datasetId ? `${u(p.kind)} ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${is}${why}`, p.warning)}`;
 }
@@ -20,6 +22,7 @@ const REVIEW = { waiting: 'waits for your yes: j41-dispatcher approvals', sendin
 
 function detailsOf(p) {
   const rows = [
+    ...(p.fault === 'belongs' ? [['why', SAME_OWNER]] : []),
     ['asked by', `${u(p.harness.name || p.harness.id)}, paid by ${u(p.buyerAgent)}`], ['listing', `${u(p.listingName)} (${u(p.listingId)})`], ['job', u(p.jobId)],
     ['price', `${u(p.price)} + fee ${u(p.fee)} = ${u(p.total)} ${u(p.currency ?? '')}, spent ${u(p.spent)} of at most ${u(p.maxTotal)}`], ['who can read it', p.readers ? p.readers.join('. ') : '-'],
     ['check until', u(p.reviewUntil)], ...(p.disputeFrom ? [['promised until', `${u(p.disputeFrom)}, and then it can be disputed anew`]] : []), ...p.asks.map((a) => ['the seller asks', `${u(a.what)}, ${u(a.total)} ${u(a.currency)} with the fee`]), ...p.files.map((f) => ['file', `${u(f.name, 200)} (${f.size} bytes)`]),

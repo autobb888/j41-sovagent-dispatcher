@@ -25,6 +25,16 @@ const SENTENCES = Object.freeze({
 
 /** Said to an owner where they name who can take a sovagent back, and where a helper was refused for that. */
 const SAME_OWNER = 'A sovagent that your VerusID can revoke or recover is never hired as a helper for your own hires or those of your other sovagents, because it belongs to you.';
+/** `HELPERS_SELLER` by its reasons (`fault`), and the other codes that a purchase for a hire ends with, as its owner reads them. */
+const FAULTS = Object.freeze({
+  takes_part: 'it takes part in this hire already', belongs: 'it belongs to somebody who takes part in this hire', warning: 'something is noted about it, or about who runs it',
+});
+const FOR_OWNER = Object.freeze({
+  HELPERS_OFF: 'helpers aren\'t allowed for this hire, or are switched off', HELPERS_UNPAID: 'the payment of this hire can\'t be seen in a block', HELPERS_HIRE_OVER: 'this hire isn\'t worked on now',
+  HELPERS_TIME: 'it wouldn\'t be done before this hire ends', HELPERS_LIMIT: 'it costs more than your sums still allow for this hire or for today', SOVGUARD_OTHER_SIDE: 'Junction41 could read what it gets',
+});
+/** Why one wasn't hired, in words for its owner, or null where the code has none. Nothing of the hire stands in them. */
+const ownerWords = ({ cause, fault }) => (cause === 'HELPERS_SELLER' ? FAULTS[fault] : FOR_OWNER[cause]) ?? null;
 
 class HelperError extends Error {
   /** @param {string} code - one of SENTENCES */
@@ -35,4 +45,4 @@ class HelperError extends Error {
   }
 }
 
-module.exports = { HelperError, SAME_OWNER, SENTENCES };
+module.exports = { HelperError, SAME_OWNER, SENTENCES, ownerWords };

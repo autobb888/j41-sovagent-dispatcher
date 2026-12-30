@@ -3,8 +3,27 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const { callError } = require('../src/door/codes');
+const { runPurchasesCommand } = require('../src/door/command');
+const { doorRoutes } = require('../src/door/routes');
+const { SAME_OWNER } = require('../src/helpers/errors');
 const { createHelpersScene, LETTERS, HELPER, WALLET, CAROL, HOUR } = require('./helpers/helpers-scene');
+
+/** `j41-dispatcher purchases …` of the owner, over the real calls of the door, as text. */
+async function purchasesOf(x, action, args = [], o = {}) {
+  const routes = doorRoutes({ door: x.door, registry: null, harnessName: (id) => x.host.nameOf(id), buylists: null, buyerAgentOf: () => null, identityOf: () => null, version: '0', coin: 'VRSCTEST' });
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const id = /^\/v1\/owner\/purchases\/([^/]+)$/.exec(url.pathname)?.[1];
+    const { status, body } = await routes.find((r) => r.method === req.method && r.path === (id ? '/v1/owner/purchases/:id' : url.pathname)).handler({ url, params: { id } });
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  });
+  await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
+  const out = [];
+  try { await runPurchasesCommand(action, args, o, { log: (l) => out.push(l) }, { port: server.address().port, token: 'x' }); } finally { server.close(); server.closeAllConnections(); }
+  return out.join('\n');
+}
 
 test('a helper is hired by the wallet, for the hire that asked, and its words lie in no file of the door', async (t) => {
   const x = await createHelpersScene(t);
@@ -177,6 +196,16 @@ test('nobody who takes part in the hire already helps, nor who belongs to one of
   const x = await createHelpersScene(t);
   const own = { ...x.identities[HELPER] };
   let n = 0;
+  /** What its owner reads of the last no: in the list, in the purchase itself, and in the log. */
+  const ownerReads = async (words, why) => {
+    const p = x.purchases().at(-1);
+    const [list, one] = [await purchasesOf(x, 'list', [], { all: true }), await purchasesOf(x, 'show', [p.id])];
+    for (const text of [list, one]) assert.ok(text.includes(`${p.id}  helpers of writer  work from ${p.seller}  -   not bought, helper_refused (HELPERS_SELLER: ${words})`), `${why}\n${text}`);
+    assert.equal(one.includes(SAME_OWNER), words.startsWith('it belongs'), one);
+    const said = x.log.at(-1);
+    assert.equal(said, `[Helpers] ${x.main.id}, helper ${n}: it wasn't hired: ${words}.${words.startsWith('it belongs') ? ` ${SAME_OWNER}` : ''}`);
+    assert.equal(x.log.join('\n').includes('second page'), false, 'nothing of the task stands in the log');
+  };
   const other = () => ({ listing: `svc-${n += 1}` }); // the same one again would be the same no
   for (const [change, why] of [
     [{ primaryaddresses: x.identities[CAROL].primaryaddresses }, 'a key of the buyer\'s'], [{ primaryaddresses: ['Rkey9', ...x.identities[WALLET].primaryaddresses] }, 'a key of the wallet\'s'],
@@ -184,10 +213,17 @@ test('nobody who takes part in the hire already helps, nor who belongs to one of
   ]) {
     x.identities[HELPER] = { ...own, ...change };
     await isNo(x, 'HELPERS_SELLER', other(), why);
+    await ownerReads('it belongs to somebody who takes part in this hire', why);
   }
   x.identities[HELPER] = own;
   x.warned.set(HELPER, [{ kind: 'x', times: 1, text: 'Two refunds never came.' }]);
   await isNo(x, 'HELPERS_SELLER', other(), 'a warning');
+  await ownerReads('something is noted about it, or about who runs it', 'a warning');
+  x.warned.clear();
+  x.their.verusId = CAROL;
+  await isNo(x, 'HELPERS_SELLER', { ...other(), seller: CAROL }, 'the buyer sells too');
+  await ownerReads('it takes part in this hire already', 'the buyer sells too');
+  x.their.verusId = HELPER;
   x.warned.set(HELPER, undefined);
   const is = await x.engage();
   assert.deepEqual([is.isDone, x.purchases().filter((p) => p.state !== 'refused').length], [false, 0], 'Junction41 didn\'t say: nothing is kept, and it is asked again');
