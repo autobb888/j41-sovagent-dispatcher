@@ -356,6 +356,22 @@ test('the same with a whole hire: it is over at Junction41, and its files are he
   assert.deepEqual([p.files.length, p.cause, p.next], [3, null, ['review']]);
 });
 
+test('the seller does it again and has time for it: that goes well, and isn\'t told as something that doesn\'t get on', async (t) => {
+  const client = {
+    getJob: async () => ({ id: 'job-a', status: 'rework', buyerVerusId: 'iMe', sellerVerusId: 'iS', currency: 'VRSCTEST' }), getExtensions: async () => [], request: async () => ({ data: [] }),
+    getDispute: async () => ({ raised_by: 'iMe', reason_signature: 'mine', action: 'rework', deadline_owner: 'seller', deadline_at: new Date(Date.now() + 5 * 3600_000).toISOString() }), getChatMessages: async () => ({ data: [], total: 0 }),
+  };
+  const tools = { openBuyer: async () => ({ keys: { iAddress: 'iMe' }, agent: { client } }), sealedBuy: async () => null };
+  const it = createDoor({ dir: folder(t), buylists: null, ruleSpend: null, registry: null, buyerAgentOf: () => 'one', harnessRevoked: () => false, audit: () => {}, emit: () => {}, tools, payMore: null, paymentOnFile: null, log: () => {} });
+  t.after(() => it.stop());
+  const { id } = it.book.create({ id: idOf('h1', 'a'), harnessId: 'h1', kind: 'agent', offer: { sealed: false }, state: 'disputed', todo: 'follow', files: [], paid: [], asks: [], taken: [], spent: '1', complaint: 'mine', buyerAgent: 'one', jobId: 'job-a' });
+  it.heard('job-a');
+  for (let i = 0; i < 100 && it.book.get(id).state !== 'working'; i += 1) await new Promise((go) => { setTimeout(go, 20); });
+  await new Promise((go) => { setTimeout(go, 50); });
+  const p = it.book.get(id);
+  assert.deepEqual([p.state, Boolean(p.redo?.from), p.stuck ?? null], ['working', true, null], JSON.stringify(p));
+});
+
 test('the files of an older hire, while Junction41 doesn\'t answer: they are on their way too', async () => {
   const job = { id: 'job-1', status: 'delivered', buyerVerusId: 'iMe', sellerVerusId: 'iS', jobHash: 'ab', delivery: null };
   const of = async (e) => {

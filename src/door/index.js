@@ -353,7 +353,7 @@ function createDoor({
       move(p.id, { state: 'needs_owner', reason: 'identity_revoked', cause: why });
       return { again: STUCK_AGAIN_MS };
     }
-    noteStuck(p.id, is?.again >= SHORT_MS ? String(book.get(p.id).cause ?? 'WAITS') : null);
+    noteStuck(p.id, is?.again >= SHORT_MS && !is.isPlanned ? String(book.get(p.id).cause ?? 'WAITS') : null);
     return is;
   };
   const names = ['buy', 'cancel', 'follow', 'more', 'rework', 'open'];

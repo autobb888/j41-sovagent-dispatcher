@@ -283,7 +283,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     if (isOverThere && p.more) takeMore.back(p); // nobody pays that any more
     move(p.id, { ...next, ...(isOverThere ? { more: null } : {}) });
     await tellMessage(p, hire);
-    return again === undefined ? {} : { again };
+    return again === undefined ? {} : { again, isPlanned: next.notHereSince === null }; // the end of the seller's time is waited for, and nothing is wrong
   }
 
   const GOES_ON = ['accepted', 'in_progress', 'paused', 'rework', 'delivered', 'disputed'];
