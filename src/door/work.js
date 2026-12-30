@@ -22,6 +22,7 @@ const { listingPriceIn } = require('../listing-price');
 const { listingIn, nameOnChain } = require('../order-facts');
 const { isLate } = require('../promised-work');
 const { fateOf } = require('../sealed-hires/junction41');
+const { isLater } = require('../sealed-hires/later');
 const { runnerOf } = require('../hosting/who-runs');
 const { callError, causeOf, reasonOf } = require('./codes');
 const { handsOn } = require('./hands');
@@ -41,8 +42,6 @@ const NO_LINE = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG']);
 /** Nobody could be asked: the same again later. Every other failure is an answer. */
 /** A revoked identity is an answer too, though Junction41 says it where it says that nobody is signed in. */
 const isAway = (e) => e.code !== 'IDENTITY_REVOKED' && (e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || ((e.name !== 'HireError' || NO_LINE.has(e.code)) && fateOf(e) === 'later'));
-/** Of a delivery that isn't here: nobody could check it or give its files just now. That says nothing about the work, and it isn't its owner's to mend. What this disk refuses is. */
-const isOnItsWay = (no) => no.retryable === true || (no instanceof Error && !no.syscall && isAway(no));
 const away = (e) => callError('junction41_away', 'Junction41, or the Verus node, can\'t be asked just now. Nothing was kept. Ask again with the same key.', { retryAfter: Math.ceil((e.laterMs ?? 30_000) / 1000), ...(e.code ? { cause: String(e.code) } : {}) });
 
 /**
@@ -258,7 +257,7 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
       const no = is.delivery.code ? is.delivery : await saveFiles(p, is.delivery, hire);
       if (no) {
-        const isWaiting = isOnItsWay(no);
+        const isWaiting = isLater(no); // that says nothing about the work, and it isn't its owner's to mend
         // It isn't the program's to accept before its files are here.
         next = { ...next, ...(next.state === 'delivered' ? { state: isWaiting ? 'working' : 'needs_owner' } : {}), reason: isWaiting ? next.reason : reasonOf(no), cause: no.code };
         again = isWaiting || (!is.delivery.code && isAway(no)) ? WALLET_AGAIN_MS : OWNER_AGAIN_MS;

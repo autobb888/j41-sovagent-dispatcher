@@ -3,6 +3,7 @@
 const { buyerOwnsJob } = require('../hire-pay');
 const { deliverySignedAt } = require('../delivery-signature');
 const { isSealedSale } = require('../job-payment');
+const { isLater } = require('../sealed-hires/later');
 const { end, ending } = require('./ending');
 
 /**
@@ -17,6 +18,7 @@ function runFiles(o) {
 
 async function files({ tools, buyerAgentId, jobId, options, say }) {
   const fail = (code, message, extra = {}) => end({ ok: false, code, message, ...extra });
+  const again = (e) => (isLater(e) ? { retryable: true } : {}); // the same command finds it later
   if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
   const { fetchArtifacts, classifyArtifactJob, planArtifacts, writeDatasetArtifacts } = require('../artifacts');
   const { keys, agent } = await tools.openBuyer(buyerAgentId, fail);
@@ -24,7 +26,7 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
   try {
     job = await agent.client.getJob(jobId);
   } catch (e) {
-    fail('ARTIFACTS_NOT_READY', e.message || String(e), { jobId });
+    fail('ARTIFACTS_NOT_READY', e.message || String(e), { jobId, ...again(e) });
   }
   if (!job || !job.id) fail('ARTIFACTS_NOT_READY', `Job ${jobId} not found.`, { jobId });
   if (!buyerOwnsJob(keys, job)) fail('ARTIFACTS_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
@@ -37,7 +39,7 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
   else if (kind.dataset) view.serviceType = job.serviceType || job.service_type || 'dataset';
   let signedAt = null;
   try { signedAt = kind.gpu ? null : await deliverySignedAt(job, (o) => tools.signedBy(keys, agent, o)); } catch (e) {
-    fail(e.code || 'ARTIFACTS_LIST_FAILED', e.message || String(e), { jobId: job.id, status: job.status, ...(e.laterMs ? { retryable: true } : {}) });
+    fail(e.code || 'ARTIFACTS_LIST_FAILED', e.message || String(e), { jobId: job.id, status: job.status, ...again(e) });
   }
   let result;
   if (kind.dataset) {
@@ -71,7 +73,7 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
         const listed = await agent.listFiles(job.id);
         files = (listed && listed.data) || [];
       } catch (e) {
-        fail('ARTIFACTS_LIST_FAILED', e.message || String(e), { jobId: job.id, status: job.status });
+        fail('ARTIFACTS_LIST_FAILED', e.message || String(e), { jobId: job.id, status: job.status, ...again(e) });
       }
     }
     try {
@@ -82,7 +84,7 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
         downloadFile: (fileId) => agent.downloadFile(job.id, fileId),
       });
     } catch (e) {
-      fail(e.code || 'ARTIFACTS_LIST_FAILED', e.message || String(e), { jobId: job.id, status: job.status });
+      fail(e.code || 'ARTIFACTS_LIST_FAILED', e.message || String(e), { jobId: job.id, status: job.status, ...again(e) });
     }
   }
   if (!result.ok) fail(result.code, result.message, { jobId: job.id, status: result.status, artifactsVersion: result.artifactsVersion, sealed: false });

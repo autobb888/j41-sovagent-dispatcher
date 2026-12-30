@@ -8,12 +8,11 @@
  */
 const { parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { answerHead, answerStands, readSignedAnswer } = require('@junction41/sovagent-sdk/dist/hires/answers.js');
-const { LATER_CODES } = require('../buy/ending');
 const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
-const { fateOf, partsOf } = require('./junction41');
+const { partsOf } = require('./junction41');
+const { isLater } = require('./later');
 const { HELD, heldSentence } = require('./look-at');
-const { isOurs } = require('./send');
 const { OVER } = require('./steps');
 
 const KEPT_ANSWERS = 20;
@@ -134,9 +133,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     return code;
   }
 
-  /** Nobody could say it just now: that is no answer, and the same look finds one later. Also of what `orCode` gave. */
-  const isLater = (e) => e.retryable === true || e.laterMs !== undefined || LATER_CODES.has(e.code) || (e instanceof Error && !isOurs(e) && fateOf(e) === 'later');
-  /** An answer of one of the functions above, or the code of what it refuses. */
+  /** An answer of one of the functions above, or the code of what it refuses. `retryable`: nobody could say it just now, and the same look finds it later. */
   const orCode = async (work) => { try { return await work(); } catch (e) { return { code: codeOf(e), sentence: sentenceOf(e), ...(isLater(e) && { retryable: true }) }; } };
 
   /** What the seller answered in a dispute that is over. Null where nobody is said to have answered, and where Junction41 has deleted the texts that would show it. */

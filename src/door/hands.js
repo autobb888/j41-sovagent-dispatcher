@@ -74,7 +74,7 @@ function sealedHands({ buyer, commands, hire, job }) {
       if (d.code) throw heldError(d);
       const saved = await saveFiles(hire, d.files, into);
       const words = d.text ? await saveText(d.text, into, 'notice.txt') : null;
-      return [...saved, ...(words ? [words] : [])].map((f) => ({ name: f.name, size: f.bytes, sha256: f.sha256, path: f.path, code: f.code ?? null }));
+      return [...saved, ...(words ? [words] : [])].map((f) => ({ name: f.name, size: f.bytes, sha256: f.sha256, path: f.path, code: f.code ?? null, ...(f.retryable && { retryable: true }) }));
     },
     async messages(after) {
       const lines = [];

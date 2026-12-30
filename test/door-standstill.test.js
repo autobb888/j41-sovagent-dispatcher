@@ -6,10 +6,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { runFiles } = require('../src/buy/files-run');
 const { runPurchasesCommand } = require('../src/door/command');
 const { createWork } = require('../src/door/work');
 const { createRuleSpend } = require('../src/harness-buylist');
 const attention = require('../src/lists/attention');
+const { createReading } = require('../src/sealed-hires/buyer-read');
 const { HireError } = require('../src/sealed-hires/errors');
 const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene } = require('./helpers/door-scene');
@@ -145,21 +147,51 @@ for (const [what, begins, ends, cause] of [
   });
 }
 
+/** One look at a purchase whose work was delivered, and whose files don't come for this reason: [state, reason, cause, again], and all that is noted. */
+async function looksWith(no, p = {}, job = {}, now = Date.now) {
+  p = { id: 'p1', kind: 'agent', buyerAgent: 'one', jobId: 'job-1', offer: { sealed: false }, paid: [], spent: '1.05000000', state: 'working', ...p };
+  const client = { getJob: async () => ({ id: 'job-1', status: 'delivered', sellerVerusId: 'iS', currency: 'VRSCTEST', delivery: { hash: 'ab', signedAt: null }, ...job }), getExtensions: async () => [], request: async () => ({ data: [] }) };
+  let is = null;
+  const work = createWork({ tools: { openBuyer: async () => ({ keys: {}, agent: { client } }), sealedBuy: async () => null }, move: (id, patch) => { is = patch; return { ...p, ...patch }; }, saveFiles: async () => no, tellMessage: async () => {}, now });
+  const { again } = await work.steps.follow(p);
+  return { says: [is.state, is.reason, is.cause, again], is };
+}
+const goes = async (...o) => (await looksWith(...o)).says;
+const failed = (more, message = 'x') => Object.assign(new Error(message), more);
+
 test('a delivery that isn\'t here for another reason than the way to it is its owner\'s to look into, as before', async () => {
-  const p = { id: 'p1', kind: 'agent', buyerAgent: 'one', jobId: 'job-1', offer: { sealed: false }, paid: [], spent: '1.05000000' };
-  const client = { getJob: async () => ({ id: 'job-1', status: 'delivered', sellerVerusId: 'iS', currency: 'VRSCTEST', delivery: { hash: 'ab', signedAt: null } }), getExtensions: async () => [], request: async () => ({ data: [] }) };
-  const goes = async (no) => {
-    let is = null;
-    const work = createWork({ tools: { openBuyer: async () => ({ keys: {}, agent: { client } }), sealedBuy: async () => null }, move: (id, patch) => { is = patch; return { ...p, ...patch }; }, saveFiles: async () => no, tellMessage: async () => {} });
-    const { again } = await work.steps.follow(p);
-    return [is.state, is.reason, is.cause, again];
-  };
-  for (const no of [new HireError('NO_CONNECTION'), Object.assign(new Error('x'), { code: 'DOWN', statusCode: 503 }), { code: 'HIRE_FILE_WAITS', retryable: true }]) assert.deepEqual(await goes(no), ['working', null, no.code, 20_000]);
-  const full = Object.assign(new Error('x'), { code: 'ENOSPC', syscall: 'write' });
+  for (const no of [new HireError('NO_CONNECTION'), failed({ code: 'DOWN', statusCode: 503 }), { code: 'HIRE_FILE_WAITS', retryable: true }]) assert.deepEqual(await goes(no), ['working', null, no.code, 20_000]);
+  const full = failed({ code: 'ENOSPC', syscall: 'write' });
   for (const [no, reason] of [[full, 'files_dont_fit'], [{ code: 'HIRE_FILE_ABSENT', retryable: false }, 'files_missing'], [{ code: 'SOVGUARD_STOPPED', retryable: false }, 'held_back'], [new HireError('DELIVERY_UNPROVEN'), 'files_missing']]) {
     assert.deepEqual((await goes(no)).slice(0, 3), ['needs_owner', reason, no.code]);
   }
   assert.deepEqual((await goes(null))[0], 'delivered');
+});
+
+test('where the delivery is read and where its files are fetched, the same failures are on their way, and what is wrong on this computer isn\'t', async () => {
+  const { orCode } = createReading({});
+  const damaged = (() => { try { return JSON.parse('{"v":1,'); } catch (e) { return e; } })();
+  for (const [what, e, isLater] of [
+    ['a line that is cut', failed({ cause: failed({ code: 'ECONNREFUSED' }) }, 'fetch failed'), true], ['Junction41 doesn\'t answer', new HireError('NO_CONNECTION'), true], ['it sends something else', new HireError('HIRE_PAGE_WRONG'), true],
+    ['too many', failed({ code: 'RATE_LIMITED', statusCode: 429, retryAfter: 120 }), true], ['it is down', failed({ code: 'DOWN', statusCode: 503 }), true], ['the node says nothing', new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 }), true],
+    ['the login waits', failed({ code: 'AUTH_BACKOFF' }), true], ['a file that isn\'t here in full', new HireError('HIRE_FILE_WAITS'), true],
+    ['a file of the hire is damaged', damaged, false], ['a fault in the code', new TypeError('Cannot read properties of undefined'), false], ['the key doesn\'t open it', failed({ name: 'SealedHireError', code: 'HIRE_FRAME_DAMAGED' }), false],
+    ['the disk', failed({ code: 'EIO', syscall: 'read' }), false], ['an answer', failed({ code: 'FORBIDDEN', statusCode: 403 }), false], ['the identity is revoked', failed({ code: 'IDENTITY_REVOKED', statusCode: 401 }), false],
+    ['other files than the seller signed for', failed({ code: 'ARTIFACTS_BAD_HASH' }), false],
+  ]) {
+    const read = await orCode(async () => { throw e; });
+    assert.deepEqual([read.retryable === true, (await goes(e))[0], (await goes(read))[0]], isLater ? [true, 'working', 'working'] : [false, 'needs_owner', 'needs_owner'], what);
+  }
+});
+
+test('the files of an older hire, while Junction41 doesn\'t answer: they are on their way too', async () => {
+  const job = { id: 'job-1', status: 'delivered', buyerVerusId: 'iMe', sellerVerusId: 'iS', jobHash: 'ab', delivery: null };
+  const of = async (e) => {
+    const agent = { client: { getJob: async () => job, getService: async () => null }, listFiles: async () => { throw e; } };
+    return runFiles({ tools: { openBuyer: async () => ({ keys: { iAddress: 'iMe' }, agent }), sealedBuy: async () => null, signedBy: async () => true }, buyerAgentId: 'one', jobId: 'job-1', options: { out: os.tmpdir(), yes: true }, say: () => {} });
+  };
+  const [away, no] = [await of(failed({ code: 'DOWN', statusCode: 503 })), await of(failed({ code: 'FORBIDDEN', statusCode: 403 }))];
+  assert.deepEqual([away.ok, away.code, away.retryable, no.ok, no.code, no.retryable], [false, 'ARTIFACTS_LIST_FAILED', true, false, 'ARTIFACTS_LIST_FAILED', undefined]);
 });
 
 test('the same for data: a payment that Junction41 doesn\'t take, or that nobody knows of, is told to its owner after half an hour, and is made once', async (t) => {

@@ -5,13 +5,10 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { LATER_CODES } = require('../buy/ending');
 const { keptFor } = require('../junction41-rules');
 const { callError, isOver } = require('./codes');
 
 const KEEP_MS = keptFor();
-/** Of a file: it couldn't be had just now. */
-const LATER = new Set([...LATER_CODES, 'HIRE_FILE_WAITS', 'NO_CONNECTION']);
 
 /** @param {{book: object, now?: () => number}} o */
 function createFiles({ book, now = Date.now }) {
@@ -32,7 +29,7 @@ function createFiles({ book, now = Date.now }) {
       let got;
       try { got = await hire.fetch(into); } catch (e) { return e; }
       const missing = got.find((f) => f.code || !f.path);
-      if (missing) return { code: missing.code ?? 'HIRE_FILE_ABSENT', retryable: LATER.has(missing.code) };
+      if (missing) return { code: missing.code ?? 'HIRE_FILE_ABSENT', retryable: missing.retryable === true };
       const root = book.filesOf(p.id);
       const files = got.map((f, i) => {
         const at = path.relative(root, path.resolve(f.path));
