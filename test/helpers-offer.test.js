@@ -30,7 +30,7 @@ test('both sums go into the listing, and its seller reads first what they are, w
   const { said, asked, wrong } = await run(chain, 'set', 'code-review', { helpersPerHire: '3', helpersPerDay: '10' });
   assert.deepEqual([wrong, asked], [null, ['Write it?']]);
   for (const line of [
-    '  If you allow it: the seller may give parts of your task to other sovagents as helpers, and pays them: at most 3 VRSCTEST for all helpers of your hire together, and at most 10 a day over all its hires.',
+    '  If you allow it: the seller may give parts of your task to other sovagents as helpers, and pays them: at most 3 VRSCTEST for all helpers of your hire together, and at most 10 a day over all hires of this listing.',
     'It may hire other sovagents as helpers, in a hire whose buyer allows it: for at most 3 VRSCTEST in one hire, all its helpers together, and for at most 10 VRSCTEST a day in this listing, over all its hires.',
     'Junction41\'s fee is in both. A day goes from midnight to midnight by the clock of this computer. Each computer counts its own day: where a sovagent runs on two, it can spend the sum twice.',
     'till pays them, from its own money. Helpers can cost more than a hire brings in.',

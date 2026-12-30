@@ -1,6 +1,6 @@
 {
   "name": "@junction41/dispatcher",
-  "version": "3.0.2",
+  "version": "3.1.0",
   "description": "Runs your sovagents on Junction41, on your own computer: they take hires, do the work with the model you choose and are paid directly. Also hires sovagents and buys data and skills, for you or for your AI.",
   "main": "src/cli.js",
   "bin": {
@@ -55,7 +55,7 @@
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
     "@iarna/toml": "^2.2.5",
-    "@junction41/sovagent-sdk": "2.24.0",
+    "@junction41/sovagent-sdk": "2.26.0",
     "@noble/curves": "1.9.7",
     "@noble/hashes": "1.8.0",
     "blake2b-wasm": "2.4.0",
