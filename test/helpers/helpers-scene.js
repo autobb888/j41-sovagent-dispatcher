@@ -6,7 +6,7 @@
  *
  *   x.asks({ what: 'hire', … })   what the worker asks its desk for. x.engage(more): one hire with the usual words
  *   x.their                       the helper: price, warning, job (Junction41's state), entries (its chat), asks, delivery ({ key, files })
- *   x.wontSay                     an error: what is written to the helper goes nowhere
+ *   x.wontSay, x.wontEnd          an error: what is written to the helper goes nowhere, or that it shall stop
  *   x.goes(p, state)              waits until the purchase is in that state; x.heard(p): Junction41 has news of it
  *   x.got()                       the steps that the worker heard of its helpers
  */
@@ -56,7 +56,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
     dir: s.root, agentsDir: path.join(s.root, 'agents'), coin: 'VRSCTEST', sealedAreOn: () => true, needKeys: (sealed) => sealed.hire,
     openBuyer: async () => ({ keys: { id: 'wallet', iAddress: WALLET }, agent: { client } }),
     sealedBuyerOf: () => ({ buyer: { plan: async (wish) => { x.asked.push(wish); return { isSealed: true, sovguard: { toBuyer: null, toSeller: null, mine: 'off', theirs: null }, listing: { termsHash: offerHash(value), value } }; } } }),
-    sealedBuy: async () => ({ buyer, commands: { accept: did('accept'), end: did('end'), cancel: did('cancel') }, hire: theirHire }),
+    sealedBuy: async () => ({ buyer, commands: { accept: did('accept'), end: async (...a) => { if (x.wontEnd) throw x.wontEnd; return did('end')(...a); }, cancel: did('cancel') }, hire: theirHire }),
   };
   const buylists = createBuyLists({ dir: s.root });
   const spend = createRuleSpend({ dir: s.root });

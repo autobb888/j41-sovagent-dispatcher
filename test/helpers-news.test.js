@@ -346,6 +346,21 @@ test('the work is handed in, and its worker ended before it could say so: nobody
   assert.deepEqual([x.main.status, x.did.map(([what]) => what)], ['delivered', ['end']]);
 });
 
+test('the hire is over, and one helper can\'t be told: the owner reads which one', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  x.wontEnd = Object.assign(new Error('away'), { code: 'NO_CONNECTION' });
+  x.main.status = 'completed';
+  await x.s.program.poll();
+  await x.s.program.poll();
+  assert.equal(Boolean(x.hire.kept().areHelpersClosed), false, 'it is tried again');
+  x.later = 31 * 60_000;
+  x.s.clock.at = Date.now() + x.later;
+  await x.until(async () => { await x.s.program.poll(); return x.hire.kept().areHelpersClosed; });
+  assert.ok(x.log.some((l) => l.startsWith(`[Helpers] ${x.main.id}, helper 1: this hire is over, and it couldn't be told that it isn't needed any more`)), x.log.join('\n'));
+});
+
 test('the hire is over: what isn\'t paid is taken back, a helper\'s files go, and none is fetched any more', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();

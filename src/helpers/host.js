@@ -437,8 +437,9 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     for (const note of notesOf(hire)) {
       const p = calls.get(note.purchase);
       if (!p || p.state === 'delivered') continue;
-      const { isDone } = await asAnswer(hire, `close-${note.no}`, async () => { await letGo(hire, note, p); });
+      const { isDone, code } = await asAnswer(hire, `close-${note.no}`, async () => { await letGo(hire, note, p); });
       if (!isDone) throw notNow('HELPERS_CLOSE');
+      if (code) log(`[Helpers] ${hire.jobId}, helper ${note.no}: this hire is over, and it couldn't be told that it isn't needed any more. If it wasn't paid yet, it won't be. To look at it: j41-dispatcher purchases`);
     }
     await hire.change((kept) => { kept.areHelpersClosed = true; delete kept.helperFiles; });
   }
