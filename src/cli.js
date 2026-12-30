@@ -13008,6 +13008,12 @@ function continueSetAsideHires(state) {
 
 const DISPUTE_RESPAWN_TTL_MIN = 720; // 12 h window for operator to respond
 
+/** A hire of a machine or a model. No worker answers in one, so none is started for its dispute either: the machine goes with its lease, whatever the dispute does. */
+function hasNoWorker(state, agentInfo, job) {
+  const services = servicesForAgent(state, agentInfo, loadAgentConfig) || [];
+  return jobOwnsModelWindow(job) || isGpuRentalJob(job, services) || services.some((s) => s?.serviceType === 'gpu-rental');
+}
+
 // Route a job.disputed observation to a worker. Live jobs get the dispute
 // forwarded to their running container; torn-down jobs are respawned via the
 // same reactivation-queue machinery job.resumed uses. Never silently drops:
@@ -13062,6 +13068,7 @@ async function queueDisputedJobForRespawn(state, jobId, opts = {}) {
     state.emitEvent?.('dispute.unresolved_agent', { jobId, seller: sellerId });
     return { unresolved: true };
   }
+  if (hasNoWorker(state, match, job)) return { hasNoWorker: true };
 
   rq.enqueue(state.reactivationQueue, {
     job, agentId: match.id, pausedAt: Date.now(),
@@ -13686,6 +13693,7 @@ async function reconcileOrphanedDisputes(state, opts = {}) {
         summary.skipped++;
         continue;
       }
+      if (hasNoWorker(state, agentInfo, job)) { summary.skipped++; continue; }
 
       let verdict = shouldReconcileJob(job, Date.now(), { refundLedger });
       let dispute = null;

@@ -14,6 +14,8 @@ const {
   stopJobContainer,
   stopJobLocal,
   _cleanupCompletedJobs,
+  reconcileOrphanedDisputes,
+  queueDisputedJobForRespawn,
 } = require('../src/cli.js');
 
 function rentalState({ status = 'in_progress', leaseState = 'ready', expiresAt = 9e15 } = {}) {
@@ -111,6 +113,26 @@ test('cleanup of a gpu-rental with an expired lease frees the slot', async () =>
   await _cleanupCompletedJobs(state);
   assert.equal(state.active.has('job-1'), false);
   assert.deepEqual(released, ['home:1']);
+});
+
+// A complaint can stay open for as long as the seller doesn't answer it. The machine goes with its lease all the same.
+test('a disputed gpu-rental keeps its box until the lease is over, and then it is released, its place is free and nothing starts for it', async () => {
+  const running = rentalState({ status: 'disputed', expiresAt: Date.now() + 60_000 });
+  await _cleanupCompletedJobs(running.state);
+  assert.deepEqual([running.state.active.has('job-1'), running.released], [true, []], 'its buyer has paid for that time');
+
+  const { state, released } = rentalState({ status: 'disputed', expiresAt: 1 });
+  await _cleanupCompletedJobs(state);
+  assert.deepEqual([state.active.size, released, state.available.map((a) => a.id)], [0, ['home:1'], ['gpu-1']]);
+  for (const job of [{ id: 'job-1', status: 'disputed', serviceType: 'gpu-rental' }, { id: 'job-1', status: 'disputed', serviceType: 'api-endpoint' }]) {
+    Object.assign(state._testAgentSession.client, { getMyJobs: async ({ status }) => ({ data: status === job.status ? [job] : [] }), getJob: async () => job, getDispute: async () => ({ action: 'pending', deadline_at: new Date(Date.now() + 86_400_000).toISOString() }) });
+    const started = [];
+    state.reactivationQueue = [];
+    const { checked, respawned } = await reconcileOrphanedDisputes(state, { refundLedger: {}, queueDisputedJobForRespawn: async (_, id) => { started.push(id); return { respawned: true }; } });
+    assert.deepEqual([checked, respawned, started], [1, 0, []], `${job.serviceType}: a worker for work in words has nothing to do there`);
+    await queueDisputedJobForRespawn(state, 'job-1', { agentId: 'gpu-1', respawnReadyResumes: async () => { started.push('webhook'); }, persistReactivationQueue: () => {} });
+    assert.deepEqual([started, state.reactivationQueue], [[], []], `${job.serviceType}: nor by the webhook`);
+  }
 });
 
 // WS4 fix round 1: an early complete ends access immediately (owner 12-05: no refund).

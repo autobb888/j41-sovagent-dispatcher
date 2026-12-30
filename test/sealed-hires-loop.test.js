@@ -199,6 +199,25 @@ test('a hire that is over is noted, and one that begins again isn\'t over', asyn
   assert.equal(fs.existsSync(seller.dir), false);
 });
 
+test('a complaint that nobody answers for a year: the keys stay on both sides, and the answer is written and read then', async (t) => {
+  const { s, loop, clock } = await setUp(t);
+  const { buyer, seller, job } = await s.hire();
+  job.status = 'disputed';
+  for (let day = 0; day < 400; day += 1) { clock.ms += 24 * 60 * MINUTE; await loop.tick(); }
+  await s.buyer.clean();
+  assert.deepEqual([fs.existsSync(seller.dir), fs.existsSync(buyer.dir), (await seller.status()).endedAt, (await buyer.status()).endedAt], [true, true, null, null]);
+  await seller.say({ id: 'answer', kind: 'dispute_response', text: 'It was agreed so.' });
+  const got = [];
+  await buyer.receive({ message: async (m) => { got.push(m.text); }, event: async () => {}, notice: async () => {} });
+  assert.deepEqual(got, ['It was agreed so.']);
+  job.status = 'resolved_rejected'; // only from now on the 90 days run
+  clock.ms += 25 * 60 * MINUTE;
+  await loop.tick();
+  clock.ms += 89 * 24 * 60 * MINUTE;
+  await loop.tick();
+  assert.equal(fs.existsSync(seller.dir), true);
+});
+
 test('a hire that is gone from here is gone from /health', async (t) => {
   const { s, loop, clock } = await setUp(t);
   const { seller, job } = await s.hire();
