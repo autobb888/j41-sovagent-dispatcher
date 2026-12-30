@@ -22,7 +22,7 @@ const { isFit, partsOf } = require('../sealed-measure');
 const { sessionMinutesFromTurnaround } = require('../session-length');
 const { untrusted } = require('../untrusted');
 const { markOf } = require('../warning-mark');
-const { AT_WORK, circleOf, isInTime, isTied, leftOf, lowerOf, turnOf } = require('./checks');
+const { AT_WORK, circleOf, isInTime, isTied, leftOf, lowerOf, namesOne, turnOf } = require('./checks');
 const { satsOf } = require('../door/money');
 const { sovagentOf } = require('./door-calls');
 const { HelperError } = require('./errors');
@@ -182,6 +182,14 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /** Is there anything that its worker could ask for? Whether somebody may be hired now is looked at when it asks. */
   const mayHire = (sovagent, hire) => partsFor(sovagent) !== null && hire.facts().helpers === true && Number(hire.facts().amount) > 0 && limitsIn(hire.kept().offer) !== null;
 
+  /** Who the buyer is goes to no helper. The worker looks for their i-address, and their name only our node has. */
+  async function needNoBuyer(hire, text) {
+    const { from } = hire.facts();
+    const its = await chain().getIdentityNow(from).catch(() => null);
+    if (!its) throw notNow('HELPERS_NAME');
+    if (namesOne(text, { iAddress: from, name: its.name })) throw new HelperError('HELPERS_BUYER');
+  }
+
   // ── what the worker asks for ────────────────────────────────────────────────────────────────────────────────────
 
   const allowed = async (sovagent, hire) => {
@@ -255,6 +263,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     let note = notesOf(hire).find((n) => n.id === id);
     if (!note) {
       if (text.length > lengthOf('text')) throw new HelperError('HELPERS_LONG');
+      await needNoBuyer(hire, text);
       const { limits } = await allowed(sovagent, hire);
       if (!isBuyersTurn(hire)) throw new HelperError('HELPERS_TURN');
       const same = notesOf(hire).find((n) => n.seller === seller && n.listing === listing && calls.isOpen(calls.get(n.purchase)));
@@ -344,6 +353,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     const { note, p } = helperOf(hire, no);
     if (!isFit('chat', text)) throw new HelperError('HELPERS_LONG');
     if (!p.jobId || !calls.isOpen(p)) throw new HelperError('HELPERS_NOT_NOW');
+    await needNoBuyer(hire, text);
     await showWords(hire, as, no, text);
     await calls.say(p, id, text);
     await hire.change((kept) => { kept.helpers[no - 1].wrote = id; });

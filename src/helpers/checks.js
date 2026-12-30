@@ -47,4 +47,11 @@ function turnOf({ step, message }) {
   return ['helper_says', 'again'].includes(step.what) || (step.what === 'helper' && step.files.length > 0) ? null : undefined;
 }
 
-module.exports = { AT_WORK, circleOf, isInTime, isTied, isWithin, leftOf, lowerOf, turnOf };
+/** Does this text say who somebody is? `name`: as the node has it, `carol.agentplatform.VRSCTEST@`. A name of one word only counts with its `@`: without, it may be any word. */
+function namesOne(text, { iAddress, name }) {
+  const said = text.toLowerCase();
+  const own = String(name ?? '').toLowerCase().replace(/(\.vrsc(test)?)?@$/, '');
+  return said.includes(iAddress.toLowerCase()) || (own !== '' && said.includes(own.includes('.') ? own : `${own}@`));
+}
+
+module.exports = { AT_WORK, circleOf, isInTime, isTied, isWithin, leftOf, lowerOf, namesOne, turnOf };

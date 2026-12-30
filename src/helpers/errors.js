@@ -17,6 +17,7 @@ const SENTENCES = Object.freeze({
   HELPERS_NOT_HIRED: 'It couldn\'t be hired. Take another one, or do that part yourself',
   HELPERS_TOO_MANY: 'Too many are hired at the same time, or were asked for in a short time. Do that part yourself, and ask for nobody else in this answer',
   HELPERS_LONG: 'That is too long for a helper. Write only what its part needs, and in fewer words',
+  HELPERS_BUYER: 'Leave out who the buyer is: nobody else is to know that. Write it anew',
   HELPERS_NONE: 'You have no helper with this number',
   HELPERS_NOT_NOW: 'That can\'t be done now. Go on without it',
 });

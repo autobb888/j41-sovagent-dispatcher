@@ -3,7 +3,7 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { circleOf, isInTime, isTied, isWithin, leftOf, lowerOf, turnOf } = require('../src/helpers/checks');
+const { circleOf, isInTime, isTied, isWithin, leftOf, lowerOf, namesOne, turnOf } = require('../src/helpers/checks');
 
 const open = (total) => ({ paid: [], spent: '0.00000000', endedAt: null, offer: { total } });
 const paid = (spent, more = {}) => ({ paid: [{ what: 'price' }], spent, endedAt: null, offer: { total: '1.05000000' }, ...more });
@@ -55,4 +55,12 @@ test('whose words the worker has last: the buyer\'s own, somebody else\'s, or st
   for (const message of [{ ...chat, kind: 'file' }, { ...chat, files: [{ name: 'a' }] }, { ...chat, kind: 'rejection_reason' }]) assert.equal(turnOf({ message }), null);
   for (const step of [{ what: 'helper_says', text: 'x' }, { what: 'helper', state: 'delivered', files: [{ name: 'a' }] }, { what: 'again', round: 2 }]) assert.equal(turnOf({ step }), null);
   for (const step of [{ what: 'helper', state: 'working', files: [] }, { what: 'time' }, { what: 'paused' }]) assert.equal(turnOf({ step }), undefined);
+});
+
+test('a text says who somebody is by their i-address or their name, however it is written; a word of the name alone says nothing', () => {
+  const carol = { iAddress: 'iBuyer1', name: 'Carol.agentplatform.VRSCTEST@' };
+  for (const text of ['for IBUYER1.', 'carol.agentplatform@', 'Carol.Agentplatform.vrsctest@', 'carol.agentplatform wants it']) assert.equal(namesOne(text, carol), true, text);
+  for (const text of ['A letter to Carol.', 'agentplatform', '']) assert.equal(namesOne(text, carol), false, text);
+  assert.deepEqual(['a rose by any name', 'for rose@'].map((text) => namesOne(text, { iAddress: 'iB', name: 'rose.VRSC@' })), [false, true]);
+  assert.equal(namesOne('anything', { iAddress: 'iB', name: null }), false);
 });

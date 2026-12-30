@@ -100,6 +100,19 @@ test('a worker is told whether it may hire: with the buyer\'s yes, the owner\'s 
   assert.deepEqual([mayHire(x.hire), mayHire({ kept: x.hire.kept, facts: () => ({ ...x.hire.facts(), amount: '0' }) })], [true, false], 'no payment stands behind one that costs nothing');
 });
 
+test('who the buyer is goes to no helper: not by the name that the node has for them either, in a task or a later message', async (t) => {
+  const x = await createHelpersScene(t);
+  x.names[x.CAROL] = 'carol.agentplatform@';
+  for (const text of ['This is for Carol.agentplatform@.', 'Write to carol.agentplatform, please.']) assert.equal((await x.engage({ text })).code, 'HELPERS_BUYER', text);
+  assert.equal(x.purchases().length, 0);
+  assert.equal((await x.engage({ text: 'A letter to Carol about her agentplatform.' })).code, null, 'a word that is a part of it says nothing');
+  await x.works();
+  assert.equal((await x.asks({ what: 'tell', id: 't1', no: 1, text: 'Ask carol.agentplatform@.' })).code, 'HELPERS_BUYER');
+  delete x.identities[x.CAROL];
+  assert.equal((await x.asks({ what: 'tell', id: 't2', no: 1, text: 'Informal, please.' })).isDone, false, 'where the node can\'t say who they are it waits');
+  assert.deepEqual(x.did, []);
+});
+
 test('a listing that was switched off meanwhile still says its sums', async (t) => {
   const x = await createHelpersScene(t);
   x.s.list([{ ...LETTERS, status: 'inactive' }]);
