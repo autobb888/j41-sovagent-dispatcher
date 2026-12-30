@@ -9,9 +9,9 @@
 #
 set -euo pipefail
 
-NODE_PIN="22.22.2"
-NODE_SHA_X64="88fd1ce767091fd8d4a99fdb2356e98c819f93f3b1f8663853a2dee9b438068a"
-NODE_SHA_ARM64="e9e1930fd321a470e29bb68f30318bf58e3ecb4acb4f1533fb19c58328a091fe"
+NODE_PIN="22.24.0"
+NODE_SHA_X64="d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+NODE_SHA_ARM64="2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"
 PKG="@junction41/dispatcher"
 PKG_VER="${J41_DISPATCHER_VERSION:-}"
 # The PATH of the terminal that this runs in, before anything here changes it.

@@ -19,12 +19,12 @@ test('install.sh does not clone the 404 junction41 org repo', () => {
 });
 
 test('install.sh installs a Node that `doctor` finds no fault with, and has a checksum of it for each processor', () => {
-  const { nodeWarning, NODE_FIXED } = require('../src/doctor');
+  const { nodeWarning } = require('../src/doctor');
   const pin = /^NODE_PIN="(22\.\d+\.\d+)"$/m.exec(INSTALL)[1];
   assert.equal(nodeWarning(`v${pin}`), null);
-  assert.equal(pin, [22, ...NODE_FIXED[22]].join('.'), 'whoever changes one looks at the other, and at both checksums (https://nodejs.org/dist/v<version>/SHASUMS256.txt, tar.xz)');
   const sums = [...INSTALL.matchAll(/^NODE_SHA_(?:X64|ARM64)="([0-9a-f]{64})"$/gm)].map((m) => m[1]);
-  assert.deepEqual([sums.length, new Set(sums).size], [2, 2]);
+  assert.deepEqual([pin, ...sums], ['22.24.0', 'd97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2', '2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152'],
+    'whoever changes the version changes both checksums, x64 and arm64 (https://nodejs.org/dist/v<version>/SHASUMS256.txt, tar.xz), here too');
 });
 
 test('install.sh never writes runtime local', () => {
