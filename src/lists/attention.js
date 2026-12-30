@@ -83,6 +83,7 @@ function aboutPurchase(p, now) {
   const isRunning = p.notHereSince && p.reviewUntil && !p.endedAt;
   const orComplain = `After this time it counts as accepted, and it is too late to complain. To complain before: ${complainWith(p.buyerAgent, p.jobId)}`;
   if (p.state === 'needs_owner') return { ...(isRunning ? { ...paid, until: p.reviewUntil } : { isMoney: true, do: show }), text: `A purchase of ${what} can't go on: ${why(p)}.${isRunning ? ` It is delivered. ${orComplain}` : ''}` };
+  if (p.isDone) return { ...paid, ...letThrough, since: p.notHereSince, text: `A purchase of ${what} is over and counts as accepted, and its files aren't here yet: ${whyNotHere(p.cause)}. It is tried again.` };
   if (isRunning) return { ...paid, ...letThrough, until: p.reviewUntil, text: `A purchase of ${what} is delivered, and it isn't here yet: ${whyNotHere(p.cause)}. It is tried again. ${orComplain}` };
   if (p.toPay && !p.endedAt) return { amount: feeOn(p.toPay), isMoney: true, text: `You said yes to ${what} being done again. It isn't paid yet, and the seller waits for that.`, do: `j41-dispatcher pay-rework ${p.buyerAgent} ${p.jobId}` };
   if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };

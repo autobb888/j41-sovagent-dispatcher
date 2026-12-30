@@ -47,7 +47,7 @@ function stepsOf(p) {
     case 'delivered': return [...asks, 'accept', 'send-back', 'dispute', 'messages'];
     case 'disputed': return [...({ refund_waits: [], seller_complained: ['dispute'] }[p.reason] ?? (p.complaint ? ['withdraw'] : [])), 'messages']; // only this program's own can be taken back, and not once the seller has answered
     case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework' && !a.isTheirs) ? [] : ['dispute']), 'messages'];
-    case 'working': return ['messages', 'dispute'];
+    case 'working': return p.isDone ? ['messages'] : ['messages', 'dispute'];
     default: return [...asks, ...(isPaid ? ['messages', 'dispute'] : ['cancel'])];
   }
 }
@@ -70,7 +70,7 @@ function view(p, files, warning, runBy) {
     price: o.price ?? null, fee: o.fee ?? null, total: o.total ?? null, currency: o.currency ?? null, maxTotal: p.maxTotal, spent: p.spent, sealed: o.sealed ?? null, sovguard: sovguardOf(p), readers: readersOfPurchase(p),
     ...(runBy ? { runBy } : {}), terms: o.terms ?? null, ...warningFields(warning), ...(p.state === 'pending_approval' && p.changes?.length ? { changes: p.changes } : {}),
     asks: p.asks.map((a) => ({ askId: a.id, what: a.what, amount: a.amount, total: feeOn(a.amount), currency: a.currency, ...(a.tokens === undefined ? {} : { tokens: a.tokens }), ...(a.code ? { code: a.code } : {}) })),
-    files: files.list(p), reviewUntil: p.reviewUntil, ...(p.redo ? { disputeFrom: p.redo.from } : {}), deliverySignedAt: p.deliverySignedAt, review: reviewOf(p), createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
+    files: files.list(p), reviewUntil: p.reviewUntil, ...(p.notHereSince ? { notHereSince: p.notHereSince } : {}), ...(p.redo ? { disputeFrom: p.redo.from } : {}), deliverySignedAt: p.deliverySignedAt, review: reviewOf(p), createdAt: p.createdAt, updatedAt: p.updatedAt, endedAt: p.endedAt ?? null, ...(p.expiresAt ? { expiresAt: p.expiresAt } : {}),
   };
 }
 

@@ -8,8 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { runFiles } = require('../src/buy/files-run');
 const { runPurchasesCommand } = require('../src/door/command');
-const { idOf } = require('../src/door/book');
+const { createBook, idOf } = require('../src/door/book');
 const { createDoor } = require('../src/door');
+const { createFollower, TICK_MS } = require('../src/door/follower');
 const { createWork } = require('../src/door/work');
 const { createRuleSpend } = require('../src/harness-buylist');
 const attention = require('../src/lists/attention');
@@ -212,6 +213,7 @@ test('the owner\'s list says in words why work isn\'t here: at once, and after h
   const slow = (why) => ({ cause: why, reviewUntil: null, stuck: { since: ago(31), why } });
   const all = [
     of('node', { cause: 'DELIVERY_UNCHECKED' }), of('guard', { cause: 'SOVGUARD_NOT_CHECKED', heldMessage: number }), of('line', { cause: 'NO_CONNECTION' }), of('other', { cause: 'HIRE_BUSY' }),
+    of('done', { cause: 'DELIVERY_UNCHECKED', reviewUntil: null, isDone: true }),
     of('node-slow', slow('DELIVERY_UNCHECKED')), of('guard-slow', { ...slow('SOVGUARD_NOT_CHECKED'), heldMessage: number }),
   ];
   const { items } = await attention.collect({ dir: folder(t), running: { book: () => ({ list: () => all, damaged: () => [] }), held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
@@ -222,6 +224,8 @@ test('the owner\'s list says in words why work isn\'t here: at once, and after h
     assert.equal(by[id].do, `j41-dispatcher sealed allow job-${id} --agent one --message ${number}`);
   }
   assert.match(by.line.text, /Junction41 doesn't answer/);
+  assert.match(by.done.text, /is over and counts as accepted, and its files aren't here yet: your Verus node doesn't answer/);
+  assert.equal(by.done.until, null, 'nothing runs any more');
   assert.match(by.other.text, /HIRE_BUSY/, 'what has no sentence keeps its code');
   assert.equal(items.filter((i) => /_/.test(i.text)).length, 1);
   assert.equal(by.node.do, 'j41-dispatcher purchases show node');
@@ -307,6 +311,49 @@ test('work that isn\'t here is looked at again ever more rarely, and never befor
   assert.equal(await waits(failed({ code: 'ENOSPC', syscall: 'write' })), 20, 'a disk that has room again is seen soon');
   const { is } = await looksWith(null, { notHereSince: new Date(time).toISOString() });
   assert.equal(is.notHereSince, null, 'it is here');
+});
+
+test('a hire that completed by itself while its files couldn\'t be fetched: the buyer has paid, so they are fetched once that goes again', async () => {
+  const done = { status: 'completed', reviewWindowExpiresAt: new Date(Date.now() - 60_000).toISOString() };
+  const p = { notHereSince: ago(60), todo: 'follow' };
+  for (const [no, state, reason] of [[new HireError('NO_CONNECTION'), 'working', null], [failed({ code: 'ENOSPC', syscall: 'write' }), 'needs_owner', 'files_dont_fit']]) {
+    const { says, is } = await looksWith(no, p, done);
+    assert.deepEqual([says, is.todo, is.reviewUntil], [[state, reason, no.code, 600_000], 'follow', null]);
+  }
+  for (const no of [{ code: 'HIRE_FILE_ABSENT', retryable: false }, { code: 'SOVGUARD_STOPPED', retryable: false }]) { // looking again brings nothing
+    const { says: [state, , cause], is } = await looksWith(no, p, done);
+    assert.deepEqual([state, cause, is.todo], ['completed', no.code, null]);
+  }
+  const { says: [state], is } = await looksWith(null, p, done);
+  assert.deepEqual([state, is.todo, is.notHereSince], ['completed', null, null]);
+});
+
+test('what only waits for the files of a hire that is over isn\'t looked at each time that Junction41 is asked how its hires stand', async (t) => {
+  let time = Date.parse('2026-12-30T12:00:00Z');
+  const book = createBook({ dir: folder(t) });
+  const of = (key, more) => book.create({ id: idOf('h1', key), harnessId: 'h1', state: 'working', todo: 'follow', buyerAgent: 'one', jobId: `job-${key}`, ...more }).id;
+  const [waits, gone] = [of('waits', { notHereSince: ago(60), isDone: true }), of('gone')];
+  const woken = [];
+  const follower = createFollower({ book, runner: { wake: (id) => woken.push(id) }, tools: { openBuyer: async () => ({ agent: { client: { request: async () => ({ data: [] }) } } }) }, now: () => time });
+  for (let i = 0; i < 4; i += 1) { await follower.tick(); time += TICK_MS; }
+  assert.deepEqual([woken.filter((id) => id === waits).length, woken.filter((id) => id === gone).length], [1, 4]);
+});
+
+test('the same with a whole hire: it is over at Junction41, and its files are here once the node answers again', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  const { id, jobId, isDelivered } = await deliveredWhile(x, () => { x.nodeIsDown = true; });
+  await x.until(async () => isDelivered() && (await x.get(id)).cause === 'DELIVERY_UNCHECKED', () => 'it was never looked at');
+  x.j41.jobs.get(jobId).status = 'completed';
+  x.tells('job.completed', jobId);
+  await x.until(async () => (await x.get(id)).reviewUntil === null, () => 'nobody saw that it is over');
+  let p = await x.get(id);
+  assert.deepEqual([p.state, p.files, p.next], ['working', [], ['messages']], 'what is over can\'t be disputed');
+  assert.equal((await x.call(`POST /v1/harness/purchases/${id}/dispute`, { text: 'No.' })).code, 'wrong_state');
+  x.nodeIsDown = false;
+  x.tells('job.completed', jobId);
+  p = await x.goesTo(id, 'completed');
+  assert.deepEqual([p.files.length, p.cause, p.next], [3, null, ['review']]);
 });
 
 test('the files of an older hire, while Junction41 doesn\'t answer: they are on their way too', async () => {
