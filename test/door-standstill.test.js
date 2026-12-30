@@ -6,13 +6,19 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { runFiles } = require('../src/buy/files-run');
 const { runPurchasesCommand } = require('../src/door/command');
+const { createBook, idOf } = require('../src/door/book');
+const { createDoor } = require('../src/door');
+const { createFollower, TICK_MS } = require('../src/door/follower');
 const { createWork } = require('../src/door/work');
 const { createRuleSpend } = require('../src/harness-buylist');
 const attention = require('../src/lists/attention');
+const { createReading } = require('../src/sealed-hires/buyer-read');
 const { HireError } = require('../src/sealed-hires/errors');
 const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene } = require('./helpers/door-scene');
+const { madeUpSovguard } = require('./helpers/made-up-sovguard');
 
 const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 const folder = (t) => {
@@ -115,7 +121,7 @@ async function deliveredWhile(x, away) {
   await x.until(() => x.worker.desks.has(jobId), () => 'its work never began');
   away();
   x.delivers = does;
-  return { id, isDelivered: () => x.j41.jobs.get(jobId).status === 'delivered' };
+  return { id, jobId, isDelivered: () => x.j41.jobs.get(jobId).status === 'delivered' };
 }
 
 for (const [what, begins, ends, cause] of [
@@ -123,43 +129,257 @@ for (const [what, begins, ends, cause] of [
   ['Junction41 doesn\'t hand out its message', (x) => { x.front = ({ at }) => (/^GET .*\/frames/.test(at) ? 'cut' : undefined); }, (x) => { x.front = null; }, 'NO_CONNECTION'],
   ['Junction41 doesn\'t hand out its files', (x) => { x.front = ({ at }) => (/^GET .*\/sealed-files\//.test(at) ? { status: 503, code: 'DOWN' } : undefined); }, (x) => { x.front = null; }, null],
 ]) {
-  test(`the work is delivered while ${what}: the purchase stays with the seller, is no matter for the owner, and is looked at again in a moment`, async (t) => {
+  test(`the work is delivered while ${what}: the purchase stays with the seller, its owner reads until when they can complain, and it goes on once that is over`, async (t) => {
     const x = await createDoorScene(t);
     await x.open();
-    const { id, isDelivered } = await deliveredWhile(x, () => begins(x));
+    const { id, jobId, isDelivered } = await deliveredWhile(x, () => begins(x));
     const states = new Set();
     let p = null;
     await x.until(async () => { p = await x.get(id); states.add(p.state); return isDelivered() && (cause ? p.cause === cause : Boolean(p.cause)); }, () => JSON.stringify(p));
     assert.deepEqual([[...states], p.state, p.reason, p.files, p.next.includes('accept')], [['working'], 'working', null, [], false]);
-    assert.deepEqual(await listed(x, id), [], 'nobody has to do anything yet');
-
-    await wasLongAgo(x, id, (is) => ({ stuck: { since: ago(31), why: is.cause } }));
-    await x.until(async () => (await listed(x, id)).length > 0, () => 'half an hour later its owner knows nothing of it');
-    assert.match((await listed(x, id))[0].text, /doesn't get on/);
+    // Junction41 has it as delivered, so the time to complain runs: its owner reads that at once, and until when.
+    await x.until(async () => Boolean((await x.get(id)).reviewUntil), () => 'nobody knows until when');
+    const [row, ...more] = await listed(x, id);
+    assert.deepEqual([more.length, row.until, row.amount], [0, (await x.get(id)).reviewUntil, '1.05000000']);
+    assert.match(row.text, /is delivered, and it isn't here yet.*It is tried again\. After this time it counts as accepted.*j41-dispatcher dispute one [-0-9a-f]+ --reason/);
 
     ends(x);
-    const back = Date.now();
+    x.tells('job.delivered', jobId); // news of it is looked at when it comes, however long the wait is by now
     p = await x.goesTo(id, 'delivered');
-    assert.ok(Date.now() - back < 60_000, `${Date.now() - back} ms after it was back`);
-    assert.deepEqual([p.files.length, p.cause, await listed(x, id)], [3, null, []]);
+    assert.deepEqual([p.files.length, p.cause], [3, null]);
+    await x.until(async () => (await listed(x, id)).length === 0, () => 'its owner still reads of it'); // once that look is over
   });
 }
 
-test('a delivery that isn\'t here for another reason than the way to it is its owner\'s to look into, as before', async () => {
-  const p = { id: 'p1', kind: 'agent', buyerAgent: 'one', jobId: 'job-1', offer: { sealed: false }, paid: [], spent: '1.05000000' };
-  const client = { getJob: async () => ({ id: 'job-1', status: 'delivered', sellerVerusId: 'iS', currency: 'VRSCTEST', delivery: { hash: 'ab', signedAt: null } }), getExtensions: async () => [], request: async () => ({ data: [] }) };
-  const goes = async (no) => {
+test('its program can complain while the work can\'t be checked here, for the time to do so runs', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  const { id, jobId, isDelivered } = await deliveredWhile(x, () => { x.nodeIsDown = true; });
+  let p = null;
+  await x.until(async () => { p = await x.get(id); return isDelivered() && p.cause === 'DELIVERY_UNCHECKED' && p.reviewUntil; }, () => JSON.stringify(p));
+  assert.deepEqual([p.state, p.next], ['working', ['messages', 'dispute']]);
+  assert.equal((await x.call(`POST /v1/harness/purchases/${id}/accept`)).code, 'wrong_state', 'what nobody has seen isn\'t accepted');
+  await x.does(`POST /v1/harness/purchases/${id}/dispute`, { text: 'I can\'t see any work.' });
+  p = await x.goesTo(id, 'disputed');
+  assert.deepEqual([x.j41.jobs.get(jobId).status, p.next.includes('withdraw')], ['disputed', true]);
+});
+
+test('the time to complain is nearly over, and the work isn\'t here: its program and its owner hear of it once, as they do of work that is here', (t) => {
+  let time = Date.parse('2026-12-30T12:00:00Z');
+  const at = (minutes) => new Date(Date.parse('2026-12-30T12:00:00Z') + minutes * 60_000).toISOString();
+  const [told, log] = [[], []];
+  const it = createDoor({
+    dir: folder(t), buylists: null, ruleSpend: null, registry: null, buyerAgentOf: () => 'one', harnessRevoked: () => false, audit: () => {}, emit: (type, { purchaseId, state }) => told.push([type, purchaseId, state]), tools: {}, payMore: null, paymentOnFile: null,
+    log: (l) => log.push(l), now: () => time,
+  });
+  t.after(() => it.stop());
+  const of = (key, more) => it.book.create({ id: idOf('h1', key), harnessId: 'h1', kind: 'agent', todo: 'follow', files: [], paid: [], asks: [], delivery: null, buyerAgent: 'one', jobId: `job-${key}`, reviewUntil: at(400), ...more }).id;
+  const [waits, disk, here] = [of('waits', { state: 'working', cause: 'DELIVERY_UNCHECKED', notHereSince: at(0) }), of('disk', { state: 'needs_owner', reason: 'files_dont_fit', notHereSince: at(0) }), of('here', { state: 'delivered' })];
+  of('works', { state: 'working', reviewUntil: null });
+  of('again', { state: 'working', kind: 'data' }); // the seller sends the data a second time, and the time is that of the first
+  of('disputed', { state: 'disputed' });
+  const minute = (n) => { time = Date.parse(at(n)); for (const id of [waits, disk]) it.book.change(id, { cause: 'DELIVERY_UNCHECKED' }); it.tidy(); }; // it is looked at again and again in between
+  minute(299);
+  assert.deepEqual(told, [], 'a quarter of the time is still to come');
+  minute(301);
+  minute(302);
+  assert.deepEqual(told.map(([type, id, state]) => [type, id, state]).sort(), [[waits, 'working'], [disk, 'needs_owner'], [here, 'delivered']].map(([id, state]) => ['purchase.review_closing', id, state]).sort());
+  assert.deepEqual(log.filter((l) => l.includes(waits)).length, 1);
+  assert.match(log.find((l) => l.includes(waits)), /delivered.*isn't here.*2026-12-30T18:40:00\.000Z.*accepted.*j41-dispatcher attention/);
+  assert.equal(log.some((l) => l.includes(here)), false);
+
+  // Junction41 says it too, where it does so earlier.
+  const soon = of('soon', { state: 'working', cause: 'NO_CONNECTION', notHereSince: at(302), reviewUntil: at(2000) });
+  told.length = 0;
+  it.heard('job-soon', 'job.review_closing');
+  it.heard('job-soon', 'job.review_closing');
+  assert.deepEqual(told, [['purchase.review_closing', soon, 'working']]);
+});
+
+test('the owner\'s list says of work that isn\'t here until when they can complain, and what happens then', async (t) => {
+  const offer = { sellerName: 'shop@', total: '1.05000000', currency: 'VRSCTEST' };
+  const until = ago(-600);
+  const of = (id, more) => ({ id, kind: 'agent', seller: 'iSeller', offer, buyerAgent: 'one', jobId: `job-${id}`, maxTotal: '2.00000000', spent: '1.05000000', paid: [{ what: 'price', amount: '1.05000000', txid: 'ab' }], asks: [], updatedAt: ago(1), reviewUntil: until, ...more });
+  const all = [of('waits', { state: 'working', cause: 'HIRE_FILE_WAITS', notHereSince: ago(1) }), of('disk', { state: 'needs_owner', reason: 'files_dont_fit', cause: 'ENOSPC', notHereSince: ago(1) }), of('here', { state: 'delivered' }), of('works', { state: 'working', reviewUntil: null }), of('complained', { state: 'disputed', cause: 'NO_CONNECTION', notHereSince: ago(1), reviewUntil: null })];
+  const { items } = await attention.collect({ dir: folder(t), running: { book: () => ({ list: () => all, damaged: () => [] }), held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
+  assert.deepEqual(items.map((i) => [i.id, i.until]).sort(), [['disk', until], ['waits', until]]);
+  for (const { id, text } of items) assert.match(text, new RegExp(`After this time it counts as accepted, and it is too late to complain\\. To complain before: j41-dispatcher dispute one job-${id} --reason`));
+  assert.match(items.find((i) => i.id === 'disk').text, /can't go on: the disk is full/);
+});
+
+test('the owner\'s list says in words why work isn\'t here: at once, and after half an hour where no time runs', async (t) => {
+  const number = 'ab'.repeat(32);
+  const of = (id, more) => ({ id, kind: 'agent', seller: 'iSeller', offer: { sellerName: 'shop@' }, buyerAgent: 'one', jobId: `job-${id}`, state: 'working', spent: '1.05000000', paid: [{ what: 'price', amount: '1.05000000', txid: 'ab' }], asks: [], updatedAt: ago(1), notHereSince: ago(31), reviewUntil: ago(-600), ...more });
+  const slow = (why) => ({ cause: why, reviewUntil: null, stuck: { since: ago(31), why } });
+  const all = [
+    of('node', { cause: 'DELIVERY_UNCHECKED' }), of('guard', { cause: 'SOVGUARD_NOT_CHECKED', heldMessage: number }), of('line', { cause: 'NO_CONNECTION' }), of('other', { cause: 'HIRE_BUSY' }),
+    of('done', { cause: 'DELIVERY_UNCHECKED', reviewUntil: null, isDone: true }),
+    of('node-slow', slow('DELIVERY_UNCHECKED')), of('guard-slow', { ...slow('SOVGUARD_NOT_CHECKED'), heldMessage: number }),
+  ];
+  const { items } = await attention.collect({ dir: folder(t), running: { book: () => ({ list: () => all, damaged: () => [] }), held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
+  const by = Object.fromEntries(items.map((i) => [i.id, i]));
+  for (const id of ['node', 'node-slow']) assert.match(by[id].text, /your Verus node doesn't answer, or isn't as far as the chain yet/);
+  for (const id of ['guard', 'guard-slow']) {
+    assert.match(by[id].text, /SovGuard doesn't answer/);
+    assert.equal(by[id].do, `j41-dispatcher sealed allow job-${id} --agent one --message ${number}`);
+  }
+  assert.match(by.line.text, /Junction41 doesn't answer/);
+  assert.match(by.done.text, /is over and counts as accepted, and its files aren't here yet: your Verus node doesn't answer/);
+  assert.equal(by.done.until, null, 'nothing runs any more');
+  assert.match(by.other.text, /HIRE_BUSY/, 'what has no sentence keeps its code');
+  assert.equal(items.filter((i) => /_/.test(i.text)).length, 1);
+  assert.equal(by.node.do, 'j41-dispatcher purchases show node');
+});
+
+test('SovGuard doesn\'t answer while the work is delivered: the command in the owner\'s list lets it through, message by message and file by file', async (t) => {
+  const guard = await madeUpSovguard(t);
+  const x = await createDoorScene(t, { toml: guard.toml(`selling = "off"\nbuying = "${guard.address}"\non_down = "hold"`) });
+  await x.open();
+  const { id, jobId, isDelivered } = await deliveredWhile(x, () => { guard.isDown = true; });
+  const done = new Set();
+  const row = async () => (await listed(x, id))[0] ?? null;
+  while ((await x.get(id)).state !== 'delivered') {
     let is = null;
-    const work = createWork({ tools: { openBuyer: async () => ({ keys: {}, agent: { client } }), sealedBuy: async () => null }, move: (id, patch) => { is = patch; return { ...p, ...patch }; }, saveFiles: async () => no, tellMessage: async () => {} });
-    const { again } = await work.steps.follow(p);
-    return [is.state, is.reason, is.cause, again];
-  };
-  for (const no of [new HireError('NO_CONNECTION'), Object.assign(new Error('x'), { code: 'DOWN', statusCode: 503 }), { code: 'HIRE_FILE_WAITS', retryable: true }]) assert.deepEqual(await goes(no), ['working', null, no.code, 20_000]);
-  const full = Object.assign(new Error('x'), { code: 'ENOSPC', syscall: 'write' });
+    await x.until(async () => { is = await row(); return (isDelivered() && is && !done.has(is.do)) || (await x.get(id)).state === 'delivered'; }, () => JSON.stringify([is, [...done]]));
+    if (!is) break;
+    assert.match(is.do, new RegExp(`^j41-dispatcher sealed allow ${jobId} --agent one --message [0-9a-f]+$`), JSON.stringify(is));
+    done.add(is.do);
+    const { status, stderr } = await x.run(is.do.split(' ').slice(1), { typed: '' });
+    assert.equal(status, 0, stderr);
+    x.tells('job.delivered', jobId);
+  }
+  const p = await x.get(id);
+  assert.deepEqual([p.state, p.files.length, done.size, guard.isDown], ['delivered', 3, 4, true], [...done].join('\n'));
+});
+
+/** One look at a purchase whose work was delivered, and whose files don't come for this reason: [state, reason, cause, again], and all that is noted. */
+async function looksWith(no, p = {}, job = {}, now = Date.now) {
+  p = { id: 'p1', kind: 'agent', buyerAgent: 'one', jobId: 'job-1', offer: { sealed: false }, paid: [], spent: '1.05000000', state: 'working', ...p };
+  const client = { getJob: async () => ({ id: 'job-1', status: 'delivered', sellerVerusId: 'iS', currency: 'VRSCTEST', delivery: { hash: 'ab', signedAt: null }, ...job }), getExtensions: async () => [], request: async () => ({ data: [] }) };
+  let is = null;
+  const work = createWork({ tools: { openBuyer: async () => ({ keys: {}, agent: { client } }), sealedBuy: async () => null }, move: (id, patch) => { is = patch; return { ...p, ...patch }; }, saveFiles: async () => no, tellMessage: async () => {}, now });
+  const { again } = await work.steps.follow(p);
+  return { says: [is.state, is.reason, is.cause, again], is };
+}
+const goes = async (...o) => (await looksWith(...o)).says;
+const failed = (more, message = 'x') => Object.assign(new Error(message), more);
+
+test('a delivery that isn\'t here for another reason than the way to it is its owner\'s to look into, as before', async () => {
+  for (const no of [new HireError('NO_CONNECTION'), failed({ code: 'DOWN', statusCode: 503 }), { code: 'HIRE_FILE_WAITS', retryable: true }]) assert.deepEqual(await goes(no), ['working', null, no.code, 20_000]);
+  const full = failed({ code: 'ENOSPC', syscall: 'write' });
   for (const [no, reason] of [[full, 'files_dont_fit'], [{ code: 'HIRE_FILE_ABSENT', retryable: false }, 'files_missing'], [{ code: 'SOVGUARD_STOPPED', retryable: false }, 'held_back'], [new HireError('DELIVERY_UNPROVEN'), 'files_missing']]) {
     assert.deepEqual((await goes(no)).slice(0, 3), ['needs_owner', reason, no.code]);
   }
   assert.deepEqual((await goes(null))[0], 'delivered');
+});
+
+test('where the delivery is read and where its files are fetched, the same failures are on their way, and what is wrong on this computer isn\'t', async () => {
+  const { orCode } = createReading({});
+  const damaged = (() => { try { return JSON.parse('{"v":1,'); } catch (e) { return e; } })();
+  for (const [what, e, isLater] of [
+    ['a line that is cut', failed({ cause: failed({ code: 'ECONNREFUSED' }) }, 'fetch failed'), true], ['Junction41 doesn\'t answer', new HireError('NO_CONNECTION'), true], ['it sends something else', new HireError('HIRE_PAGE_WRONG'), true],
+    ['too many', failed({ code: 'RATE_LIMITED', statusCode: 429, retryAfter: 120 }), true], ['it is down', failed({ code: 'DOWN', statusCode: 503 }), true], ['the node says nothing', new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 }), true],
+    ['the login waits', failed({ code: 'AUTH_BACKOFF' }), true], ['a file that isn\'t here in full', new HireError('HIRE_FILE_WAITS'), true],
+    ['a file of the hire is damaged', damaged, false], ['a fault in the code', new TypeError('Cannot read properties of undefined'), false], ['the key doesn\'t open it', failed({ name: 'SealedHireError', code: 'HIRE_FRAME_DAMAGED' }), false],
+    ['the disk', failed({ code: 'EIO', syscall: 'read' }), false], ['an answer', failed({ code: 'FORBIDDEN', statusCode: 403 }), false], ['the identity is revoked', failed({ code: 'IDENTITY_REVOKED', statusCode: 401 }), false],
+    ['other files than the seller signed for', failed({ code: 'ARTIFACTS_BAD_HASH' }), false],
+  ]) {
+    const read = await orCode(async () => { throw e; });
+    assert.deepEqual([read.retryable === true, (await goes(e))[0], (await goes(read))[0]], isLater ? [true, 'working', 'working'] : [false, 'needs_owner', 'needs_owner'], what);
+  }
+});
+
+test('work that isn\'t here is looked at again ever more rarely, and never before the time that was asked for', async () => {
+  const time = Date.parse('2026-12-30T12:00:00Z');
+  const line = new HireError('NO_CONNECTION');
+  /** `away`: so many seconds it hasn't been here already. `left`: so many until nobody can complain any more. */
+  const waits = async (no, { away = null, left = null } = {}) => {
+    const { says, is } = await looksWith(no, away === null ? {} : { notHereSince: new Date(time - away * 1000).toISOString() }, left === null ? {} : { reviewWindowExpiresAt: new Date(time + left * 1000).toISOString() }, () => time);
+    assert.equal(is.notHereSince, new Date(time - (away ?? 0) * 1000).toISOString(), 'since when is noted once');
+    return says[3] / 1000;
+  };
+  assert.deepEqual([await waits(line), await waits(line, { away: 60 }), await waits(line, { away: 400 }), await waits(line, { away: 2000 }), await waits(line, { away: 90_000 })], [20, 20, 100, 500, 600]);
+  const { orCode } = createReading({});
+  const read = (e) => orCode(async () => { throw e; });
+  const many = failed({ code: 'RATE_LIMITED', statusCode: 429, retryAfter: 120 });
+  assert.deepEqual([await waits(many), await waits(await read(many)), await waits(await read(new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 }))), await waits({ code: 'HIRE_FILE_WAITS', retryable: true, laterMs: 45_000 })], [120, 120, 60, 45]);
+  assert.deepEqual([await waits(many, { away: 90_000 }), await waits(failed({ code: 'RATE_LIMITED', statusCode: 429, retryAfter: 1200 }), { away: 90_000 })], [600, 1200]);
+  // Never more than a quarter of what is left to complain in, whoever asks for it and whatever is wrong.
+  assert.deepEqual([await waits(line, { away: 90_000, left: 1200 }), await waits(many, { left: 200 }), await waits(line, { left: 60 }), await waits(line, { left: 8 })], [300, 50, 15, 10]);
+  assert.deepEqual([await waits({ code: 'SOVGUARD_STOPPED', retryable: false }), await waits({ code: 'SOVGUARD_STOPPED', retryable: false }, { left: 1200 })], [600, 300]);
+  assert.equal(await waits(line, { away: 90_000, left: -5 }), 600, 'and once that is over, it goes on as slowly as before');
+  assert.equal(await waits(failed({ code: 'ENOSPC', syscall: 'write' })), 20, 'a disk that has room again is seen soon');
+  const { is } = await looksWith(null, { notHereSince: new Date(time).toISOString() });
+  assert.equal(is.notHereSince, null, 'it is here');
+});
+
+test('a hire that completed by itself while its files couldn\'t be fetched: the buyer has paid, so they are fetched once that goes again', async () => {
+  const done = { status: 'completed', reviewWindowExpiresAt: new Date(Date.now() - 60_000).toISOString() };
+  const p = { notHereSince: ago(60), todo: 'follow' };
+  for (const [no, state, reason] of [[new HireError('NO_CONNECTION'), 'working', null], [failed({ code: 'ENOSPC', syscall: 'write' }), 'needs_owner', 'files_dont_fit']]) {
+    const { says, is } = await looksWith(no, p, done);
+    assert.deepEqual([says, is.todo, is.reviewUntil], [[state, reason, no.code, 600_000], 'follow', null]);
+  }
+  for (const no of [{ code: 'HIRE_FILE_ABSENT', retryable: false }, { code: 'SOVGUARD_STOPPED', retryable: false }]) { // looking again brings nothing
+    const { says: [state, , cause], is } = await looksWith(no, p, done);
+    assert.deepEqual([state, cause, is.todo], ['completed', no.code, null]);
+  }
+  const { says: [state], is } = await looksWith(null, p, done);
+  assert.deepEqual([state, is.todo, is.notHereSince], ['completed', null, null]);
+});
+
+test('what only waits for the files of a hire that is over isn\'t looked at each time that Junction41 is asked how its hires stand', async (t) => {
+  let time = Date.parse('2026-12-30T12:00:00Z');
+  const book = createBook({ dir: folder(t) });
+  const of = (key, more) => book.create({ id: idOf('h1', key), harnessId: 'h1', state: 'working', todo: 'follow', buyerAgent: 'one', jobId: `job-${key}`, ...more }).id;
+  const [waits, gone] = [of('waits', { notHereSince: ago(60), isDone: true }), of('gone')];
+  const woken = [];
+  const follower = createFollower({ book, runner: { wake: (id) => woken.push(id) }, tools: { openBuyer: async () => ({ agent: { client: { request: async () => ({ data: [] }) } } }) }, now: () => time });
+  for (let i = 0; i < 4; i += 1) { await follower.tick(); time += TICK_MS; }
+  assert.deepEqual([woken.filter((id) => id === waits).length, woken.filter((id) => id === gone).length], [1, 4]);
+});
+
+test('the same with a whole hire: it is over at Junction41, and its files are here once the node answers again', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  const { id, jobId, isDelivered } = await deliveredWhile(x, () => { x.nodeIsDown = true; });
+  await x.until(async () => isDelivered() && (await x.get(id)).cause === 'DELIVERY_UNCHECKED', () => 'it was never looked at');
+  x.j41.jobs.get(jobId).status = 'completed';
+  x.tells('job.completed', jobId);
+  await x.until(async () => (await x.get(id)).reviewUntil === null, () => 'nobody saw that it is over');
+  let p = await x.get(id);
+  assert.deepEqual([p.state, p.files, p.next], ['working', [], ['messages']], 'what is over can\'t be disputed');
+  assert.equal((await x.call(`POST /v1/harness/purchases/${id}/dispute`, { text: 'No.' })).code, 'wrong_state');
+  x.nodeIsDown = false;
+  x.tells('job.completed', jobId);
+  p = await x.goesTo(id, 'completed');
+  assert.deepEqual([p.files.length, p.cause, p.next], [3, null, ['review']]);
+});
+
+test('the seller does it again and has time for it: that goes well, and isn\'t told as something that doesn\'t get on', async (t) => {
+  const client = {
+    getJob: async () => ({ id: 'job-a', status: 'rework', buyerVerusId: 'iMe', sellerVerusId: 'iS', currency: 'VRSCTEST' }), getExtensions: async () => [], request: async () => ({ data: [] }),
+    getDispute: async () => ({ raised_by: 'iMe', reason_signature: 'mine', action: 'rework', deadline_owner: 'seller', deadline_at: new Date(Date.now() + 5 * 3600_000).toISOString() }), getChatMessages: async () => ({ data: [], total: 0 }),
+  };
+  const tools = { openBuyer: async () => ({ keys: { iAddress: 'iMe' }, agent: { client } }), sealedBuy: async () => null };
+  const it = createDoor({ dir: folder(t), buylists: null, ruleSpend: null, registry: null, buyerAgentOf: () => 'one', harnessRevoked: () => false, audit: () => {}, emit: () => {}, tools, payMore: null, paymentOnFile: null, log: () => {} });
+  t.after(() => it.stop());
+  const { id } = it.book.create({ id: idOf('h1', 'a'), harnessId: 'h1', kind: 'agent', offer: { sealed: false }, state: 'disputed', todo: 'follow', files: [], paid: [], asks: [], taken: [], spent: '1', complaint: 'mine', buyerAgent: 'one', jobId: 'job-a' });
+  it.heard('job-a');
+  for (let i = 0; i < 100 && it.book.get(id).state !== 'working'; i += 1) await new Promise((go) => { setTimeout(go, 20); });
+  await new Promise((go) => { setTimeout(go, 50); });
+  const p = it.book.get(id);
+  assert.deepEqual([p.state, Boolean(p.redo?.from), p.stuck ?? null], ['working', true, null], JSON.stringify(p));
+});
+
+test('the files of an older hire, while Junction41 doesn\'t answer: they are on their way too', async () => {
+  const job = { id: 'job-1', status: 'delivered', buyerVerusId: 'iMe', sellerVerusId: 'iS', jobHash: 'ab', delivery: null };
+  const of = async (e) => {
+    const agent = { client: { getJob: async () => job, getService: async () => null }, listFiles: async () => { throw e; } };
+    return runFiles({ tools: { openBuyer: async () => ({ keys: { iAddress: 'iMe' }, agent }), sealedBuy: async () => null, signedBy: async () => true }, buyerAgentId: 'one', jobId: 'job-1', options: { out: os.tmpdir(), yes: true }, say: () => {} });
+  };
+  const [away, no] = [await of(failed({ code: 'DOWN', statusCode: 503 })), await of(failed({ code: 'FORBIDDEN', statusCode: 403 }))];
+  assert.deepEqual([away.ok, away.code, away.retryable, no.ok, no.code, no.retryable], [false, 'ARTIFACTS_LIST_FAILED', true, false, 'ARTIFACTS_LIST_FAILED', undefined]);
 });
 
 test('the same for data: a payment that Junction41 doesn\'t take, or that nobody knows of, is told to its owner after half an hour, and is made once', async (t) => {

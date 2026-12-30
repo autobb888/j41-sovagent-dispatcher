@@ -61,7 +61,7 @@ function sealedHands({ buyer, commands, hire, job }) {
       if (is.status === 'rework' && dispute && is.disputeFrom === undefined) throw Object.assign(new Error(dispute.sentence), { code: dispute.code }); // it couldn't be read: once more
       return {
         status: is.status, reviewUntil: is.reviewUntil ?? null, sovguard: is.sovguard, isTaken: is.accepted, declined: job.declined?.reason ?? null, isPaid: Boolean(job.payment?.txid),
-        delivery: is.delivery ? { key: is.delivery.hash, code: is.delivery.code, retryable: is.delivery.retryable === true, signedAt: is.delivery.code ? null : isoOf(Number(/\|Ts:(\d+)(?:\||$)/.exec(delivery?.text ?? '')?.[1])) } : null,
+        delivery: is.delivery ? { key: is.delivery.hash, code: is.delivery.code, retryable: is.delivery.retryable === true, laterMs: is.delivery.laterMs, held: is.stopsAt?.code === is.delivery.code ? is.stopsAt?.hash ?? null : null, signedAt: is.delivery.code ? null : isoOf(Number(/\|Ts:(\d+)(?:\||$)/.exec(delivery?.text ?? '')?.[1])) } : null,
         redo: is.disputeFrom === undefined ? null : { from: is.disputeFrom },
         dispute: dispute && { isTheirs: dispute.by === hire.facts().to, action: dispute.action ?? null, cost: dispute.reworkCost ?? null, percent: dispute.refundPercent ?? null, code: dispute.code ?? null },
         asks: is.asks.map(({ rowId, what, amount, currency, tokens, code }) => ({ id: rowId, what: what === 'budget' ? 'budget' : 'more_time', amount: String(amount), currency, tokens: tokens ?? null, code })),
@@ -75,7 +75,7 @@ function sealedHands({ buyer, commands, hire, job }) {
       if (d.code) throw heldError(d);
       const saved = await saveFiles(hire, d.files, into);
       const words = d.text ? await saveText(d.text, into, 'notice.txt') : null;
-      return [...saved, ...(words ? [words] : [])].map((f) => ({ name: f.name, size: f.bytes, sha256: f.sha256, path: f.path, code: f.code ?? null }));
+      return [...saved, ...(words ? [words] : [])].map((f) => ({ name: f.name, size: f.bytes, sha256: f.sha256, path: f.path, code: f.code ?? null, retryable: f.retryable === true, laterMs: f.laterMs, held: f.stored ?? null }));
     },
     async messages(after) {
       const lines = [];

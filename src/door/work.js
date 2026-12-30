@@ -21,7 +21,8 @@ const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
 const { listingIn, nameOnChain } = require('../order-facts');
 const { isLate } = require('../promised-work');
-const { fateOf } = require('../sealed-hires/junction41');
+const { fateOf, waitOf } = require('../sealed-hires/junction41');
+const { isLater } = require('../sealed-hires/later');
 const { runnerOf } = require('../hosting/who-runs');
 const { callError, causeOf, reasonOf } = require('./codes');
 const { handsOn } = require('./hands');
@@ -33,6 +34,7 @@ const WALLET_AGAIN_MS = 20_000;
 const SOON_MS = 5000;
 const HOUR_AGAIN_MS = 5 * 60_000;
 const OWNER_AGAIN_MS = 10 * 60_000;
+const LAST_AGAIN_MS = 10_000;
 const DAY_MS = 24 * 3600_000;
 /** They do it again, and until when isn't known yet. */
 const REDO = { from: null, isOver: false, isOwners: false };
@@ -41,8 +43,6 @@ const NO_LINE = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG']);
 /** Nobody could be asked: the same again later. Every other failure is an answer. */
 /** A revoked identity is an answer too, though Junction41 says it where it says that nobody is signed in. */
 const isAway = (e) => e.code !== 'IDENTITY_REVOKED' && (e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || ((e.name !== 'HireError' || NO_LINE.has(e.code)) && fateOf(e) === 'later'));
-/** Of a delivery that isn't here: nobody could check it or give its files just now. That says nothing about the work, and it isn't its owner's to mend. What this disk refuses is. */
-const isOnItsWay = (no) => no.retryable === true || (no instanceof Error && !no.syscall && isAway(no));
 const away = (e) => callError('junction41_away', 'Junction41, or the Verus node, can\'t be asked just now. Nothing was kept. Ask again with the same key.', { retryAfter: Math.ceil((e.laterMs ?? 30_000) / 1000), ...(e.code ? { cause: String(e.code) } : {}) });
 
 /**
@@ -255,6 +255,16 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
     return p;
   }
 
+  /**
+   * How long until work that isn't here is looked at again. Where that may end by itself it begins with seconds and takes a quarter of the time that has gone by already, up to
+   * ten minutes, or as long as was asked for: whoever has too much to do isn't asked by each purchase all the time. It is never more than a quarter of what is left to complain in.
+   */
+  function againIn({ notHereSince, reviewUntil }, no, mayEnd) {
+    const wait = mayEnd ? Math.max(WALLET_AGAIN_MS, Math.min(OWNER_AGAIN_MS, (now() - Date.parse(notHereSince)) / 4), waitOf(no) ?? 0) : OWNER_AGAIN_MS;
+    const left = reviewUntil ? Date.parse(reviewUntil) - now() : 0;
+    return left > 0 ? Math.max(LAST_AGAIN_MS, Math.min(wait, left / 4)) : wait;
+  }
+
   async function follow(p) {
     const hire = await hands(p);
     const is = await hire.look();
@@ -262,22 +272,28 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
     p = noteByHand(p);
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
     const redo = is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()), isOwners: await hire.isOwners(p.complaint) }; // on whose complaint they do it again
-    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
+    let next = { lateSince: null, notHereSince: null, heldMessage: null, isDone: false, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
     // No news comes when the seller's time is over, and it may begin with a payment.
     let again = !next.redo || next.redo.isOver ? undefined : next.redo.from === null ? HOUR_AGAIN_MS : Math.min(DAY_MS, Math.max(0, Date.parse(next.redo.from) - now()) + 500);
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
       const no = is.delivery.code ? is.delivery : await saveFiles(p, is.delivery, hire);
       if (no) {
-        const isWaiting = isOnItsWay(no);
-        // It isn't the program's to accept before its files are here.
-        next = { ...next, ...(next.state === 'delivered' ? { state: isWaiting ? 'working' : 'needs_owner' } : {}), reason: isWaiting ? next.reason : reasonOf(no), cause: no.code };
-        again = isWaiting || (!is.delivery.code && isAway(no)) ? WALLET_AGAIN_MS : OWNER_AGAIN_MS;
+        next.notHereSince = p.notHereSince ?? new Date(now()).toISOString();
+        if (no.code === 'SOVGUARD_NOT_CHECKED') next.heldMessage = no.held ?? null; // what its owner can let through
+        const isWaiting = isLater(no); // that says nothing about the work, and it isn't its owner's to mend
+        const mayCome = isWaiting || reasonOf(no) === 'files_dont_fit';
+        // It isn't the program's to accept before its files are here. Where it completed by itself in the meantime the buyer has paid, so they are still fetched.
+        next.isDone = is.status === 'completed' && mayCome;
+        if (next.state === 'delivered' || next.isDone) Object.assign(next, { state: isWaiting ? 'working' : 'needs_owner', todo: 'follow' });
+        Object.assign(next, { reason: isWaiting ? next.reason : reasonOf(no), cause: no.code });
+        again = againIn(next, no, mayCome);
       } else next = { ...next, deliverySignedAt: is.delivery.signedAt };
     }
-    if (next.todo === null && p.more) takeMore.back(p); // nobody pays that any more
-    move(p.id, { ...next, ...(next.todo === null ? { more: null } : {}) });
+    const isOverThere = next.todo === null || next.isDone;
+    if (isOverThere && p.more) takeMore.back(p); // nobody pays that any more
+    move(p.id, { ...next, ...(isOverThere ? { more: null } : {}) });
     await tellMessage(p, hire);
-    return again === undefined ? {} : { again };
+    return again === undefined ? {} : { again, isPlanned: next.notHereSince === null }; // the end of the seller's time is waited for, and nothing is wrong
   }
 
   const GOES_ON = ['accepted', 'in_progress', 'paused', 'rework', 'delivered', 'disputed'];

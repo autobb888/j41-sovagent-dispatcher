@@ -34,7 +34,7 @@ function createFollower({ book, runner, tools, hasNews = () => false, now = Date
     }
     for (const p of mine) {
       const mark = found.get(p.jobId) ?? 'gone';
-      if (seen.get(p.jobId) === mark && mark !== 'gone') continue;
+      if (seen.get(p.jobId) === mark && (mark !== 'gone' || p.notHereSince)) continue; // what only waits for its files is looked at in its own time
       seen.set(p.jobId, mark);
       runner.wake(p.id);
     }

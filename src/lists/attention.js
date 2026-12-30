@@ -46,6 +46,13 @@ const WHY_OWNER = {
   over_max_total: 'that is more than the program said it may cost', daily_cap: 'the rule\'s sum for today is used up', readable: 'Junction41 can read it, and no rule of yours allows that', no_rule: 'the rule that allowed the purchase is gone', deny_rule: 'a rule of yours forbids it now',
   limit_of_the_hour: 'your limit of payments in an hour is reached',
 };
+/** Why work that is delivered isn't here yet. */
+const WHY_NOT_HERE = {
+  DELIVERY_UNCHECKED: 'your Verus node doesn\'t answer, or isn\'t as far as the chain yet, so nobody can check the seller\'s signature',
+  SOVGUARD_NOT_CHECKED: 'SovGuard doesn\'t answer, or hasn\'t looked at it yet. The command lets one message or file through without its look, and the next one may ask again',
+  NO_CONNECTION: 'Junction41 doesn\'t answer',
+};
+const whyNotHere = (code) => WHY_NOT_HERE[code] ?? said(code, 60);
 const why = (p) => WHY_OWNER[p.reason] ?? said(p.reason ?? p.cause ?? 'the reason isn\'t known', 60);
 
 const whatOf = (p) => `${{ data: 'data', skill: 'a skill' }[p.kind] ?? 'work'} from ${said(p.offer?.sellerName ?? p.seller, 60)}`;
@@ -57,6 +64,7 @@ function aboutPurchase(p, now) {
   const what = whatOf(p);
   const show = `j41-dispatcher purchases show ${p.id}`;
   const paid = { amount: p.spent, isMoney: true, do: show };
+  const letThrough = p.heldMessage ? { do: `j41-dispatcher sealed allow ${p.jobId} --agent ${p.buyerAgent} --message ${p.heldMessage}` } : {};
   const ask = p.held ? p.asks.find((a) => a.id === p.held.askId) : null;
   const isLong = (since, name) => Boolean(since) && now() - Date.parse(since) >= doorTime(name);
   if (p.state === 'pending_approval') return { until: p.expiresAt ?? null, text: `A program of yours wants to buy ${what}.`, do: `j41-dispatcher approvals approve ${p.id}` };
@@ -71,13 +79,18 @@ function aboutPurchase(p, now) {
     const hire = `${p.buyerAgent} ${p.jobId}`;
     return { amount: isFree ? null : feeOn(cost), isMoney: true, text: `You complained about ${what}, and the seller offers to do it again, ${isFree ? 'for nothing' : 'for that price'}. Your program can't answer that. No: j41-dispatcher rework-decline ${hire}`, do: `j41-dispatcher rework-accept ${hire}` };
   }
-  if (p.state === 'needs_owner') return { isMoney: true, text: `A purchase of ${what} can't go on: ${why(p)}.`, do: show };
+  // Junction41 has the work as delivered, and it couldn't be had here: the time to complain runs all the same.
+  const isRunning = p.notHereSince && p.reviewUntil && !p.endedAt;
+  const orComplain = `After this time it counts as accepted, and it is too late to complain. To complain before: ${complainWith(p.buyerAgent, p.jobId)}`;
+  if (p.state === 'needs_owner') return { ...(isRunning ? { ...paid, until: p.reviewUntil } : { isMoney: true, do: show }), text: `A purchase of ${what} can't go on: ${why(p)}.${isRunning ? ` It is delivered. ${orComplain}` : ''}` };
+  if (p.isDone) return { ...paid, ...letThrough, since: p.notHereSince, text: `A purchase of ${what} is over and counts as accepted, and its files aren't here yet: ${whyNotHere(p.cause)}. It is tried again.` };
+  if (isRunning) return { ...paid, ...letThrough, until: p.reviewUntil, text: `A purchase of ${what} is delivered, and it isn't here yet: ${whyNotHere(p.cause)}. It is tried again. ${orComplain}` };
   if (p.toPay && !p.endedAt) return { amount: feeOn(p.toPay), isMoney: true, text: `You said yes to ${what} being done again. It isn't paid yet, and the seller waits for that.`, do: `j41-dispatcher pay-rework ${p.buyerAgent} ${p.jobId}` };
   if (isOwedBack(p) && !isLong(p.endedAt, 'owed-back')) return { ...paid, since: p.endedAt, text: `A purchase of ${what} is over, and it was paid without being completed or refunded. If the payment came too late, it is owed back to you.` };
   if (p.lateSince && p.state === 'disputed') return { ...paid, since: p.lateSince, text: `The seller of ${what} owes you the money, and hasn't paid it back in time.` };
   if (p.state === 'delivered' && p.reason === 'data_wrong') return { ...paid, until: p.reviewUntil ?? null, text: `The ${p.kind} that a program of yours bought isn't what was ordered, and it hasn't disputed it yet. After this time it counts as accepted.` };
   if (p.reason === 'work_late') return { ...paid, since: p.redo?.from ?? p.updatedAt, text: `The seller promised to do ${what} again after a complaint, and it isn't there in time. ${p.redo?.isOwners ? 'You can complain anew, and your program can\'t, because the complaint was yours.' : 'A program of yours bought it, and hasn\'t complained anew yet.'}`, ...(p.redo?.isOwners && { do: complainWith(p.buyerAgent, p.jobId) }) };
-  if (p.stuck && isLong(p.stuck.since, 'unsure') && !p.endedAt) return { ...(p.paid.length ? paid : { isMoney: true, do: show }), since: p.stuck.since, text: `A purchase of ${what} doesn't get on: ${WHY_OWNER[p.reason] ?? said(p.stuck.why, 60)}. It is tried again.` };
+  if (p.stuck && isLong(p.stuck.since, 'unsure') && !p.endedAt) return { ...(p.paid.length ? paid : { isMoney: true, do: show }), ...letThrough, since: p.stuck.since, text: `A purchase of ${what} doesn't get on: ${WHY_OWNER[p.reason] ?? whyNotHere(p.stuck.why)}. It is tried again.` };
   return null;
 }
 

@@ -349,6 +349,11 @@ With `other`, or a word that isn't here, they said no more than that.
 when only the reason becomes another one (`purchase.working` with `work_late`: the promised work isn't there in time), and three more: `purchase.message` (the seller wrote), `purchase.review_closing` (the time to accept or dispute is nearly over) and `purchase.review` (something became of the review that you wrote). An event has the
 purchase's number, its state and the reason, and no text of yours or the seller's.
 
+A purchase can be delivered while the work isn't here: the Verus node, Junction41 or SovGuard doesn't answer, so nobody can check or fetch it. Then it stays `working`, with
+`notHereSince` and `reviewUntil`, and what is in the way in `cause`. It is tried again by itself. Until it is here it can't be accepted or sent back, but the time runs: after `reviewUntil` it counts as accepted, and it is too late to
+dispute. So `purchase.review_closing` comes in this state too, and in `needs_owner` where the owner has to do something first. If you don't want to wait longer, `dispute` it before.
+If it completes that way, the purchase stays `working` until its files are here, for they are paid, and becomes `completed` then.
+
 ## What the owner sees
 
 ```bash
