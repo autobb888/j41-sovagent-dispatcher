@@ -28,6 +28,21 @@ test('nothing goes while something that it bought is open, and what is open is n
   assert.equal((await w.run('buyer', 'empty', 'newbie', '--yes')).code, 0);
 });
 
+test('a complaint can wait for its answer without end, so it is said how the buyer takes one back, and only where there is one', async (t) => {
+  const w = await shop(t);
+  w.jobs = [{ id: 'job-1', status: 'delivered' }];
+  assert.doesNotMatch(await refused(w, /job-1 \(delivered\)/, '--yes'), /complaint/);
+  w.jobs = [{ id: 'job-1', status: 'delivered' }, { id: 'job-2', status: 'disputed' }];
+  await refused(w, /Run this again when it is over\. A complaint of yours waits until the seller answers it, however long that takes\. Taking it back frees this wallet: `j41-dispatcher dispute-withdraw newbie job-2`\. That job can't be disputed again then\. Nothing was sent\./, '--yes');
+  w.jobs = [{ id: 'job-2', status: 'disputed' }, { id: 'job-3', status: 'disputed' }];
+  await refused(w, /`j41-dispatcher dispute-withdraw newbie <job>`\. That job can't be disputed again then/, '--yes');
+  w.jobs = [];
+  bought(w, 'e', { state: 'disputed', reason: 'seller_complained' });
+  assert.doesNotMatch(await refused(w, /pur_e+ \(disputed\)/, '--yes'), /complaint/, 'the seller\'s own isn\'t the buyer\'s to take back');
+  bought(w, 'f', { state: 'disputed', complaint: { at: '2026-12-20T10:00:00.000Z' } });
+  assert.doesNotMatch(await refused(w, /Your program can take its own complaint back/, '--yes'), /dispute-withdraw/);
+});
+
 test('nothing goes while a payment is on its way or is leaving, and which one is said', async (t) => {
   const w = await shop(t);
   const file = path.join(w.own, 'wallet-pending.json');

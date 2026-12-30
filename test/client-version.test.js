@@ -91,6 +91,26 @@ test('what Junction41 says about the seller\'s side is shown once, and again whe
   for (const line of lines) assert.ok(line.length < 700 && !line.includes('\u001b'));
 });
 
+test('what is about the seller and not about the program is said for each of them, also in the same words, and nobody has to know its code', () => {
+  const lines = [];
+  const notices = createNotices({ log: (line) => lines.push(line) });
+  const [a, b] = [{ id: 'agent-1' }, { id: 'agent-2' }];
+  const late = (message) => ({ notices: [{ code: 'COMPLAINTS_UNANSWERED', version: null, needs: null, message }] });
+  const ONE = 'The time to answer a complaint has been over since 27 December. You find it with: j41-dispatcher attention';
+  const TWO = 'The time to answer 2 complaints is over, for the oldest since 27 December. You find them with: j41-dispatcher attention';
+  for (let i = 0; i < 3; i++) for (const agent of [a, b]) notices.heard(agent, late(ONE));
+  assert.deepEqual(lines.splice(0), [`[Junction41] agent-1: ${ONE}`, `[Junction41] agent-2: ${ONE}`]);
+  notices.heard(b, late(TWO));
+  assert.deepEqual(lines.splice(0), [`[Junction41] agent-2: ${TWO}`], 'one more is news');
+  notices.heard(b, {});
+  notices.heard(a, late(ONE));
+  assert.deepEqual(lines, []);
+  notices.heard(b, late(ONE));
+  assert.deepEqual(lines.splice(0), [`[Junction41] agent-2: ${ONE}`], 'it was over for this one');
+  notices.heard(a, { notices: [{ code: 'MADE_UP_LATER', message: 'Something else.' }] });
+  assert.deepEqual(lines, ['[Junction41] agent-1: Something else.']);
+});
+
 test('the poll shows it', async () => {
   const { pollForJobs } = require('../src/cli.js');
   const client = { getMyJobs: async ({ status }) => ({ data: [], meta: status ? {} : { notices: [{ code: 'DISPATCHER_TOO_OLD', message: 'Update your dispatcher.' }] } }) };

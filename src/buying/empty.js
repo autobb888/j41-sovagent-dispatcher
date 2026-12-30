@@ -37,7 +37,13 @@ async function whileNothingIsOpen(id, { client, dir }) {
     throw refuse('OPEN_NOT_CHECKED', `Junction41 doesn't say now whether something that ${id} bought is still open (${untrusted(e.message, 200)}). Try again in a while.`);
   }
   const open = [...ofPrograms.map((p) => `purchase ${p.id} (${p.state})`), ...jobs.map((j) => `job ${untrusted(j.id, 60)} (${untrusted(j.status, 20)})`)];
-  if (open.length) throw refuse('BUYER_BUSY', `${id} still has something open, and may have to pay for it: ${open.slice(0, 10).join(', ')}${open.length > 10 ? ` and ${open.length - 10} more` : ''}. Run this again when it is over.`);
+  // Which complaint is whose, and whether it is answered, the list doesn't say.
+  const complaints = jobs.filter((j) => j.status === 'disputed').map((j) => untrusted(j.id, 60));
+  const takeBack = [
+    complaints.length && ` A complaint of yours waits until the seller answers it, however long that takes. Taking it back frees this wallet: \`j41-dispatcher dispute-withdraw ${id} ${complaints.length === 1 ? complaints[0] : '<job>'}\`. That job can't be disputed again then.`,
+    ofPrograms.some((p) => p.state === 'disputed' && p.complaint) && ' Your program can take its own complaint back.',
+  ].filter(Boolean).join('');
+  if (open.length) throw refuse('BUYER_BUSY', `${id} still has something open, and may have to pay for it: ${open.slice(0, 10).join(', ')}${open.length > 10 ? ` and ${open.length - 10} more` : ''}. Run this again when it is over.${takeBack}`);
 }
 
 const atStart = (text) => text[0].toUpperCase() + text.slice(1);
