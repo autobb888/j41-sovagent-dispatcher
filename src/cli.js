@@ -14440,6 +14440,7 @@ async function lookAtKeptRefunds(state, isLate) {
         }
       }
       const now = lostBlocks(DISPATCHER_DIR).find(({ key }) => key === jobId);
+      if (now?.state === 'lost' && !is.isOver) state.emitEvent?.('refund.needs_review', { jobId, agentId: is.agentInfoId, amount: is.amount, buyerAddress: is.buyerAddress, reason: now.text }); // once
       if (now) console.log(`  [refund] ${now.isYours ? '⛔' : '⏳'} ${refundKeyShort(jobId)}: ${now.text}${now.do ? `\n  [refund]    ${now.do}` : ''}`);
     } catch { /* the next round looks again */ }
   }

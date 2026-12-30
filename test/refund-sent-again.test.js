@@ -356,6 +356,9 @@ test('with a Verus node of our own, that one says how deep it is', async (t) => 
 test('its block was replaced, and no other one can have it any more: that is said, its money is free, and the seller notes what they paid instead', async (t) => {
   let height = LAST + 9;
   const r = refund(t, 'job-never', async () => TXID, [async () => { throw refusedForGood(); }], { getChainInfo: async () => ({ blockHeight: height }) });
+  const heard = [];
+  let isFull = false;
+  r.state.emitEvent = (type, data) => { heard.push([type, data]); };
   const { getTransaction } = r.state.chainSource;
   r.state.chainSource = { ...r.state.chainSource, getHeight: async () => height, isUnspent: async () => true, getTransaction: async (txid) => (txid === TXID ? null : getTransaction(txid)) };
   r.is = IN_A_BLOCK;
@@ -363,10 +366,19 @@ test('its block was replaced, and no other one can have it any more: that is sai
   r.is = null;
   await r.round();
   assert.deepEqual([r.sentAgain.length, r.listed().state], [1, 'on_its_way'], 'a block too early');
+  assert.deepEqual(heard, []);
   height = LAST + 10;
+  const { renameSync } = fs;
+  t.mock.method(fs, 'renameSync', (from, to) => { if (isFull && String(to).endsWith('.kept.json')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); return renameSync(from, to); });
+  isFull = true;
+  await r.round();
+  assert.deepEqual([r.listed().state, heard], ['on_its_way', []], 'it couldn\'t be noted, so the next round finds it out again');
+  isFull = false;
   for (let round = 0; round < 2; round++) {
     await r.round();
     assert.deepEqual([r.signed, r.sentAgain.length, r.isRefunded(), r.isOwed(), [...keptCoins()]], [1, 1, true, false, []], r.said);
+    assert.deepEqual(heard.map(([type, { jobId, agentId, amount, buyerAddress }]) => [type, jobId, agentId, amount, buyerAddress]), [['refund.needs_review', 'job-never', 'agent-1', 1, 'iBuyerTest']], 'once');
+    assert.match(heard[0][1].reason, /First look on the chain whether the buyer has the money/);
     assert.match(r.said, /no other one can have it any more\. First look on the chain whether the buyer has the money\. If not, pay them yourself[^]*j41-dispatcher refunds report job-never <txid>/);
     assert.doesNotMatch(r.said, /buyer has nothing/, 'nobody here looked');
   }

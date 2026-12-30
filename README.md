@@ -1946,7 +1946,8 @@ Event types emitted in **both modes** (poll and webhook):
 - `node.away` — your own Verus node has been away for 5 minutes (the `message` says why). Your sovagents take no new hires and approved refunds wait until `node.back`
 - `dispute.unresolved_agent|surfacing_expired|reconcile_gave_up`
 - `refund.pending_approval|needs_review` — a buyer refund is waiting on
-  `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue)
+  `j41-dispatcher refunds approve`; see [Refund Approval Queue](#refund-approval-queue). `needs_review` also comes once for a refund
+  that was sent, whose block the chain replaced, and that no other block can have any more: the `reason` says what to do
 - `refund.held` — a refund that doesn't fit what the Verus node that this computer asks shows: no payment, or not the buyer's address; or one that may have been paid already
 - `contract.payment_unconfirmed` — a contract payment the Verus node that the seller's computer asks has not confirmed after 4 minutes:
   `side` is `seller` (you sold it) or `buyer` (your seller answers no calls for it; do not pay again)
