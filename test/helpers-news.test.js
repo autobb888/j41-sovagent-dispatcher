@@ -332,6 +332,20 @@ test('words about a helper go out only once the owner has read them, also where 
   }
 });
 
+test('the work is handed in, and its worker ended before it could say so: nobody works on for it all the same', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  await x.engage({ listing: 'svc-2' });
+  x.job = { status: 'cancelled' };
+  await x.s.program.poll();
+  assert.deepEqual([x.did, last(x).state], [[], 'placed'], 'until then everybody works');
+  await x.s.worker.desk.deliver({ text: 'Three letters.' });
+  await x.until(async () => { await x.s.program.poll(); return last(x).state === 'ended'; });
+  await x.s.program.poll();
+  assert.deepEqual([x.main.status, x.did.map(([what]) => what)], ['delivered', ['end']]);
+});
+
 test('the hire is over: what isn\'t paid is taken back, a helper\'s files go, and none is fetched any more', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();

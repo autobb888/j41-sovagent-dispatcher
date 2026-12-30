@@ -414,8 +414,15 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /** All that is new for this hire. A helper that can't be asked about now is asked about again, and doesn't hold up the hire. */
   async function news(sovagent, hire, put) {
     let isLater = false;
+    const { delivery, round } = hire.kept();
+    const isHandedIn = Boolean(delivery) && delivery.round === round?.no; // then nobody works on for it. Its worker asks for that itself, but may have ended before
+    const lookAt = async (note) => {
+      const p = calls.get(note.purchase);
+      if (isHandedIn && p) await letGo(hire, note, p);
+      await newsOf(hire, note, put);
+    };
     for (const note of notesOf(hire)) {
-      await newsOf(hire, note, put).catch((e) => { isLater = true; log(`[Helpers] ${hire.jobId}, helper ${note.no}: ${e.code ?? e.name}. It is asked about again.`); });
+      await lookAt(note).catch((e) => { isLater = true; log(`[Helpers] ${hire.jobId}, helper ${note.no}: ${e.code ?? e.name}. It is asked about again.`); });
     }
     if (isLater) setTimer(() => hiresOf(sovagent)?.seller.heard(hire.jobId), AGAIN_MS).unref?.();
   }
