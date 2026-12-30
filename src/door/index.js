@@ -378,14 +378,21 @@ function createDoor({
     for (const p of book.open()) {
       if (p.lateSince && now() - Date.parse(p.lateSince) >= OWED_MS) { move(p.id, { state: 'ended', reason: 'refund_waits' }); continue; }
       if (p.state === 'pending_approval' && now() >= Date.parse(p.expiresAt)) expire(p);
-      const left = p.state === 'delivered' && p.reviewUntil ? Date.parse(p.reviewUntil) - now() : Infinity;
-      const all = Date.parse(p.reviewUntil) - Date.parse(p.updatedAt);
-      if (left > 0 && left <= Math.min(Math.max(all / 4, REVIEW_NOTICE.least), REVIEW_NOTICE.most) && p.closingTold !== p.reviewUntil) tellClosing(p);
+      const left = isAtReview(p) ? Date.parse(p.reviewUntil) - now() : Infinity;
+      const all = Date.parse(p.reviewUntil) - Date.parse(p.notHereSince ?? p.updatedAt);
+      if (left > 0 && left <= Math.min(Math.max(all / 4, REVIEW_NOTICE.least), REVIEW_NOTICE.most)) tellClosing(p);
     }
     reviews.tidy();
     files.sweep((p) => { if (isLikeData(p.kind)) data?.forget(p); });
   }
-  function tellClosing(p) { tell(book.change(p.id, { closingTold: p.reviewUntil }), 'purchase.review_closing'); }
+  /** The time to complain runs: the work is here, or Junction41 has it as delivered and it couldn't be checked or fetched yet. */
+  const isAtReview = (p) => Boolean(p.reviewUntil) && !isOver(p.state) && (p.state === 'delivered' || Boolean(p.notHereSince));
+  /** Once for each such time. */
+  function tellClosing(p) {
+    if (p.closingTold === p.reviewUntil) return;
+    tell(book.change(p.id, { closingTold: p.reviewUntil }), 'purchase.review_closing');
+    if (p.notHereSince) log(`[Door] ${p.id}: the work is delivered, and it isn't here (${p.cause}). After ${p.reviewUntil} it counts as accepted, and it is too late to complain. What can be done: j41-dispatcher attention`);
+  }
 
   // ── the owner ───────────────────────────────────────────────────────────────────────────────────────────────────
   function must(id) {
@@ -618,7 +625,7 @@ function createDoor({
     /** News of a job of one of its buyers: it is looked at now. `type`: Junction41's event, where it was one. */
     heard(jobId, type = null) {
       const p = follower.heard(String(jobId));
-      if (p && type === 'job.review_closing' && p.state === 'delivered' && p.closingTold !== p.reviewUntil) tellClosing(p);
+      if (p && type === 'job.review_closing' && isAtReview(p)) tellClosing(p);
       return Boolean(p);
     },
     tidy,

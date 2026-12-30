@@ -12,7 +12,8 @@ const WORDS = {
 
 function lineOf(p) {
   const why = p.reason ? `, ${u(p.reason)}${p.cause ? ` (${u(p.cause)})` : ''}` : '';
-  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.datasetId ? `${u(p.kind)} ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${WORDS[p.state] ?? u(p.state)}${why}`, p.warning)}`;
+  const is = p.state === 'working' && p.kind === 'agent' && p.reviewUntil ? 'delivered, and not here yet' : WORDS[p.state] ?? u(p.state);
+  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.datasetId ? `${u(p.kind)} ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${is}${why}`, p.warning)}`;
 }
 
 const REVIEW = { waiting: 'waits for your yes: j41-dispatcher approvals', sending: 'isn\'t with Junction41 yet, and is sent again by itself', sent: 'is with Junction41', refused: 'you said no', not_possible: 'wasn\'t taken, and there can\'t be one any more' };

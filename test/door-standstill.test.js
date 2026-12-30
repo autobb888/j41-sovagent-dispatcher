@@ -8,6 +8,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { runFiles } = require('../src/buy/files-run');
 const { runPurchasesCommand } = require('../src/door/command');
+const { idOf } = require('../src/door/book');
+const { createDoor } = require('../src/door');
 const { createWork } = require('../src/door/work');
 const { createRuleSpend } = require('../src/harness-buylist');
 const attention = require('../src/lists/attention');
@@ -125,7 +127,7 @@ for (const [what, begins, ends, cause] of [
   ['Junction41 doesn\'t hand out its message', (x) => { x.front = ({ at }) => (/^GET .*\/frames/.test(at) ? 'cut' : undefined); }, (x) => { x.front = null; }, 'NO_CONNECTION'],
   ['Junction41 doesn\'t hand out its files', (x) => { x.front = ({ at }) => (/^GET .*\/sealed-files\//.test(at) ? { status: 503, code: 'DOWN' } : undefined); }, (x) => { x.front = null; }, null],
 ]) {
-  test(`the work is delivered while ${what}: the purchase stays with the seller, is no matter for the owner, and goes on once that is over`, async (t) => {
+  test(`the work is delivered while ${what}: the purchase stays with the seller, its owner reads until when they can complain, and it goes on once that is over`, async (t) => {
     const x = await createDoorScene(t);
     await x.open();
     const { id, jobId, isDelivered } = await deliveredWhile(x, () => begins(x));
@@ -133,11 +135,11 @@ for (const [what, begins, ends, cause] of [
     let p = null;
     await x.until(async () => { p = await x.get(id); states.add(p.state); return isDelivered() && (cause ? p.cause === cause : Boolean(p.cause)); }, () => JSON.stringify(p));
     assert.deepEqual([[...states], p.state, p.reason, p.files, p.next.includes('accept')], [['working'], 'working', null, [], false]);
-    assert.deepEqual(await listed(x, id), [], 'nobody has to do anything yet');
-
-    await wasLongAgo(x, id, (is) => ({ stuck: { since: ago(31), why: is.cause } }));
-    await x.until(async () => (await listed(x, id)).length > 0, () => 'half an hour later its owner knows nothing of it');
-    assert.match((await listed(x, id))[0].text, /doesn't get on/);
+    // Junction41 has it as delivered, so the time to complain runs: its owner reads that at once, and until when.
+    await x.until(async () => Boolean((await x.get(id)).reviewUntil), () => 'nobody knows until when');
+    const [row, ...more] = await listed(x, id);
+    assert.deepEqual([more.length, row.until, row.amount], [0, (await x.get(id)).reviewUntil, '1.05000000']);
+    assert.match(row.text, /is delivered, and it isn't here yet.*It is tried again\. After this time it counts as accepted.*j41-dispatcher dispute one [-0-9a-f]+ --reason/);
 
     ends(x);
     x.tells('job.delivered', jobId); // news of it is looked at when it comes, however long the wait is by now
@@ -146,6 +148,62 @@ for (const [what, begins, ends, cause] of [
     await x.until(async () => (await listed(x, id)).length === 0, () => 'its owner still reads of it'); // once that look is over
   });
 }
+
+test('its program can complain while the work can\'t be checked here, for the time to do so runs', async (t) => {
+  const x = await createDoorScene(t);
+  await x.open();
+  const { id, jobId, isDelivered } = await deliveredWhile(x, () => { x.nodeIsDown = true; });
+  let p = null;
+  await x.until(async () => { p = await x.get(id); return isDelivered() && p.cause === 'DELIVERY_UNCHECKED' && p.reviewUntil; }, () => JSON.stringify(p));
+  assert.deepEqual([p.state, p.next], ['working', ['messages', 'dispute']]);
+  assert.equal((await x.call(`POST /v1/harness/purchases/${id}/accept`)).code, 'wrong_state', 'what nobody has seen isn\'t accepted');
+  await x.does(`POST /v1/harness/purchases/${id}/dispute`, { text: 'I can\'t see any work.' });
+  p = await x.goesTo(id, 'disputed');
+  assert.deepEqual([x.j41.jobs.get(jobId).status, p.next.includes('withdraw')], ['disputed', true]);
+});
+
+test('the time to complain is nearly over, and the work isn\'t here: its program and its owner hear of it once, as they do of work that is here', (t) => {
+  let time = Date.parse('2026-12-30T12:00:00Z');
+  const at = (minutes) => new Date(Date.parse('2026-12-30T12:00:00Z') + minutes * 60_000).toISOString();
+  const [told, log] = [[], []];
+  const it = createDoor({
+    dir: folder(t), buylists: null, ruleSpend: null, registry: null, buyerAgentOf: () => 'one', harnessRevoked: () => false, audit: () => {}, emit: (type, { purchaseId, state }) => told.push([type, purchaseId, state]), tools: {}, payMore: null, paymentOnFile: null,
+    log: (l) => log.push(l), now: () => time,
+  });
+  t.after(() => it.stop());
+  const of = (key, more) => it.book.create({ id: idOf('h1', key), harnessId: 'h1', kind: 'agent', todo: 'follow', files: [], paid: [], asks: [], delivery: null, buyerAgent: 'one', jobId: `job-${key}`, reviewUntil: at(400), ...more }).id;
+  const [waits, disk, here] = [of('waits', { state: 'working', cause: 'DELIVERY_UNCHECKED', notHereSince: at(0) }), of('disk', { state: 'needs_owner', reason: 'files_dont_fit', notHereSince: at(0) }), of('here', { state: 'delivered' })];
+  of('works', { state: 'working', reviewUntil: null });
+  of('again', { state: 'working', kind: 'data' }); // the seller sends the data a second time, and the time is that of the first
+  of('disputed', { state: 'disputed' });
+  const minute = (n) => { time = Date.parse(at(n)); for (const id of [waits, disk]) it.book.change(id, { cause: 'DELIVERY_UNCHECKED' }); it.tidy(); }; // it is looked at again and again in between
+  minute(299);
+  assert.deepEqual(told, [], 'a quarter of the time is still to come');
+  minute(301);
+  minute(302);
+  assert.deepEqual(told.map(([type, id, state]) => [type, id, state]).sort(), [[waits, 'working'], [disk, 'needs_owner'], [here, 'delivered']].map(([id, state]) => ['purchase.review_closing', id, state]).sort());
+  assert.deepEqual(log.filter((l) => l.includes(waits)).length, 1);
+  assert.match(log.find((l) => l.includes(waits)), /delivered.*isn't here.*2026-12-30T18:40:00\.000Z.*accepted.*j41-dispatcher attention/);
+  assert.equal(log.some((l) => l.includes(here)), false);
+
+  // Junction41 says it too, where it does so earlier.
+  const soon = of('soon', { state: 'working', cause: 'NO_CONNECTION', notHereSince: at(302), reviewUntil: at(2000) });
+  told.length = 0;
+  it.heard('job-soon', 'job.review_closing');
+  it.heard('job-soon', 'job.review_closing');
+  assert.deepEqual(told, [['purchase.review_closing', soon, 'working']]);
+});
+
+test('the owner\'s list says of work that isn\'t here until when they can complain, and what happens then', async (t) => {
+  const offer = { sellerName: 'shop@', total: '1.05000000', currency: 'VRSCTEST' };
+  const until = ago(-600);
+  const of = (id, more) => ({ id, kind: 'agent', seller: 'iSeller', offer, buyerAgent: 'one', jobId: `job-${id}`, maxTotal: '2.00000000', spent: '1.05000000', paid: [{ what: 'price', amount: '1.05000000', txid: 'ab' }], asks: [], updatedAt: ago(1), reviewUntil: until, ...more });
+  const all = [of('waits', { state: 'working', cause: 'HIRE_FILE_WAITS', notHereSince: ago(1) }), of('disk', { state: 'needs_owner', reason: 'files_dont_fit', cause: 'ENOSPC', notHereSince: ago(1) }), of('here', { state: 'delivered' }), of('works', { state: 'working', reviewUntil: null }), of('complained', { state: 'disputed', cause: 'NO_CONNECTION', notHereSince: ago(1), reviewUntil: null })];
+  const { items } = await attention.collect({ dir: folder(t), running: { book: () => ({ list: () => all, damaged: () => [] }), held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
+  assert.deepEqual(items.map((i) => [i.id, i.until]).sort(), [['disk', until], ['waits', until]]);
+  for (const { id, text } of items) assert.match(text, new RegExp(`After this time it counts as accepted, and it is too late to complain\\. To complain before: j41-dispatcher dispute one job-${id} --reason`));
+  assert.match(items.find((i) => i.id === 'disk').text, /can't go on: the disk is full/);
+});
 
 /** One look at a purchase whose work was delivered, and whose files don't come for this reason: [state, reason, cause, again], and all that is noted. */
 async function looksWith(no, p = {}, job = {}, now = Date.now) {
