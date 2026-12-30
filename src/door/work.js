@@ -262,13 +262,14 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     p = noteByHand(p);
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
     const redo = is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()), isOwners: await hire.isOwners(p.complaint) }; // on whose complaint they do it again
-    let next = { lateSince: null, notHereSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
+    let next = { lateSince: null, notHereSince: null, heldMessage: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
     // No news comes when the seller's time is over, and it may begin with a payment.
     let again = !next.redo || next.redo.isOver ? undefined : next.redo.from === null ? HOUR_AGAIN_MS : Math.min(DAY_MS, Math.max(0, Date.parse(next.redo.from) - now()) + 500);
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
       const no = is.delivery.code ? is.delivery : await saveFiles(p, is.delivery, hire);
       if (no) {
         next.notHereSince = p.notHereSince ?? new Date(now()).toISOString();
+        if (no.code === 'SOVGUARD_NOT_CHECKED') next.heldMessage = no.held ?? null; // what its owner can let through
         const isWaiting = isLater(no); // that says nothing about the work, and it isn't its owner's to mend
         // It isn't the program's to accept before its files are here.
         next = { ...next, ...(next.state === 'delivered' ? { state: isWaiting ? 'working' : 'needs_owner' } : {}), reason: isWaiting ? next.reason : reasonOf(no), cause: no.code };

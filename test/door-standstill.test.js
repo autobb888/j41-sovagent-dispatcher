@@ -17,6 +17,7 @@ const { createReading } = require('../src/sealed-hires/buyer-read');
 const { HireError } = require('../src/sealed-hires/errors');
 const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene } = require('./helpers/door-scene');
+const { madeUpSovguard } = require('./helpers/made-up-sovguard');
 
 const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 const folder = (t) => {
@@ -203,6 +204,48 @@ test('the owner\'s list says of work that isn\'t here until when they can compla
   assert.deepEqual(items.map((i) => [i.id, i.until]).sort(), [['disk', until], ['waits', until]]);
   for (const { id, text } of items) assert.match(text, new RegExp(`After this time it counts as accepted, and it is too late to complain\\. To complain before: j41-dispatcher dispute one job-${id} --reason`));
   assert.match(items.find((i) => i.id === 'disk').text, /can't go on: the disk is full/);
+});
+
+test('the owner\'s list says in words why work isn\'t here: at once, and after half an hour where no time runs', async (t) => {
+  const number = 'ab'.repeat(32);
+  const of = (id, more) => ({ id, kind: 'agent', seller: 'iSeller', offer: { sellerName: 'shop@' }, buyerAgent: 'one', jobId: `job-${id}`, state: 'working', spent: '1.05000000', paid: [{ what: 'price', amount: '1.05000000', txid: 'ab' }], asks: [], updatedAt: ago(1), notHereSince: ago(31), reviewUntil: ago(-600), ...more });
+  const slow = (why) => ({ cause: why, reviewUntil: null, stuck: { since: ago(31), why } });
+  const all = [
+    of('node', { cause: 'DELIVERY_UNCHECKED' }), of('guard', { cause: 'SOVGUARD_NOT_CHECKED', heldMessage: number }), of('line', { cause: 'NO_CONNECTION' }), of('other', { cause: 'HIRE_BUSY' }),
+    of('node-slow', slow('DELIVERY_UNCHECKED')), of('guard-slow', { ...slow('SOVGUARD_NOT_CHECKED'), heldMessage: number }),
+  ];
+  const { items } = await attention.collect({ dir: folder(t), running: { book: () => ({ list: () => all, damaged: () => [] }), held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
+  const by = Object.fromEntries(items.map((i) => [i.id, i]));
+  for (const id of ['node', 'node-slow']) assert.match(by[id].text, /your Verus node doesn't answer, or isn't as far as the chain yet/);
+  for (const id of ['guard', 'guard-slow']) {
+    assert.match(by[id].text, /SovGuard doesn't answer/);
+    assert.equal(by[id].do, `j41-dispatcher sealed allow job-${id} --agent one --message ${number}`);
+  }
+  assert.match(by.line.text, /Junction41 doesn't answer/);
+  assert.match(by.other.text, /HIRE_BUSY/, 'what has no sentence keeps its code');
+  assert.equal(items.filter((i) => /_/.test(i.text)).length, 1);
+  assert.equal(by.node.do, 'j41-dispatcher purchases show node');
+});
+
+test('SovGuard doesn\'t answer while the work is delivered: the command in the owner\'s list lets it through, message by message and file by file', async (t) => {
+  const guard = await madeUpSovguard(t);
+  const x = await createDoorScene(t, { toml: guard.toml(`selling = "off"\nbuying = "${guard.address}"\non_down = "hold"`) });
+  await x.open();
+  const { id, jobId, isDelivered } = await deliveredWhile(x, () => { guard.isDown = true; });
+  const done = new Set();
+  const row = async () => (await listed(x, id))[0] ?? null;
+  while ((await x.get(id)).state !== 'delivered') {
+    let is = null;
+    await x.until(async () => { is = await row(); return (isDelivered() && is && !done.has(is.do)) || (await x.get(id)).state === 'delivered'; }, () => JSON.stringify([is, [...done]]));
+    if (!is) break;
+    assert.match(is.do, new RegExp(`^j41-dispatcher sealed allow ${jobId} --agent one --message [0-9a-f]+$`), JSON.stringify(is));
+    done.add(is.do);
+    const { status, stderr } = await x.run(is.do.split(' ').slice(1), { typed: '' });
+    assert.equal(status, 0, stderr);
+    x.tells('job.delivered', jobId);
+  }
+  const p = await x.get(id);
+  assert.deepEqual([p.state, p.files.length, done.size, guard.isDown], ['delivered', 3, 4, true], [...done].join('\n'));
 });
 
 /** One look at a purchase whose work was delivered, and whose files don't come for this reason: [state, reason, cause, again], and all that is noted. */
