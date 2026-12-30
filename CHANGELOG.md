@@ -17,6 +17,7 @@ Fixes only.
 - **`wallet show` of a name that only buys** says first which address pays, that the coins for buying go there, and what its other address is for. It says nothing of earnings or of a sweep any more.
 - **`ctl history` lists the hires that were sold sealed,** with number, sovagent, buyer, state and day, and none of their words. Before it showed none of them.
 - **`allowlist add` only takes a buyer that there is.** A name that nobody has fits no order. It is refused now, and so is one that couldn't be asked about. It is asked of your own Verus node.
+- **`hire --request-id` with a number that has an order already** says "Nothing is ordered again", and asks only for what is left to pay. If nothing is left, it asks nothing.
 
 ## 3.1.0 (30 December 2026)
 

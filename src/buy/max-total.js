@@ -15,6 +15,12 @@ const coins = (n) => `${n / 100000000n}.${(n % 100000000n).toString().padStart(8
 const withFee = (price) => sats(price) + feeOf(sats(price));
 const sumOf = (outputs) => outputs.reduce((sum, { amount }) => sum + sats(amount), 0n);
 
+/** What a payment costs, in the words of the question about it: the sum, and its two parts where Junction41's fee is in it. */
+function withItsFee([seller, fee]) {
+  const [price, more] = [sats(seller.amount), fee ? sats(fee.amount) : 0n];
+  return more ? `${coins(price + more)} (${coins(price)} to the seller, and a fee of ${coins(more)})` : coins(price);
+}
+
 /** Why nothing is bought at this total, as {code, message, total}, or null. `most`: as the buyer gave it, undefined for no limit. */
 function whyOver(total, most, currency) {
   if (most === undefined || most === null) return null;
@@ -24,4 +30,4 @@ function whyOver(total, most, currency) {
   return { code: 'OVER_MAX_TOTAL', message: `This costs ${coins(total)} ${currency} with Junction41's fee, and you want to pay ${coins(limit)} at most.`, total: coins(total) };
 }
 
-module.exports = { sats, coins, withFee, sumOf, whyOver };
+module.exports = { sats, coins, withFee, sumOf, withItsFee, whyOver };

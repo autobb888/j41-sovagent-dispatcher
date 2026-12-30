@@ -13,7 +13,7 @@ const { payeeOf } = require('../seller-address');
 const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { end, ending, isUnwatched } = require('./ending');
-const { sumOf, whyOver } = require('./max-total');
+const { sumOf, whyOver, withItsFee } = require('./max-total');
 
 const LOOK_AGAIN_MS = 5000;
 
@@ -146,10 +146,7 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   const about = tools.warnings.aboutSeller(say);
   await about.tell(payee.who, undefined, payee.runBy);
   if (!options.yes) {
-    const coins = (n) => n.toFixed(8).replace(/\.?0+$/, '');
-    const [price, fee = 0] = outputs.map((o) => o.amount);
-    const amountText = fee ? `${coins(price + fee)} (${coins(price)} to the seller, and a fee of ${coins(fee)})` : coins(price);
-    const ok = await ask({ amountText, pay: true, to: payee.text, undone: 'nothing was paid' });
+    const ok = await ask({ amountText: withItsFee(outputs), pay: true, to: payee.text, undone: 'nothing was paid' });
     if (!ok) return { ok: false, code: 'CANCELLED', message: 'Cancelled.' };
   }
   payee.keep();

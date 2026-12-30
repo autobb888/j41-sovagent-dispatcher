@@ -22,7 +22,7 @@ const { untrusted } = require('../untrusted');
 const { runByWith, runnerLines } = require('../warning-mark');
 const { readersLine } = require('../who-can-read');
 const { LATER_CODES, end, isEnd, ending, isUnwatched } = require('./ending');
-const { withFee, sumOf, whyOver } = require('./max-total');
+const { withFee, sumOf, whyOver, withItsFee } = require('./max-total');
 const { payDataOrder } = require('./pay-run');
 
 /** So long it waits for the seller of a sealed hire before it pays. */
@@ -354,7 +354,10 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (wasNamed) await about.tell(sellerVerusId, await noted());
     else await sayTerms();
     say(`  Amount: ${amount} ${options.currency}`);
-    say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
+    // With this --request-id there is a hire already: it isn't ordered again, and what is left is its payment. That is asked about once it is looked at.
+    const orderedBefore = (isReadableAgain ? !datasetHire && requests.read(options.requestId).jobId : sealedPlan?.isAgain && sealedPlan.jobId) || null;
+    if (orderedBefore) say(`  Order:  ${orderedBefore}, made with this --request-id before. Nothing is ordered again.`);
+    else say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
     say('');
 
     // Gate spend BEFORE createJob. 2.37.2 ran planHirePayment after mint, so
@@ -390,14 +393,14 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       }
     }
 
+    let isAgreed = !!options.yes; // to the order, and with --pay to its payment
+    const to = !typed.ok ? null : options.pay && runBy ? `${runBy.ownerName} (${runBy.owner}), who owns ${shownIdentity(typed)}` : shownIdentity(typed);
     const agree = async () => {
       if (options.yes) return;
-      const ok = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to: !typed.ok ? null : options.pay && runBy ? `${runBy.ownerName} (${runBy.owner}), who owns ${shownIdentity(typed)}` : shownIdentity(typed) });
-      if (!ok) {
-        end({ ok: false, code: 'CANCELLED', message: 'Cancelled.' });
-      }
+      isAgreed = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to });
+      if (!isAgreed) end({ ok: false, code: 'CANCELLED', message: 'Cancelled.' });
     };
-    await agree();
+    if (!orderedBefore) await agree();
 
     noteOrder(agent.client, at, { buyer: keys.iAddress });
     if (sealedPlan?.isAgain) knownOrder(at, sealedPlan.jobId);
@@ -507,6 +510,9 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       // limits (1000 VRSC a payment, 3 for a job, so many in an hour) aren't for a person who reads the price and says yes.
       const autonomous = isUnwatched(options);
       assertPaysJobAddress(outputs, job);
+      if (!isAgreed && !await ask({ amountText: withItsFee(outputs), pay: true, to, ordered: job.id, undone: 'nothing was paid' })) {
+        end({ ...at, ok: false, code: 'CANCELLED', message: `Cancelled. Nothing was paid. ${job.id} is ordered still, and can be paid with: j41-dispatcher pay ${buyerAgentId} ${job.id}` });
+      }
       let takeBack = () => {};
       if (!autonomous) takeBack = permitFor(agent, { by: 'typed', purpose: 'hire', outputs });
       else {
@@ -578,6 +584,10 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         say('   The next payment from this wallet goes out once this one has arrived: a minute or two.');
         say('   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.');
       }
+    } else if (isAgain && jobAlreadyPaid(job)) {
+      say('   It is paid already.');
+    } else if (isAgain && whyNotPayable(job)) {
+      say(`   ${whyNotPayable(job).message}`);
     } else {
       say(`   Pay later: j41-dispatcher pay ${buyerAgentId} ${job.id} [--yes]`);
       say('   or from the website. Seller cannot start work until payment verifies.');

@@ -5905,7 +5905,8 @@ program
   }));
 
 /** Asks for a y on stdin. Null if nobody answers, because it is closed: there is no terminal, or somebody pressed Ctrl-C or Ctrl-D. */
-function confirmHire({ amountText, pay, to = null, undone }) {
+function confirmHire({ amountText, pay, to = null, ordered = null, undone }) {
+  if (ordered) return askYes(`${ordered} is ordered, and not paid yet. Pay it now: ${amountText}${to ? ` to ${to}` : ''}? This spends the buyer's wallet. (y/N) `, { undone });
   return askYes(pay
     ? `Broadcast dual payment of ${amountText}${to ? ` to ${to}` : ''}? This spends the buyer's wallet. (y/N) `
     : `Create this job for ${amountText}${to ? ` with ${to}` : ''} without paying yet? (y/N) `, { undone });
