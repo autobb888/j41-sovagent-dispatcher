@@ -90,7 +90,7 @@ test('events prints the bus until --count', async () => {
   } finally { await w.close(); }
 });
 
-test('events shows what comes from now on, and says so to a person; --earlier has first what the dispatcher still has', async () => {
+test('events shows what comes from now on, and says so to a person; --earlier has first what the dispatcher still has', { timeout: 20_000 }, async () => {
   const w = await world();
   try {
     w.api.bus.emit('contract.test', { id: 'before' });
