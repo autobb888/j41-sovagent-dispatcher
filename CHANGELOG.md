@@ -6,8 +6,13 @@ Fixes only.
 
 **Buying for a program**
 
-- **Work that was delivered while your Verus node or Junction41 doesn't answer stays `working`,** and is looked at again a moment later. Until now the purchase went to `needs_owner` with the reason `error`, for ten minutes if it was
-  the node, though nothing was wrong with the work and you had nothing to do. If it stays so for half an hour, your list says so (`j41-dispatcher attention`).
+- **Work that was delivered while your Verus node, Junction41 or SovGuard doesn't answer stays `working`** and is tried again by itself: at first after 20 seconds, then ever more rarely, at least every ten minutes, or when Junction41 says.
+  Until now the purchase went to `needs_owner` with the reason `error`, though nothing was wrong with the work.
+- **The time to complain runs all the same, and now you read that at once.** Junction41 counts such work as delivered, and after that time as accepted. `j41-dispatcher attention` names the purchase with the time until which you can complain, and the
+  command for it. The notice that this time is nearly over (`purchase.review_closing`) comes for it too. Your program can complain as well: `dispute` works in this state, and `reviewUntil` says until when.
+- **If it is accepted that way before its files are here, they are still fetched.** The purchase becomes `completed` once they are here. Until now they weren't asked for again, though they were paid.
+- **`attention` says in words what is in the way:** your Verus node doesn't answer, Junction41 doesn't answer, or SovGuard doesn't. For SovGuard it has the command that lets the work through without its look.
+- **Work that the seller does again** isn't in `attention` any more as a purchase that "doesn't get on" while they still have time for it.
 
 ## 3.0.1 (30 December 2026)
 
