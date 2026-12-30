@@ -23,7 +23,9 @@ async function lookAtRefund({ txid, to, amount, coin, taken }, source) {
   const no = (why, then = '', more = {}) => Object.assign(new Error(`${why}. Nothing was noted.${then && ` ${then}`}`), more);
   const NAME_ONE = 'Name one that does, as rpc_url under [chain] in config.toml, then run this again';
   if (!isOwn(coin)) throw no(`This refund is ${untrusted(amount, 40)} ${untrusted(coin, 60)}, and only payments in the chain's own coin can be looked at here`);
-  if (source.describe().state === 'not_configured') throw no(`No Verus node is named that could look whether ${txid} is this refund`, NAME_ONE);
+  const { state, reason } = source.describe();
+  if (state === 'not_configured') throw no(`No Verus node is named that could look whether ${txid} is this refund`, NAME_ONE);
+  if (state === 'refused') throw no(`Whether ${txid} is this refund can't be seen: ${reason}`, 'Mend that in config.toml, then run this again');
   const node = nodeCalled(source);
   let tx;
   try { tx = await source.getTransaction(txid); } catch (e) {

@@ -14446,8 +14446,9 @@ function noteKept({ jobId, rawhex }, more) {
 }
 
 function noteBlockAgain(is) {
-  noteKept(is, { goneAt: undefined, isOver: undefined, spentAt: undefined, isTold: undefined });
+  if (!noteKept(is, { goneAt: undefined, isOver: undefined, spentAt: undefined, isTold: undefined })) return false;
   console.log(`  [refund] ✅ ${refundKeyShort(is.jobId)}: a block has ${is.txid} again.`);
+  return true;
 }
 
 /**
@@ -16055,8 +16056,10 @@ async function noteOwnIfMined(state, key, txid, entry, ledgerPath) {
     const seen = await depthOf(state, agentInfo, agent.client, txid);
     const { depth } = seen;
     if (is.goneAt) noteKeptDiffers(state, is, seen);
-    if (is.goneAt && depth > 0) { noteBlockAgain(is); return true; }
-    return depth === null ? null : false;
+    if (!(depth > 0)) return depth === null ? null : false;
+    if (is.goneAt) return noteBlockAgain(is) || 'unwritten';
+    if (!entry) return false;
+    return loadRefundedJobs().has(key) && !readRefundInflight(key) ? true : 'unwritten'; // a round may have noted it in the same moment
   } catch { return null; }
 }
 
@@ -16082,6 +16085,10 @@ async function refundsReport(state, key, txid, ledgerPath, { confirmPaid } = {})
   if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
   const { canStillPay, differsText, lostBlocks, txidIn } = require('./lists/refunds');
   const isMined = await noteOwnIfMined(state, key, txid, entry, ledgerPath);
+  if (isMined === 'unwritten') {
+    console.log(`[refunds] A block has ${txid}, so the buyer has this refund. That couldn't be noted here. Nothing is sent again. See whether the disk is full, and run this again.`);
+    return { recorded: false, queued: true };
+  }
   if (isMined) return { recorded: true };
   await noteIfOver(state, key);
   const lost = lostBlocks(DISPATCHER_DIR).find((is) => is.key === key);

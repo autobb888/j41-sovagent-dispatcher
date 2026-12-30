@@ -1024,6 +1024,7 @@ test('where nobody can look, nothing is noted, and it says what helps', async (t
     [{ describe: () => ({ state: 'not_configured' }) }, /No Verus node is named that could look.*rpc_url under \[chain\] in config\.toml/],
     [{ ...source, getTransaction: async () => { throw Object.assign(new Error('Method not found'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }, /shows no transactions.*rpc_url under \[chain\]/],
     [{ ...source, describe: () => ({ state: 'configured', isOwn: true }), getTransaction: async () => { throw new Error('it is behind'); } }, /doesn't answer.*j41-dispatcher node status/],
+    [require('../src/access-contract-keycheck').chainSourceFromConfig({ platform: { network: 'verustest' }, chain: { rpc_url: 'ftp://127.0.0.1' } }), /can't be seen: \[chain\] rpc_url .*Mend that in config\.toml, then run this again/],
   ]) {
     r.state.chainSource = is;
     await assert.rejects(() => cli.refundsReport(r.state, 'job-dark', theirs), (e) => words.test(e.message) && /Nothing was noted\./.test(e.message), String(words));
@@ -1075,6 +1076,61 @@ test('what was signed can\'t be kept for the time after its block: then it isn\'
   r.state._testAgentSession.client.broadcast = async (hex) => { r.sentAgain.push(hex); return { txid: TXID }; };
   await r.round();
   assert.deepEqual(r.sentAgain, [RAW]);
+});
+
+test('refunds report where a block has it, and that can\'t be written here: it says so, and not that no block has it', async (t) => {
+  const r = refund(t, 'job-full-2', async () => TXID, [async () => ({ txid: TXID })]);
+  r.is = WAITS;
+  await r.round();
+  const { renameSync } = fs;
+  let isFull = true;
+  t.mock.method(fs, 'renameSync', (from, to) => { if (isFull && String(to).endsWith('.kept.json')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); return renameSync(from, to); });
+  const words = new RegExp(`A block has ${TXID}, so the buyer has this refund\\. That couldn't be noted here\\. Nothing is sent again\\. See whether the disk is full, and run this again\\.`);
+  const report = () => { r.said = ''; return cli.refundsReport(r.state, 'job-full-2', TXID); };
+  r.is = IN_A_BLOCK;
+  assert.deepEqual(await report(), { recorded: false, queued: true });
+  assert.match(r.said, words);
+  assert.doesNotMatch(r.said, /no block has|isn't in a block/);
+  isFull = false;
+  assert.deepEqual(await report(), { recorded: true });
+  fs.writeFileSync(KEPT('job-full-2'), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT('job-full-2'), 'utf8')), goneAt: 1 }));
+  isFull = true;
+  assert.deepEqual(await report(), { recorded: false, queued: true });
+  assert.match(r.said, words);
+  assert.doesNotMatch(r.said, /again\\.\n.*no block has|a block has [0-9a-f]{64} again/);
+  isFull = false;
+  assert.deepEqual([await report(), r.listed()], [{ recorded: true }, undefined]);
+});
+
+test('refunds report of one that the queue doesn\'t have any more: it goes to Junction41 as before, although a block has it', async (t) => {
+  const r = refund(t, 'job-no-entry', async () => TXID, [async () => ({ txid: TXID })]);
+  r.is = WAITS;
+  await r.round();
+  fs.writeFileSync(path.join(DIR, 'refund-locks', 'job-no-entry.inflight.json'), JSON.stringify({ ...r.marker(), agentInfoId: 'agent-1' }));
+  cli.updatePendingRefunds((m) => { delete m['job-no-entry']; });
+  r.is = IN_A_BLOCK;
+  r.said = '';
+  await cli.refundsReport(r.state, 'job-no-entry', TXID).catch((e) => { r.said += e.message; });
+  assert.doesNotMatch(r.said, /couldn't be noted here/);
+});
+
+test('refunds report, and a round notes the same one in the same moment: it is noted, and nobody is told to look at the disk', async (t) => {
+  const r = refund(t, 'job-same-note', async () => TXID, [async () => ({ txid: TXID })]);
+  r.is = WAITS;
+  await r.round();
+  r.is = IN_A_BLOCK;
+  const { client } = r.state._testAgentSession;
+  const { getTxStatus } = client;
+  let isFirst = true;
+  client.getTxStatus = async (txid) => {
+    const is = await getTxStatus(txid);
+    if (isFirst) { isFirst = false; await cli.drainPendingRefunds(r.state); }
+    return is;
+  };
+  r.said = '';
+  assert.deepEqual(await cli.refundsReport(r.state, 'job-same-note', TXID), { recorded: true });
+  assert.doesNotMatch(r.said, /couldn't be noted here/);
+  assert.deepEqual([r.isRefunded(), r.told.length], [true, 1]);
 });
 
 test('one that the seller reports by hand is kept as well', async (t) => {
