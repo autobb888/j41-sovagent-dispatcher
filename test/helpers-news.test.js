@@ -107,6 +107,18 @@ test('the buyer was told, and then it wasn\'t hired: they read that too. Another
   assert.deepEqual((await chatOf(x)).slice(3), [['seller', `Helper 1 wasn't hired after all, and got nothing from me: ${WHO}.`]]);
 });
 
+test('where the buyer never heard of a helper, nobody tells them that it wasn\'t hired', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  const { say } = x.hire;
+  x.hire.say = async () => { throw new HireError('HIRE_KEYS_LOST_THERE'); };
+  await assert.rejects(x.host.tellBuyer(last(x)));
+  x.hire.say = say;
+  x.move(last(x).id, { state: 'refused', reason: 'offer_changed', todo: null });
+  await x.until(() => x.got().some((e) => e.state === 'refused'));
+  assert.deepEqual(await chatOf(x), []);
+});
+
 test('the worker hears how its helper stands, once for each change, and gets the files under names of ours', async (t) => {
   const x = await createHelpersScene(t);
   await x.engage();

@@ -174,7 +174,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   }
   /** They were told, and then nothing was ordered: they read that too. */
   async function takeBackWord(hire, note, p) {
-    if (!note.said || note.isUnsaid || p.jobId || calls.isOpen(p)) return;
+    if (!note.said || note.isUnsaid || p.jobId || calls.isOpen(p) || !await hire.said(`helper-${note.no}-said1`)) return;
     await hire.say({ id: `helper-${note.no}-none`, kind: 'chat', text: `Helper ${note.no} wasn't hired after all, and got nothing from me: ${note.who}.` });
     await hire.change((kept) => { kept.helpers[note.no - 1].isUnsaid = true; });
   }
