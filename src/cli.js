@@ -19221,6 +19221,8 @@ function agentContractWallet(state, agentInfo) {
     // One that only buys, and whose money still lies at the address of its key: it is on its way then, and the engine tries again, as for unconfirmed change.
     const later = await walletStamps(agentInfo.id, agent.client, { isOnce: true }).bring?.(Number(require('./buy/max-total').sumOf(outputs)));
     if (later) throw new Error(`Insufficient funds: ${later.message}`);
+    // Again, and right before it goes: bringing the money over took time.
+    assertContractOutputs(outputs);
     const takeBack = permitFor(agent, { by: 'gate', purpose: 'contract', outputs }); // access-contract-buyer.js has just asked it
     let txid;
     try { txid = await agent.sendMultiPayment(outputs); } finally { takeBack(); }
