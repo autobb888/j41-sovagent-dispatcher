@@ -26,6 +26,25 @@ test('one form: Junction41\'s words, also for a kind that nobody here knows, on 
   assert.deepEqual([marked('shop@', OWES), marked('shop@', null), marked('', OWES)], ['shop@  [!] Warning: Owes 1 buyer a refund since 20 December', 'shop@', '[!] Warning: Owes 1 buyer a refund since 20 December']);
 });
 
+test('where Junction41 gives a label, that stands in the place of the word "Warning", cleaned and short, and the text that it belongs to comes right behind it', () => {
+  const MANY = { kind: 'no_answer', times: 3, last: '2027-01-04', text: '3 buyers complained and got no answer, the last on 4 January', label: '3 complaints unanswered' };
+  assert.equal(markOf([MANY]), '[!] 3 complaints unanswered: 3 buyers complained and got no answer, the last on 4 January');
+  assert.equal(markOf([...OWES, MANY]), '[!] 3 complaints unanswered: 3 buyers complained and got no answer, the last on 4 January; Owes 1 buyer a refund since 20 December');
+  assert.equal(marked('shop@', [MANY]), `shop@  ${markOf([MANY])}`);
+  for (const label of [undefined, null, 3, {}, ['x'], '', '  ', '\u200b', '\u001b']) assert.equal(markOf([{ ...MANY, label }]), `[!] Warning: ${MANY.text}`, JSON.stringify(label));
+  assert.equal(markOf([{ text: '  ', label: 'x' }]), '', 'a label says nothing by itself');
+  const odd = markOf([{ text: 'b', label: `[!] ok\u001b[2J\n${'x'.repeat(500)}` }]);
+  assert.match(odd, /^\[!\] \(!\) ok \[2J x+\.\.\.: b$/);
+  assert.ok(odd.length < 80, odd);
+});
+
+test('the label also stands in what is read before a hire, and in its data', () => {
+  const { readBefore } = require('../src/terms-shown');
+  const { lines, terms } = readBefore({ service: { serviceType: 'agent' }, warning: [{ ...OWES[0], label: '3 complaints unanswered', sellerSays: 'My server was away.' }, OWES[0]] });
+  assert.deepEqual(lines.slice(0, 3), [`  [!] 3 complaints unanswered: ${OWES[0].text}`, '      The seller says: My server was away.', `  [!] Warning: ${OWES[0].text}`]);
+  assert.deepEqual(terms.warning, [{ text: OWES[0].text, sellerSays: 'My server was away.', label: '3 complaints unanswered' }, { text: OWES[0].text, sellerSays: null }]);
+});
+
 test('all accounts of a list are asked about at once, a hundred at most, and an answer holds for a minute', async () => {
   const w = world();
   const many = Array.from({ length: 250 }, (_, i) => iOf(i + 10));

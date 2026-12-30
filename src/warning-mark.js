@@ -1,7 +1,7 @@
 'use strict';
 /**
- * The mark of an account that Junction41 notes something about: `[!] Warning: <text>`, after its name, wherever that stands. The words are
- * Junction41's, also for a kind that this program doesn't know. It stops nothing and sorts nothing.
+ * The mark of an account that Junction41 notes something about: `[!] Warning: <text>`, or `[!] <label>: <text>` where Junction41 gives a label, after its
+ * name, wherever that stands. The words are Junction41's, also for a kind that this program doesn't know. It stops nothing and sorts nothing.
  *
  * `undefined` is another answer than null: Junction41 didn't say. Beside a name in a list that is left out; where somebody orders, pays
  * or decides they read NOT_SAID, and a program gets `warningUnknown: true`.
@@ -18,10 +18,14 @@ const KEPT_MS = 60_000;
 const WAIT_MS = 3000;
 const MOST_KEPT = 5000;
 
-/** `[!] Warning: …` for Junction41's `warning` ([{ kind, times, last, text }] or null), or nothing. */
+/** What Junction41 wants to see in the place of the word "Warning", for example how many complaints wait for an answer. */
+const labelIn = (w) => (typeof w.label === 'string' ? untrusted(w.label, 60).trim() : '');
+/** `[!] Warning: …` for Junction41's `warning` ([{ kind, times, last, text, label? }] or null), or nothing. Right behind a label comes the text that it belongs to. */
 function markOf(warning) {
-  const texts = (Array.isArray(warning) ? warning : []).map((w) => (typeof w?.text === 'string' ? untrusted(w.text, 500).trim() : '')).filter(Boolean);
-  return texts.length ? `[!] Warning: ${texts.join('; ')}` : '';
+  const all = (Array.isArray(warning) ? warning : []).map((w) => (typeof w?.text === 'string' ? { text: untrusted(w.text, 500).trim(), label: labelIn(w) } : {})).filter((w) => w.text);
+  const first = all.find((w) => w.label);
+  const texts = (first ? [first, ...all.filter((w) => w !== first)] : all).map((w) => w.text);
+  return texts.length ? `[!] ${first?.label ?? 'Warning'}: ${texts.join('; ')}` : '';
 }
 /** A name, or a line that ends with one, with the mark after it. */
 const marked = (name, warning) => [name, markOf(warning)].filter(Boolean).join('  ');

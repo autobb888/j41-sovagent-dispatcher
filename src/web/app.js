@@ -111,10 +111,13 @@
   const btn = (label, cls, data) => h('button', { type: 'button', class: cls, ...data }, label);
   const note = (t) => h('p', { class: 'note' }, t);
   const cell = (v) => h('td', null, fmt(v));
-  /** `[!] Warning: …`, as src/warning-mark.js says it, or null. */
+  /** `[!] Warning: …`, or Junction41's label in the place of that word, as src/warning-mark.js says it, or null. */
+  const labelIn = (w) => (typeof w.label === 'string' ? w.label.replace(/[\p{C}\p{DI}]/gu, '').trim() : '');
   const mark = (warning, before = '') => {
-    const texts = list(warning).map((w) => obj(w).text).filter((t) => typeof t === 'string' && t.trim());
-    return texts.length ? h('strong', { class: 'warn' }, `${before}[!] Warning: ${texts.map((t) => fmt(t, 500)).join('; ')}`) : null;
+    const all = list(warning).map(obj).filter((w) => typeof w.text === 'string' && w.text.trim());
+    const first = all.find(labelIn);
+    const texts = first ? [first, ...all.filter((w) => w !== first)] : all;
+    return all.length ? h('strong', { class: 'warn' }, `${before}[!] ${first ? fmt(labelIn(first), 60) : 'Warning'}: ${texts.map((w) => fmt(w.text, 500)).join('; ')}`) : null;
   };
   const NOT_SAID = 'Junction41 didn\'t say whether anything is noted about this seller.'; // as there
   /** An account in a table, with its mark. `warnings`: account → what is noted about it. */

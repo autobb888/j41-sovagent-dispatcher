@@ -14,8 +14,8 @@ const { markOf, NOT_SAID } = require('./warning-mark');
 const LONGEST = 500;
 const textOf = (v) => (typeof v === 'string' && v.trim() ? printableText(v, LONGEST) : null);
 
-/** Junction41's warnings about a seller, as { text, sellerSays }. Whatever else stands there isn't one. */
-const warningsOf = (warning) => (Array.isArray(warning) ? warning : []).map((w) => ({ text: textOf(w?.text), sellerSays: textOf(w?.sellerSays) })).filter((w) => w.text);
+/** Junction41's warnings about a seller, as { text, sellerSays, label? }. Whatever else stands there isn't one. */
+const warningsOf = (warning) => (Array.isArray(warning) ? warning : []).map((w) => ({ text: textOf(w?.text), sellerSays: textOf(w?.sellerSays), ...(textOf(w?.label) && { label: textOf(w.label) }) })).filter((w) => w.text);
 
 /**
  * @param {object} o

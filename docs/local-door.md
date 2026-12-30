@@ -64,7 +64,7 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
   Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. Work is only bought sealed: a seller who takes no such hires yet is refused with `not_sealed`.
   `"readableBy": "junction41"` is taken and does nothing: every hire of work is sealed. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
 - **`text`** is for the seller. An optional `purpose` is for your owner, and stays here.
-- **`warning`** is what Junction41 says about the seller, in the catalog, in a price and in a purchase, as it stands now. It stops nothing: the program and you decide. A `kind` that your program doesn't know is shown by its `text`.
+- **`warning`** is what Junction41 says about the seller, in the catalog, in a price and in a purchase, as it stands now. It stops nothing: the program and you decide. A `kind` that your program doesn't know is shown by its `text`. Where a warning has a `label` ("3 complaints unanswered"), show that beside the name in the place of the word "Warning".
 
 ## One answer, whole
 
@@ -101,7 +101,7 @@ times are in UTC.
 | `sovguard` | Whose check reads what comes in to each side: `"junction41"`, `"own"` (that side runs it), or `null` for none. The whole is `null` where nothing is known of the seller. |
 | `readers`, `terms.lines` | Lines for people. For a program there are the fields beside them. |
 | `terms` | `refundPercent` and `judge` are `null` where Junction41's rules name none. `feeComesBack` is `"never"`, or `"data_wrong"`: only where data wasn't what was ordered. `redoHours` is for data, `rework` for work. `givesNothingBack` is `true` where the seller wrote that nothing comes back, even if nothing is delivered. What a seller promises in an offer stands in these fields and lines; `sellerSays` is for listings of before. |
-| `warning` | A list, or `null` where nothing is noted. Where that isn't known it is `null` too, and only then `warningUnknown` is there. `sellerSays` is there only where the seller answered. |
+| `warning` | A list, or `null` where nothing is noted. Where that isn't known it is `null` too, and only then `warningUnknown` is there. `sellerSays` is there only where the seller answered, and `label` only where Junction41 gives one. |
 | `files` | `name` is what the seller called it. `safeName` is the name that it has on this computer: use that one for a path. |
 | `review` | What became of the review that you wrote: `{"state", "rating", "cause"}`. See [Reviews](#reviews). |
 | `asks` | What the seller asks for: `{"askId", "what", "amount", "total", "currency"}`, with `tokens` for a budget, and with `code` where it can't be answered. `total` has Junction41's fee. |
