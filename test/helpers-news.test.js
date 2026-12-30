@@ -5,6 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { MAX_FRAME_PLAINTEXT } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
+const { HireError } = require('../src/sealed-hires/errors');
 const { createHelpersScene, HELPER } = require('./helpers/helpers-scene');
 
 const last = (x) => x.purchases().at(-1);
@@ -12,6 +14,8 @@ const chatOf = async (x) => (await x.hire.history({ after: 0, limit: 100 })).ent
 
 const WHO = `words.agentplatform@ (${HELPER}), with its listing "Translations"`;
 const SAID = `I'm giving a part of this to helper 1: ${WHO}, for 1.05 VRSCTEST. I pay that, you don't.`;
+/** What `x.engage` gives to a helper, as its buyer reads it. */
+const TASK = 'To helper 1: Translate the second page.';
 /** What the buyer could read at Junction41 at the moment when the door wrote down that an order may be out. */
 function watchOrders(x) {
   const at = [];
@@ -20,15 +24,15 @@ function watchOrders(x) {
   return at;
 }
 
-test('before anything goes to a helper the buyer reads in the chat who it is and what it costs, once', async (t) => {
+test('before anything goes to a helper the buyer reads in the chat who it is, what it costs, and its whole task, once', async (t) => {
   const x = await createHelpersScene(t);
   const before = x.main.entries.filter((e) => e.frame).length;
   const at = watchOrders(x);
   x.pays = true;
   await x.engage();
   await x.until(() => at.length > 0);
-  assert.equal(at[0], before + 1, 'it stood at Junction41 before the order');
-  assert.deepEqual((await chatOf(x))[0], ['seller', SAID]);
+  assert.equal(at[0], before + 2, 'both stood at Junction41 before the order');
+  assert.deepEqual((await chatOf(x)).slice(0, 2), [['seller', SAID], ['seller', TASK]]);
 
   const y = await createHelpersScene(t);
   await y.engage();
@@ -37,7 +41,7 @@ test('before anything goes to a helper the buyer reads in the chat who it is and
   await y.delivered();
   y.move(last(y).id, { state: 'ended', reason: 'failed', todo: null });
   await y.until(() => y.got().some((e) => e.state === 'ended'));
-  assert.deepEqual(await chatOf(y), [['seller', SAID]], 'it got its part, so nobody says that it didn\'t');
+  assert.deepEqual(await chatOf(y), [['seller', SAID], ['seller', TASK]], 'it got its part, so nobody says that it didn\'t');
 });
 
 test('where the buyer can\'t be told, nothing goes to the helper. It is tried again, and then said once', async (t) => {
@@ -54,7 +58,18 @@ test('where the buyer can\'t be told, nothing goes to the helper. It is tried ag
   const now = watchOrders(x);
   x.door.start();
   await x.until(() => now.length > 0);
-  assert.deepEqual((await chatOf(x)).filter(([, text]) => text === SAID).length, 1);
+  assert.deepEqual((await chatOf(x)).filter(([, text]) => text === SAID || text === TASK).map(([, text]) => text), [SAID, TASK]);
+});
+
+test('where only the task itself can\'t be shown to the buyer, nothing goes to the helper either', async (t) => {
+  const x = await createHelpersScene(t);
+  const at = watchOrders(x);
+  let frames = 0;
+  x.s.j41.lie.answer = ({ method, path: to, stage }) => (stage === 'before' && method === 'POST' && to.endsWith('/frames') && (frames += 1) > 1 ? { status: 503, code: 'UNAVAILABLE' } : null);
+  x.pays = true;
+  await x.engage();
+  await x.until(() => last(x).stuck);
+  assert.deepEqual([frames > 1, at, Boolean(last(x).begun)], [true, [], false]);
 });
 
 test('the buyer reads who it is by its VerusID as the node has it, and its listing\'s name as somebody else\'s words', async (t) => {
@@ -75,7 +90,7 @@ test('the buyer reads who it is by its VerusID as the node has it, and its listi
 
   delete x.identities[HELPER];
   await assert.rejects(x.host.tellBuyer({ ...p, offer: { ...offer, total: '3.00000000' } }), (e) => e.laterMs !== undefined);
-  assert.equal((await chatOf(x)).length, 2, 'where the node can\'t say who it is nobody is told, and nothing goes there');
+  assert.equal((await chatOf(x)).length, 3, 'where the node can\'t say who it is nobody is told, and nothing goes there');
 });
 
 test('the buyer was told, and then it wasn\'t hired: they read that too. Another price by then is said anew', async (t) => {
@@ -83,13 +98,13 @@ test('the buyer was told, and then it wasn\'t hired: they read that too. Another
   await x.engage();
   await x.host.tellBuyer(last(x));
   await x.host.tellBuyer(last(x));
-  assert.equal((await chatOf(x)).length, 1);
+  assert.equal((await chatOf(x)).length, 2);
   await x.host.tellBuyer({ ...last(x), offer: { ...last(x).offer, total: '1.26000000' } });
   assert.equal((await chatOf(x)).at(-1)[1], SAID.replace('1.05', '1.26'));
   x.move(last(x).id, { state: 'refused', reason: 'offer_changed', todo: null });
-  await x.until(async () => (await chatOf(x)).length === 3);
+  await x.until(async () => (await chatOf(x)).length === 4);
   await x.s.program.poll();
-  assert.deepEqual((await chatOf(x)).slice(2), [['seller', `Helper 1 wasn't hired after all, and got nothing from me: ${WHO}.`]]);
+  assert.deepEqual((await chatOf(x)).slice(3), [['seller', `Helper 1 wasn't hired after all, and got nothing from me: ${WHO}.`]]);
 });
 
 test('the worker hears how its helper stands, once for each change, and gets the files under names of ours', async (t) => {
@@ -225,6 +240,48 @@ test('a word for a helper goes out once, and only while it works', async (t) => 
   assert.equal((await tell()).code, null);
   assert.deepEqual(x.did.filter(([what]) => what === 'say'), [['say', 'Informal, please.']]);
   assert.equal((await tell({ no: 7 })).code, 'HELPERS_NONE');
+});
+
+test('whatever is written to a helper later its buyer reads first, word for word; and where that can\'t be shown to them it doesn\'t go', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  const tell = (more) => x.asks({ what: 'tell', id: 't1', no: 1, text: 'Informal, please.', ...more });
+  const theirs = () => x.did.filter(([what]) => what === 'say').map(([, text]) => text);
+  x.s.j41.lie.answer = ({ method, path: to, stage }) => (stage === 'before' && method === 'POST' && to.endsWith('/frames') ? { status: 503, code: 'UNAVAILABLE' } : null);
+  assert.equal((await tell()).isDone, false, 'it is asked again');
+  assert.deepEqual(theirs(), []);
+  x.s.j41.lie.answer = null;
+  assert.equal((await tell()).code, null);
+  assert.equal((await tell()).code, null);
+  assert.deepEqual([await chatOf(x), theirs()], [[['seller', 'To helper 1: Informal, please.']], ['Informal, please.']]);
+
+  // One that nobody can take is shown to nobody, and one that is too long for one message of the buyer's comes in parts.
+  assert.equal((await tell({ id: 't2', text: 'x'.repeat(20_000) })).code, 'HELPERS_LONG');
+  const long = 'A line of the letter.\n'.repeat(800).slice(0, MAX_FRAME_PLAINTEXT);
+  assert.equal((await tell({ id: 't3', text: long })).code, null);
+  const parts = (await chatOf(x)).slice(1).map(([, text]) => text);
+  assert.deepEqual([parts.length, parts.map((part) => part.slice(0, 11))], [2, ['(part 1/2)\n', '(part 2/2)\n']]);
+  assert.equal(parts.map((part) => part.slice(11)).join(''), `To helper 1: ${long}`);
+  assert.equal(theirs().at(-1), long);
+});
+
+test('its buyer was shown the words, and then they didn\'t reach the helper: they read that too', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  const tell = (more) => x.asks({ what: 'tell', id: 't1', no: 1, text: 'Informal, please.', ...more });
+  assert.equal((await tell()).code, 'HELPERS_NOT_NOW');
+  assert.deepEqual(await chatOf(x), [], 'it doesn\'t work yet, so nobody is told anything');
+  await x.works();
+  x.wontSay = new HireError('HIRE_KEYS_LOST_THERE');
+  assert.equal((await tell()).code, 'HELPERS_NOT_NOW');
+  assert.deepEqual(await chatOf(x), [['seller', 'To helper 1: Informal, please.'], ['seller', 'My last message to helper 1 didn\'t reach it.']]);
+  // The same where nobody could say for half an hour, and it is over by then.
+  x.wontSay = Object.assign(new Error('away'), { code: 'NO_CONNECTION' });
+  assert.equal((await tell({ id: 't2', text: 'Formal, please.' })).isDone, false);
+  x.move(last(x).id, { state: 'ended', reason: 'failed', todo: null });
+  assert.equal((await tell({ id: 't2', text: 'Formal, please.' })).code, 'HELPERS_NOT_NOW');
+  assert.deepEqual((await chatOf(x)).slice(2).map(([, text]) => text), ['To helper 1: Formal, please.', 'My last message to helper 1 didn\'t reach it.']);
 });
 
 test('finish: what was delivered is accepted and reviewed, one that works is asked to stop, and one that isn\'t paid is taken back', async (t) => {

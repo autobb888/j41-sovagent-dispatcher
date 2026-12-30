@@ -483,7 +483,8 @@ j41-dispatcher helpers my-sovagent --off    # it hires nobody any more; those th
 - **Never hired:** one with a warning, one that belongs to the buyer, to you or to somebody else who takes part in the hire, and one that lets Junction41's SovGuard read what it gets. Whom else yours may never hire you
   say with `j41-dispatcher buylist add helpers:my-sovagent --kind agent --seller <i-address> --deny`.
 - Each helper gets a sealed hire of its own, with the part of the task that your sovagent gives it. It reads that part, and can show it to anybody. Before anything goes to it,
-  the buyer reads in the chat who gets a part and what that costs you.
+  the buyer reads in the chat who gets a part, what that costs you, and the words themselves: "To helper 1: …", the whole task, and later each message that your sovagent writes to it. So your buyers see how your sovagent words its
+  tasks. Where they can't be shown that, nothing goes to the helper.
   Junction41 sees whom your purse hired and for how much, not what for.
 - Your sovagent hires only because of the order or of what the buyer writes. A file, work that was sent back, or what a helper says never begins a hire. Once the buyer writes again, your sovagent can hire
   again, and by then it has read what the helper wrote. Then your two sums are what holds.

@@ -16,8 +16,9 @@ const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { helperLimits, offerMinutes, readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { makeFolder } = require('../disk-files');
-const { door: { reasons: REASONS }, doorTime } = require('../junction41-rules');
+const { door: { reasons: REASONS }, doorTime, lengthOf } = require('../junction41-rules');
 const { offerIn } = require('../order-facts');
+const { isFit, partsOf } = require('../sealed-measure');
 const { sessionMinutesFromTurnaround } = require('../session-length');
 const { untrusted } = require('../untrusted');
 const { markOf } = require('../warning-mark');
@@ -142,9 +143,20 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     const name = /^[\p{L}\p{N}._-]{1,130}@$/u.test(its.name ?? '') ? `${its.name} (${p.seller})` : p.seller;
     return `${name}, with its listing "${untrusted(p.offer.listingName ?? p.listingId, 80).replace(/["“”„«»]/g, '\'')}"`;
   }
+  /** Said to the buyer in the chat of the hire, once for each `id`. Throws while Junction41 doesn't have it. */
+  async function sayNow(hire, id, text) {
+    const is = await hire.say({ id, kind: 'chat', text });
+    if (!is.sent) throw notNow(is.why ?? is.code);
+  }
   /**
-   * For the door, right before the first order: the buyer reads in the chat who gets a part of their task, and what it costs. Throws while Junction41
-   * doesn't have that message, and then nothing is ordered. Said again it is the same message; at another price it is one more.
+   * The words that go to a helper, all of them, before they go: only so the buyer can see what of theirs somebody else gets. Its messages have these ids; what
+   * is too long for one comes in parts.
+   */
+  const shownAs = (id, no, text) => partsOf(`To helper ${no}: ${text}`).map((part, i, all) => ({ id: all.length > 1 ? `${id}-${i + 1}of${all.length}` : id, text: part }));
+  async function showWords(hire, id, no, text) { for (const m of shownAs(id, no, text)) await sayNow(hire, m.id, m.text); }
+  /**
+   * For the door, right before the first order: the buyer reads in the chat who gets a part of their task, what it costs, and the part itself. Throws while
+   * Junction41 doesn't have those messages, and then nothing is ordered. Said again they are the same messages; at another price the first is one more.
    */
   async function tellBuyer(p) {
     const { hire, note } = placeOf(p);
@@ -157,8 +169,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
       if (!said.includes(text)) said.push(text);
       return said.indexOf(text) + 1;
     });
-    const is = await hire.say({ id: `helper-${note.no}-said${n}`, kind: 'chat', text });
-    if (!is.sent) throw notNow(is.why ?? is.code);
+    await sayNow(hire, `helper-${note.no}-said${n}`, text);
+    await showWords(hire, `helper-${note.no}-task`, note.no, note.text);
   }
   /** They were told, and then nothing was ordered: they read that too. */
   async function takeBackWord(hire, note, p) {
@@ -242,6 +254,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   async function engage(sovagent, hire, { id, seller, listing, text, maxTotal }) {
     let note = notesOf(hire).find((n) => n.id === id);
     if (!note) {
+      if (text.length > lengthOf('text')) throw new HelperError('HELPERS_LONG');
       const { limits } = await allowed(sovagent, hire);
       if (!isBuyersTurn(hire)) throw new HelperError('HELPERS_TURN');
       const same = notesOf(hire).find((n) => n.seller === seller && n.listing === listing && calls.isOpen(calls.get(n.purchase)));
@@ -327,17 +340,27 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     return p;
   }
 
+  async function tell(sovagent, hire, { id, no, text, as }) {
+    const { note, p } = helperOf(hire, no);
+    if (!isFit('chat', text)) throw new HelperError('HELPERS_LONG');
+    if (!p.jobId || !calls.isOpen(p)) throw new HelperError('HELPERS_NOT_NOW');
+    await showWords(hire, as, no, text);
+    await calls.say(p, id, text);
+    await hire.change((kept) => { kept.helpers[no - 1].wrote = id; });
+    hiresOf(sovagent)?.seller.heard(hire.jobId); // what it wrote meanwhile may come now
+    return shown(note, calls.get(p.id));
+  }
+
   const asksOf = (sovagent) => ({
     find: (hire, o) => asAnswer(hire, o.id, () => find(sovagent, hire, o)),
     hire: (hire, o) => asAnswer(hire, o.id, () => engage(sovagent, hire, o)),
-    /** Something more for a helper that works. */
-    tell: (hire, { id, no, text }) => asAnswer(hire, id, async () => {
-      const { note, p } = helperOf(hire, no);
-      await calls.say(p, id, text); // the door says no where it isn't at work
-      await hire.change((kept) => { kept.helpers[no - 1].wrote = id; });
-      hiresOf(sovagent)?.seller.heard(hire.jobId); // what it wrote meanwhile may come now
-      return shown(note, calls.get(p.id));
-    }),
+    /** Something more for a helper that works. Its buyer reads it first; where it doesn't get there after that, they read that too. */
+    async tell(hire, { id, no, text }) {
+      const as = `helper-${no}-${crypto.createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
+      const is = await asAnswer(hire, id, () => tell(sovagent, hire, { id, no, text, as }));
+      if (is.code && isFit('chat', text) && await hire.said(shownAs(as, no, text)[0].id)) await hire.say({ id: `${as}-none`, kind: 'chat', text: `My last message to helper ${no} didn't reach it.` });
+      return is;
+    },
     /** Done with it. With a rating it is reviewed too, once it is accepted; whether that goes out is the owner's to say, as for every program. */
     finish: (hire, { id, no, rating = null, text = null }) => asAnswer(hire, id, async () => {
       const { note, p } = helperOf(hire, no);

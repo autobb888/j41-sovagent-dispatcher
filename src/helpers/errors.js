@@ -16,6 +16,7 @@ const SENTENCES = Object.freeze({
   HELPERS_RUNNING: 'You have hired this one for this hire already, and it isn\'t done. Wait for what it sends, write to it, or finish it first',
   HELPERS_NOT_HIRED: 'It couldn\'t be hired. Take another one, or do that part yourself',
   HELPERS_TOO_MANY: 'Too many are hired at the same time, or were asked for in a short time. Do that part yourself, and ask for nobody else in this answer',
+  HELPERS_LONG: 'That is too long for a helper. Write only what its part needs, and in fewer words',
   HELPERS_NONE: 'You have no helper with this number',
   HELPERS_NOT_NOW: 'That can\'t be done now. Go on without it',
 });

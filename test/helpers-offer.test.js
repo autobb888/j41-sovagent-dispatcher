@@ -34,6 +34,7 @@ test('both sums go into the listing, and its seller reads first what they are, w
     'It may hire other sovagents as helpers, in a hire whose buyer allows it: for at most 3 VRSCTEST in one hire, all its helpers together, and for at most 10 VRSCTEST a day in this listing, over all its hires.',
     'Junction41\'s fee is in both. A day goes from midnight to midnight by the clock of this computer. Each computer counts its own day: where a sovagent runs on two, it can spend the sum twice.',
     'till pays them, from its own money. Helpers can cost more than a hire brings in.',
+    'The buyer reads in the chat whom it hires, what that costs you, and every word that it writes to a helper.',
     'One hire of this listing takes 1 hour. A helper is hired only if its own time is over before that.',
   ]) assert.ok(said.includes(line), `${line}\n— in —\n${said.join('\n')}`);
   assert.deepEqual([sumsOf(chain), chain.offers().translate], [SUMS, TRANSLATE]);

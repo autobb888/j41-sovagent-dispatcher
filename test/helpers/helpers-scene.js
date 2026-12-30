@@ -6,6 +6,7 @@
  *
  *   x.asks({ what: 'hire', … })   what the worker asks its desk for. x.engage(more): one hire with the usual words
  *   x.their                       the helper: price, warning, job (Junction41's state), entries (its chat), asks, delivery ({ key, files })
+ *   x.wontSay                     an error: what is written to the helper goes nowhere
  *   x.goes(p, state)              waits until the purchase is in that state; x.heard(p): Junction41 has news of it
  *   x.got()                       the steps that the worker heard of its helpers
  */
@@ -50,7 +51,7 @@ async function createHelpersScene(t, { offer = LETTERS, line = {}, isHired = tru
   const value = writeOffer(TRANSLATIONS);
   const did = (what) => async (...a) => { x.did.push([what, ...a.filter((v) => typeof v !== 'object')]); return { isDone: true, sent: true }; };
   const theirHire = { facts: () => ({ to: HELPER }), history: async ({ after }) => ({ entries: x.entries.filter((e) => e.no > after), more: false, next: 0 }) };
-  const buyer = { paying: () => client, view: async () => ({}), state: async () => ({ accepted: true, dispute: null, ...x.look }), say: did('say'), decline: did('decline') };
+  const buyer = { paying: () => client, view: async () => ({}), state: async () => ({ accepted: true, dispute: null, ...x.look }), say: (...a) => { if (x.wontSay) throw x.wontSay; return did('say')(...a); }, decline: did('decline') };
   const tools = {
     dir: s.root, agentsDir: path.join(s.root, 'agents'), coin: 'VRSCTEST', sealedAreOn: () => true, needKeys: (sealed) => sealed.hire,
     openBuyer: async () => ({ keys: { id: 'wallet', iAddress: WALLET }, agent: { client } }),

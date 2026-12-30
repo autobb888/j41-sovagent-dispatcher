@@ -56,6 +56,7 @@ test('it hires one for a part, uses what comes, and delivers both. The buyer rea
   assert.deepEqual([p.seller, p.listingId, p.maxTotal], [x.HELPER, 'svc-h', '1.05000000']);
   await x.host.tellBuyer(p); // as the door does before it orders: helpers-news.test.js
   await x.reads('to helper 1: words.agentplatform@');
+  await x.reads(`To helper 1: ${TASK}`);
 
   await x.works();
   x.job = { status: 'delivered' };
