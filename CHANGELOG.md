@@ -25,6 +25,7 @@ Fixes only.
 - **`buyer empty` and `wallet pass-on` say how to take back a complaint** that keeps them from emptying a wallet.
 - **What Junction41 says about one seller is said for each of your sovagents,** also where it is the same sentence for two of them.
 - **`buyer empty` takes along what Junction41 gave a new name.** That is 1 VRSCTEST from now on, enough to pay a first small hire. Before it was 0.02, for the chain's fees, and pieces that small still stay for them.
+- - **`attention` and the menu ask about at most 20 disputes of a sovagent at a time.** New and changed ones come first, the others in turn. What wasn't asked about yet is said, and so is it when only the newest 300 are read. Before, more than about 30 open disputes ran into Junction41's limit, and none of them was shown.
 
 ## 3.1.0 (30 December 2026)
 

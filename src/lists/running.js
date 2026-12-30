@@ -1,7 +1,8 @@
 'use strict';
 /**
  * What the lists need of the running dispatcher: hires that it holds back, open disputes, and Junction41's list of jobs for each of its
- * sovagents. Nothing is asked before somebody looks, and the disputes are kept for a minute, because the menu asks often.
+ * sovagents. Nothing is asked before somebody looks, and the disputes are kept for a minute, because the menu asks often. With many of them a look asks about some,
+ * and the next one goes on from there.
  */
 const { unwrapDispute } = require('../dispute-sweep');
 const { readPages } = require('../job-pages');
@@ -12,6 +13,8 @@ const { untrusted } = require('../untrusted');
 
 const KEEP_MS = 60_000;
 const AT_ONCE = 5;
+/** So many disputes of one sovagent are asked about in one look. Junction41 answers 30 such questions a minute, and one that nobody answers stays open without an end. */
+const ASKED_AT_A_LOOK = 20;
 
 /**
  * Of a complaint that waits for its answer, once Junction41 says that the time for that is over. `staysOpen`: the hire was paid and something was delivered, so
@@ -40,7 +43,29 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
   const agents = () => (state.agents || []).filter((a) => a?.id);
   const clientOf = async (id) => (await sessionOf(agents().find((a) => a.id === id))).client;
   const jobsOf = async (id, { limit, offset, status, role = 'seller' }) => (await (await clientOf(id)).getMyJobs({ role, limit, offset, ...(status && { status }) }))?.data ?? [];
-  const allOf = async (id, asked) => (await readPages((page) => jobsOf(id, { ...asked, ...page }), { pageSize: 100, maxPages: 3 })).jobs;
+  const allOf = (id, asked) => readPages((page) => jobsOf(id, { ...asked, ...page }), { pageSize: 100, maxPages: 3 });
+
+  const answered = new Map(); // the sovagent's id -> of each hire: what it was when it was asked about, the answer, and when that was
+  /**
+   * What Junction41 says about the disputes of these hires, as far as it is known. New and changed ones are asked about at once, the others in their turn: an answer
+   * that was given at Junction41 changes nothing in the list of hires.
+   */
+  async function answersOf(id, client, jobs) {
+    const before = answered.get(id) ?? new Map();
+    const known = new Map(jobs.map((job) => {
+      const is = [job.status, job.timestamps?.updated].join();
+      const old = before.get(job.id);
+      return [job.id, old?.is === is ? old : { is, answer: null, at: 0 }];
+    }));
+    answered.set(id, known);
+    let why = null;
+    for (const [jobId, one] of [...known].sort(([, a], [, b]) => a.at - b.at).slice(0, ASKED_AT_A_LOOK)) {
+      one.at = now(); // also one that fails: the next look begins with the others
+      try { one.answer = await client.getDispute(jobId); } catch (e) { why = untrusted(e.message, 200); break; }
+    }
+    const left = [...known.values()].filter((one) => !one.answer).length;
+    return { answerOf: (job) => known.get(job.id).answer, why: why ?? (left ? `${left} more are asked about in the next minutes` : null) };
+  }
 
   /**
    * What waits for this sovagent's owner. `is`: 'answer', the buyer disputes a hire and waits for an answer; 'own', the seller did, and it is open; 'late', this seller promised the work again
@@ -49,13 +74,21 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
   async function disputesOf(id) {
     const client = await clientOf(id);
     const found = [];
+    const notAsked = [];
+    const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
+    const selling = await allOf(id, { status: 'disputed,rework' });
+    const buying = await allOf(id, { role: 'buyer', status: 'rework' });
+    const bought = buying.jobs.filter((job) => !programs.has(job.id));
+    if (selling.hasMore || buying.hasMore) notAsked.push({ what: `older disputes of ${id}`, why: `only the newest ${selling.hasMore ? selling.jobs.length : buying.jobs.length} are read` });
+    const { answerOf, why } = await answersOf(id, client, [...selling.jobs, ...bought]);
+    if (why) notAsked.push({ what: `the disputes of ${id}`, why });
     const add = (is, job, more) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, amount: job.amount, currency: job.currency, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, isSealed: Boolean(job.sealed), ...more });
     const lateSince = (job, d) => {
       const { disputeFrom = null } = promisedIn(job, d);
       return isLate(disputeFrom, now()) ? disputeFrom : null;
     };
-    for (const job of await allOf(id, { status: 'disputed,rework' })) {
-      const answer = await client.getDispute(job.id);
+    for (const job of selling.jobs) {
+      const answer = answerOf(job);
       const d = unwrapDispute(answer);
       const [owner, until] = [answer?.deadline_owner ?? d?.deadline_owner, answer?.deadline_at ?? d?.deadline_at ?? null];
       if (job.status === 'rework') {
@@ -66,14 +99,11 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
         else add('answer', job, { until, since: d.created_at ?? null, ...overdueIn(job, answer, d, until, now()) });
       }
     }
-    const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
-    for (const job of await allOf(id, { role: 'buyer', status: 'rework' })) {
-      if (programs.has(job.id)) continue;
-      const d = await client.getDispute(job.id);
-      const late = lateSince(job, d);
+    for (const job of bought) {
+      const late = lateSince(job, answerOf(job));
       if (late) add('missing', job, { since: late });
     }
-    return found;
+    return { found, notAsked };
   }
 
   let kept = null;
@@ -83,7 +113,11 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     const todo = agents().map((a) => a.id);
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
       for (let id = todo.shift(); id; id = todo.shift()) {
-        try { items.push(...await disputesOf(id)); } catch (e) { notAsked.push({ what: `the disputes of ${id}`, why: untrusted(e.message, 200) }); }
+        try {
+          const is = await disputesOf(id);
+          items.push(...is.found);
+          notAsked.push(...is.notAsked);
+        } catch (e) { notAsked.push({ what: `the disputes of ${id}`, why: untrusted(e.message, 200) }); }
       }
     }));
     return { items, notAsked };

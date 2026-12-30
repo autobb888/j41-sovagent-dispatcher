@@ -271,6 +271,43 @@ test('disputes: those that wait for this seller, asked once a minute, and one so
   assert.equal(asked.length, 6);
 });
 
+test('disputes: with many that stay open no look asks for more than 20, a changed one is asked first, and what wasn\'t asked yet is said', async () => {
+  let now = NOW;
+  let asked = [];
+  const no = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  let hires = no(1, 50).map((n) => ({ id: n, status: 'disputed', amount: 1, currency: 'VRSCTEST', timestamps: { updated: '2026-12-01' } }));
+  const answers = new Map(hires.map((h) => [h.id, { action: 'pending', deadline_owner: 'seller' }]));
+  let broken = null;
+  const client = {
+    getMyJobs: async ({ role, limit, offset }) => ({ data: role === 'buyer' ? [] : hires.slice(offset, offset + limit) }),
+    getDispute: async (n) => { asked.push(n); if (n === broken) throw new Error('too many requests'); return answers.get(n); },
+  };
+  const running = createRunning({ state: { agents: [{ id: 'agent-1' }] }, sessionOf: async () => ({ client }), now: () => now });
+  const look = async () => { asked = []; now += 61_000; const is = await running.disputes(); return [asked, is.items.map((d) => d.jobId), is.notAsked]; };
+  const more = (n) => [{ what: 'the disputes of agent-1', why: `${n} more are asked about in the next minutes` }];
+  assert.deepEqual(await look(), [no(1, 20), no(1, 20), more(30)], 'the newest first');
+  assert.deepEqual(await look(), [no(21, 40), no(1, 40), more(10)], 'what is known already still stands there');
+  assert.deepEqual(await look(), [[...no(41, 50), ...no(1, 10)], no(1, 50), []], 'then those that were asked the longest ago');
+  // Number 45 began anew, 46 was answered and 47 is over: the first is asked at once, the second in its turn, the third is gone.
+  hires = hires.filter((h) => h.id !== 47).map((h) => (h.id === 45 ? { ...h, timestamps: { updated: '2026-12-26' } } : h));
+  answers.set(46, { action: 'refund', deadline_owner: 'seller' });
+  const [first, shown] = await look();
+  assert.deepEqual([first, shown.length, shown.includes(47)], [[45, ...no(11, 29)], 49, false]);
+  await look();
+  assert.ok(!(await look())[1].includes(46));
+  // One that can't be asked: the look ends there, what is known stays, and the next look begins behind it.
+  broken = asked.at(-1) + 1;
+  const [tries, known, why] = await look();
+  assert.deepEqual([tries, known.length, why], [[broken], 48, [{ what: 'the disputes of agent-1', why: 'too many requests' }]]);
+  assert.equal((await look())[0][0], broken + 1);
+});
+
+test('disputes: whoever has more than are read is told so', async () => {
+  const client = { getMyJobs: async ({ role, limit, offset }) => ({ data: role === 'buyer' ? [] : Array.from({ length: limit }, (_, i) => ({ id: offset + i + 1, status: 'disputed', amount: 1, currency: 'VRSCTEST' })) }), getDispute: async () => ({ action: 'pending' }) };
+  const is = await createRunning({ state: { agents: [{ id: 'agent-1' }] }, sessionOf: async () => ({ client }), now: () => NOW }).disputes();
+  assert.deepEqual(is.notAsked, [{ what: 'older disputes of agent-1', why: 'only the newest 300 are read' }, { what: 'the disputes of agent-1', why: '280 more are asked about in the next minutes' }]);
+});
+
 test('complaints whose time to answer is over: they stand first, and what is said of each is what holds for it', async (t) => {
   const f = folder(t);
   f.put('agents/letters/agent-config.json', { guest: { owner: 'iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id', agreement: '00000000-0000-4000-8000-000000000001' } });
