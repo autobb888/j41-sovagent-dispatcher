@@ -14,6 +14,7 @@ Fixes only.
 - **`refunds approve` on a refund whose block was lost** says how it is and what to do. It used to say "already refunded".
 - **The event `refund.needs_review` also comes once for a refund whose block the chain replaced** and that no other block can have any more. Until now only the log and `refunds list` said so.
 - **Without a Verus node of your own, a refund counts once Junction41 and the node that is named both say that a block has it.** On the test network that is a public node if you name none. Where no node is named, Junction41's word counts as before.
+  It also does where the named node shows no transactions: the log says that once.
 - **While those two don't agree, or the node doesn't answer, the refund stays as it is and nothing else is sent for it.** The log and `refunds list` say which of them shows it in a block, and since when they differ. If that lasts longer than a few
   minutes, the list says what helps, and the event `refund.needs_review` comes once.
 

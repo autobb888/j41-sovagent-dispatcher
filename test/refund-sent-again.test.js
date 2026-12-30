@@ -348,10 +348,12 @@ test('an rpc_url that can\'t be asked: the refund waits, and the list names what
   assert.match(text, new RegExp(`Whether a block has ${TXID} can't be seen: \\[chain\\] rpc_url .*Mend that in config\\.toml, and start the dispatcher again\\.`));
 });
 
-test('a node that shows no transactions, or none at all: then Junction41\'s word counts', async (t) => {
+test('a node that shows no transactions, or none at all: then Junction41\'s word counts, and the log says so once', async (t) => {
+  const nodeSays = [];
   for (const [jobId, source] of [
     ['job-shows-none', { describe: () => ({ state: 'configured' }), getTransaction: async () => { throw Object.assign(new Error('Method not found'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }],
     ['job-none-named', { describe: () => ({ state: 'not_configured' }) }],
+    ['job-shows-none-2', { describe: () => ({ state: 'configured' }), getTransaction: async () => { throw Object.assign(new Error('Method not found'), { code: 'CHAIN_RPC_ERROR', rpcCode: -32601 }); } }],
   ]) {
     const r = refund(t, jobId, async () => TXID, []);
     r.is = WAITS;
@@ -360,7 +362,10 @@ test('a node that shows no transactions, or none at all: then Junction41\'s word
     r.is = IN_A_BLOCK;
     await r.round();
     assert.deepEqual([r.isRefunded(), r.told.length], [true, 1], jobId);
+    nodeSays.push(...r.said.split('\n').filter((line) => /shows no transactions/.test(line)));
   }
+  assert.equal(nodeSays.length, 1, nodeSays.join('\n'));
+  assert.match(nodeSays[0], /Your Verus node shows no transactions, so whether a block has a refund is Junction41's word alone\. If a second one is to look too, name another Verus node as rpc_url under \[chain\] in config\.toml, and start the dispatcher again\./);
 });
 
 test('one that was sent late counts no sooner either, and the wallet is free meanwhile', async (t) => {

@@ -1604,11 +1604,12 @@ j41-dispatcher refunds unblock <job-id>   # clear an in-flight marker — only a
 
 **A refund on its way.** A refund counts once it is in a block: with a Verus node of
 your own that one says so. Without one J41 and the node that `rpc_url` names (on testnet a
-public one, if you name none) both have to say so, and where no node is named J41 alone. Until
-then `refunds list` says that it was sent and waits, and the same signed transaction goes out
-again at each round (every 5 minutes, while the dispatcher runs). There is nothing to do, and the
-buyer can't be paid twice by it. From its signature on `refunds reject` can't take it back, unless
-no block can take it any more. The buyer and J41 are told once a block has it.
+public one, if you name none) both have to say so. Where no node is named, or the named one shows
+no transactions, J41 alone does. Until then `refunds list` says that it was sent and waits, and the
+same signed transaction goes out again at each round (every 5 minutes, while the dispatcher runs).
+There is nothing to do, and the buyer can't be paid twice by it. From its signature on
+`refunds reject` can't take it back, unless no block can take it any more. The buyer and J41 are
+told once a block has it.
 
 If J41 and that node don't say the same, or the node doesn't answer, the refund stays as it is, and
 `refunds list` says which of them shows it in a block, and since when they differ. For a few minutes

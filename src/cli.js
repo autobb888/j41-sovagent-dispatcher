@@ -14352,6 +14352,15 @@ function noteRefundSent(jobId, entry, txid) {
 }
 
 const NOT_ON_THE_CHAIN = -5; // RPC_INVALID_ADDRESS_OR_KEY, what a Verus node says of a transaction that it doesn't know
+let hasSaidShowsNone = false;
+/** Once in a run: the node that is named has no say about refunds. */
+function sayNodeShowsNone(source) {
+  if (hasSaidShowsNone) return;
+  hasSaidShowsNone = true;
+  const node = require('./chain-rpc').nodeCalled(source);
+  console.log(`  [refund] ${node[0].toUpperCase()}${node.slice(1)} shows no transactions, so whether a block has a refund is Junction41's word alone. If a second one is to look too, name another Verus node as rpc_url under [chain] in config.toml, and start the dispatcher again.`);
+}
+
 /**
  * How many blocks deep is this transaction? 0: it is in none that counts. Null: nobody said. Where our own Verus node signs, that one says it. Else
  * Junction41, and the node that is named has to say the same (one that shows no transactions has no say). `differs`: it doesn't (lists/refunds.js).
@@ -14380,7 +14389,12 @@ async function depthOf(state, { key }, client, txid) {
     const tx = await source.getTransaction(txid);
     if (tx === null) own = 0;
     else if (tx.txid === txid) own = tx.confirmations > 0 ? tx.confirmations : 0;
-  } catch (e) { if (require('./contract-tx-check').looksUpNothing(e)) return { depth: theirs }; }
+  } catch (e) {
+    if (require('./contract-tx-check').looksUpNothing(e)) {
+      sayNodeShowsNone(source);
+      return { depth: theirs };
+    }
+  }
   if (own !== null && (own > 0) === (theirs > 0)) return { depth: Math.min(own, theirs) };
   const who = own === null ? null : own > 0 ? 'node' : 'junction41';
   return { depth: null, differs: { who, node: require('./chain-rpc').nodeCalled(source), why: how === 'refused' ? reason : undefined, isOwn } };
