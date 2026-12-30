@@ -14,6 +14,7 @@ Fixes only.
   Such a purchase takes no place among those that a program may have open, and doesn't keep you from emptying the wallet or passing it on.
 - **`attention` says in words what is in the way:** your Verus node doesn't answer, Junction41 doesn't answer, or SovGuard doesn't. For SovGuard it has the command that lets the work through without its look.
 - **Work that the seller does again** isn't in `attention` any more as a purchase that "doesn't get on" while they still have time for it.
+- **`artifacts --json` has `retryable: true`** where Junction41 didn't answer: the same command may find the files later.
 
 ## 3.0.1 (30 December 2026)
 
