@@ -22,6 +22,7 @@ const { DOOR, callError, isOver, reasonOf } = require('./codes');
 const { createFiles } = require('./files');
 const { createFollower } = require('./follower');
 const { isWithin } = require('../helpers/checks');
+const { mostOf } = require('./most');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createReviews, isReview } = require('./reviews');
 const { createPurchaseRunner } = require('./run');
@@ -277,17 +278,12 @@ function createDoor({
     };
   }
 
-  /** So many the owner lets one program have. A setting that is no whole number above 0 counts as none. */
-  function mostNow() {
-    let said = {};
-    try { said = most() ?? {}; } catch { /* a file that can't be read says nothing */ }
-    const of = (name, standard) => (Number.isInteger(said[name]) && said[name] > 0 ? said[name] : doorNumber(standard));
-    return { open: of('open', 'open'), newInAnHour: of('new_in_an_hour', 'new-in-an-hour') };
-  }
-  function room(harnessId, state) {
+  const mostNow = () => mostOf(most);
+  /** One hire can ask for new helpers again and again: so they are counted by their hire, and it doesn't use up the hour of the sovagent's other buyers. */
+  function room(harnessId, forHire, state) {
     const { open: OPEN_MAX, newInAnHour: NEW_MAX } = mostNow();
     const its = book.open().filter((p) => p.harnessId === harnessId);
-    const inTheHour = book.list((p) => p.harnessId === harnessId && now() - Date.parse(p.createdAt) < HOUR_MS);
+    const inTheHour = book.list((p) => p.harnessId === harnessId && (!forHire || p.forHire?.ref === forHire.ref) && now() - Date.parse(p.createdAt) < HOUR_MS);
     if (inTheHour.length >= NEW_MAX) {
       const retryAfter = Math.max(1, Math.ceil((Date.parse(inTheHour.at(-1).createdAt) + HOUR_MS - now()) / 1000));
       throw callError('too_many_new', `At most ${NEW_MAX} new purchases are taken within an hour. This one wasn't kept.`, { retryAfter });
@@ -311,9 +307,9 @@ function createDoor({
       const known = book.get(id);
       if (known && !hashes.includes(known.bodyHash)) throw callError('idempotency_conflict', 'This idempotencyKey was used for another purchase');
       if (known) return known;
-      room(harnessId);
+      room(harnessId, forHire);
       const is = await judge(harnessId, q);
-      room(harnessId, is.state);
+      room(harnessId, forHire, is.state);
       const more = decided({ id, harnessId, forHire }, is);
       let made;
       try {

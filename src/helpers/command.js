@@ -6,6 +6,7 @@
 const { helperLimits } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { isBuyer } = require('../buying/role');
 const { calledSo } = require('../hosting/commands');
+const { mostOf } = require('../door/most');
 const { hasMoved, offersOf } = require('../offers');
 const { FLAGS, isReadable } = require('./offer');
 const { isWithoutTools, purseOf, setWallet, walletOf } = require('./setting');
@@ -13,8 +14,14 @@ const { isWithoutTools, purseOf, setWallet, walletOf } = require('./setting');
 const refuse = (code, message) => Object.assign(new Error(message), { code, exitCode: 1 });
 const SUMS = `${FLAGS.helpersPerHire.flag} <sum> ${FLAGS.helpersPerDay.flag} <sum>`;
 
+/** The brake of this computer, which no buyer reads: how many helpers at a time, whatever the sums allow. */
+function brakeLine(most) {
+  const { open, newInAnHour } = mostOf(most);
+  return `  At most ${open} of its helpers are open at a time, over all its hires, and one hire can ask for at most ${newInAnHour} new ones within an hour. To change that: open and new_in_an_hour under [door] in config.toml`;
+}
+
 /** Each listing of it that can be hired for work, with the sums that count there now. */
-async function limitLines(id, { client, coin }) {
+async function limitLines(id, { client, coin, most }) {
   const raw = await client.getIdentityRaw();
   const identityData = raw?.data ?? raw;
   const set = `j41-dispatcher offer set ${id} <offer> ${SUMS}`;
@@ -29,19 +36,19 @@ async function limitLines(id, { client, coin }) {
     if (!isReadable(offer)) return 'what it says of helpers can\'t be read here, so it hires none';
     return offer.agent.helpers ? 'costs nothing, so it hires none' : 'no helpers';
   };
-  return [...own.map((o) => `  ${o.id.padEnd(width)}  ${saysOf(o)}`), `  To change that: ${set}`];
+  return [...own.map((o) => `  ${o.id.padEnd(width)}  ${saysOf(o)}`), `  To change that: ${set}`, brakeLine(most)];
 }
 
-async function ofListings(id, { openAs, coin }) {
+async function ofListings(id, { openAs, coin, most }) {
   const session = await openAs(id);
-  try { return await limitLines(id, { client: session.client, coin }); } finally { session.close(); }
+  try { return await limitLines(id, { client: session.client, coin, most }); } finally { session.close(); }
 }
 
 /**
  * One run of it. `door`: the keys here; `folderOf(id)`: a sovagent's folder; `openAs(id)`: its session at Junction41 { client, close() }; `runsWith(id)`: does the
- * dispatcher run, and with this one? Throws what went wrong.
+ * dispatcher run, and with this one? `most()`: what stands under `[door]` in config.toml. Throws what went wrong.
  */
-async function runHelpers(name, { wallet, off }, { door, folderOf, openAs, runsWith, coin, say }) {
+async function runHelpers(name, { wallet, off }, { door, folderOf, openAs, runsWith, most, coin, say }) {
   const id = calledSo(name, { door, wanted: (one) => !isBuyer(door.facts(one)) });
   if (!id) throw refuse('HELPERS_WHO', `No sovagent ${JSON.stringify(name)} is here.`);
   if (wallet !== undefined && off) throw refuse('HELPERS_BOTH', 'Either --wallet or --off, not both. Nothing was changed.');
@@ -53,7 +60,7 @@ async function runHelpers(name, { wallet, off }, { door, folderOf, openAs, runsW
   const without = isWithoutTools(dir);
   const cant = without && `${id} works through a program of the kind ${without}, and that gets no tools to hire somebody with. Only one that works with local-llm can hire helpers.`;
   if (wallet === undefined) {
-    const lines = await ofListings(id, { openAs, coin }).catch((e) => e); // before a word is said: a sign-in has lines of its own
+    const lines = await ofListings(id, { openAs, coin, most }).catch((e) => e); // before a word is said: a sign-in has lines of its own
     const [named, payer] = [walletOf(dir), purseOf(dir)];
     say(named && !payer ? `${named} was named to pay the helpers of ${id}, and isn't here any more as a VerusID that only buys. So it hires none. To name another: j41-dispatcher helpers ${id} --wallet <buyer>. Its listings:` : payer ? `${payer} pays the helpers of ${id}. Its listings:` : cant ? `${cant} Its listings:` : `Nobody pays helpers of ${id}, so it hires none. To name who does: j41-dispatcher helpers ${id} --wallet <buyer>. Its listings:`);
     if (lines instanceof Error) throw lines;

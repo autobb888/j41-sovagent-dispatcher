@@ -37,7 +37,7 @@ async function here({ config = null, offers = [], isMoved = true, runs = { runs:
   x.run = async (options = {}, name = 'maple') => {
     const r = { said: [], wrong: null, code: null };
     await runHelpers(name, options, {
-      door, folderOf, coin: 'VRSCTEST', say: (line) => r.said.push(line), runsWith: async (id) => { x.asked.push(id); return runs; },
+      door, folderOf, coin: 'VRSCTEST', say: (line) => r.said.push(line), most: () => x.most, runsWith: async (id) => { x.asked.push(id); return runs; },
       openAs: async (id) => { assert.equal(id, 'maple'); if (x.refuse) throw new Error(x.refuse); x.open += 1; return { client: { getIdentityRaw: async () => ({ data }) }, close: () => { x.closed += 1; } }; },
     }).catch((e) => { r.wrong = e.message; r.code = e.code; });
     return { ...r, text: r.said.join('\n') };
@@ -99,8 +99,12 @@ test('without an option it shows who pays, and the sums of each listing as the c
     '  translate    no helpers',
     '  gift         costs nothing, so it hires none',
     '  To change that: j41-dispatcher offer set maple <offer> --helpers-per-hire <sum> --helpers-per-day <sum>',
+    '  At most 50 of its helpers are open at a time, over all its hires, and one hire can ask for at most 60 new ones within an hour. To change that: open and new_in_an_hour under [door] in config.toml',
   ]);
-  assert.deepEqual([x.open, x.closed], [2, 2]);
+  x.most = { open: 7, new_in_an_hour: 9 };
+  assert.match((await x.run()).text, /At most 7 of its helpers [^\n]* at most 9 new ones/);
+  x.most = undefined;
+  assert.deepEqual([x.open, x.closed], [3, 3]);
   setWallet(x.dir, 'gone');
   assert.match((await x.run()).said[0], /^gone was named to pay the helpers of maple, and isn't here any more as a VerusID that only buys\. So it hires none\./);
   setWallet(x.dir, 'till');
@@ -140,7 +144,7 @@ test('as somebody runs it: the command, and `offer set`, which takes sums only o
   assert.deepEqual(Object.values(sent[0].contentmultimap).flat().filter((v) => typeof v === 'string').map((hex) => Buffer.from(hex, 'hex').toString()).filter((v) => v.startsWith('{')).map((v) => JSON.parse(v).agent.helpers), [{ perHire: '3', perDay: '10' }]);
   const shown = await w.run('helpers', 'newbie');
   assert.equal(shown.code, 0, shown.out);
-  assert.match(shown.out, /till pays the helpers of newbie\. Its listings:\n {2}code-review {2}no helpers/);
+  assert.match(shown.out, /till pays the helpers of newbie\. Its listings:\n {2}code-review {2}no helpers[^]*\n {2}At most 50 of its helpers are open at a time/);
   // Whom it may never hire, whatever its listing allows: the buy list under a name of its own.
   const [bad, gone] = ['iBiAPsyHJ3PMNYtTizPBEnYuHHvQuYUrBJ', 'iDFWWPbQcLiMG9eXKHfYtp26mMXshT1WT9'];
   w.j41.more[`GET /v1/agents/${bad}`] = () => [200, { data: { verusId: bad } }];

@@ -24721,7 +24721,7 @@ require('./skills/command').registerSkillCommands(program, {
 require('./helpers/command').registerHelpersCommand(program, () => ({
   door, folderOf: (id) => path.join(AGENTS_DIR, id), coin: NATIVE_COIN, say: (line) => console.log(line),
   openAs: async (id) => { const { agent, client } = await ownSession(id); return { client, close: () => agent.stop?.() }; },
-  runsWith: (id) => require('./lock-leftovers').dispatcherRunsWith(DISPATCHER_DIR, id),
+  runsWith: (id) => require('./lock-leftovers').dispatcherRunsWith(DISPATCHER_DIR, id), most: () => loadDispatcherConfig().door,
 }));
 
 require('./node/command').registerNodeCommands(program, () => require('./node/parts').here(), { ask: askYes, print: emitBuyerJson });

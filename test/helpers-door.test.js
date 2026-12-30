@@ -131,6 +131,22 @@ test('how many of one sovagent may be open, and new within an hour, is its owner
   for (const odd of [undefined, {}, { open: 0, new_in_an_hour: '9' }, { open: -1, new_in_an_hour: 1.5 }, new Error('no file')]) { x.most = odd; assert.deepEqual(x.door.limits(), { open: 50, newInAnHour: 60 }); }
 });
 
+test('one hire can\'t use up the hour of the others: new helpers are counted by their hire, and those that are open by the sovagent', async (t) => {
+  const x = world(t);
+  x.limits = { perHire: '100', perDay: '100' };
+  x.most = { open: 4, new_in_an_hour: 2 };
+  await x.buy('1', 'a');
+  await x.buy('2', 'a');
+  await assert.rejects(x.buy('3', 'a'), (e) => e.code === 'too_many_new' && e.more.retryAfter === 3600);
+  await x.buy('4', 'b');
+  await x.buy('5', 'b');
+  await assert.rejects(x.buy('6', 'c'), (e) => e.code === 'too_many_purchases');
+  // A program that buys for itself is counted as a whole, as before.
+  await x.door.place('h1', x.wish('1'));
+  await x.door.place('h1', x.wish('2'));
+  await assert.rejects(x.door.place('h1', x.wish('3')), (e) => e.code === 'too_many_new');
+});
+
 test('no program says from outside that it buys for a hire', async (t) => {
   const x = world(t);
   const p = await x.door.place('h1', { ...x.wish('1'), forHire: hireOf('a'), helpers: true });
