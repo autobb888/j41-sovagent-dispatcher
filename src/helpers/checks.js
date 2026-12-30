@@ -25,6 +25,12 @@ function leftOf(perHire, others) {
 }
 
 /**
+ * It is hired, and nobody can say now what becomes of it: what it delivered can't be checked or had here, or whether its payment left isn't known. `cause` beside a
+ * helper at work says what stands in the way. Only where nothing was paid, and nothing can have been, is a purchase that doesn't get on one that wasn't made.
+ */
+const isHanging = (p) => p.state === 'needs_owner' || (p.state === 'working' && Boolean(p.cause));
+
+/**
  * Everybody who could be behind an identity: itself, the addresses of its keys, and who may revoke it or give it other keys. `common`: accounts that stand
  * behind many, so that sharing them says nothing (Junction41's own).
  * @param {{iAddress: string, identity: object}} found - as the chain source gives it
@@ -54,4 +60,4 @@ function namesOne(text, { iAddress, name }) {
   return said.includes(iAddress.toLowerCase()) || (own !== '' && said.includes(own.includes('.') ? own : `${own}@`));
 }
 
-module.exports = { AT_WORK, circleOf, isInTime, isTied, isWithin, leftOf, lowerOf, namesOne, turnOf };
+module.exports = { AT_WORK, circleOf, isHanging, isInTime, isTied, isWithin, leftOf, lowerOf, namesOne, turnOf };

@@ -22,7 +22,7 @@ const { isFit, partsOf } = require('../sealed-measure');
 const { sessionMinutesFromTurnaround } = require('../session-length');
 const { untrusted } = require('../untrusted');
 const { markOf } = require('../warning-mark');
-const { AT_WORK, circleOf, isInTime, isTied, leftOf, lowerOf, namesOne, turnOf } = require('./checks');
+const { AT_WORK, circleOf, isHanging, isInTime, isTied, leftOf, lowerOf, namesOne, turnOf } = require('./checks');
 const { satsOf } = require('../door/money');
 const { sovagentOf } = require('./door-calls');
 const { HelperError } = require('./errors');
@@ -50,6 +50,10 @@ const THEIRS = {
   seller_complained: 'It complained about this hire.', work_late: 'It is late.', refund_waits: 'It doesn\'t do its part any more.', refunded: 'It doesn\'t do its part any more.', failed: 'It couldn\'t do its part.',
   files_missing: 'What it sent can\'t be opened.', cancelled: 'It was taken back before it began.',
 };
+/** What was paid was hired, and never "couldn't be hired": else somebody else is paid for the same part. */
+const PAID_WAITS = 'It is paid, and its work isn\'t here yet.';
+const PAID_OVER = 'It was paid, and nothing more comes from it.';
+const UNSURE = 'It isn\'t at work yet, and nobody can say now whether it will be.';
 /** A no that is about the hire itself, and may be a yes once that goes on, is paid or takes longer. */
 const OF_THE_HIRE = new Set(['HELPERS_HIRE_OVER', 'HELPERS_OFF', 'HELPERS_UNPAID', 'HELPERS_TIME']);
 const wordsOf = (text) => [...new Set(String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])];
@@ -210,10 +214,18 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (turn !== undefined && turn !== hire.kept().turn) await hire.change((kept) => { kept.turn = turn; });
   }
 
-  /** A purchase as the worker hears of it. `says`: what it means, in our words, where that is about the helper. */
+  /** What the state of a purchase means, in our words, where that is about the helper. */
+  function saysOf(p) {
+    if (isHanging(p)) return p.paid.length ? PAID_WAITS : UNSURE;
+    if (!p.reason) return null;
+    if (p.reason === 'helper_refused' && !p.paid.length) return new HelperError(p.cause ?? 'HELPERS_NOT_HIRED').message;
+    return THEIRS[p.reason] ?? (p.paid.length ? PAID_OVER : new HelperError('HELPERS_NOT_HIRED').message);
+  }
+  /** A purchase as the worker hears of it. */
   function shown(note, p) {
-    const says = !p.reason ? null : p.reason === 'helper_refused' ? new HelperError(p.cause ?? 'HELPERS_NOT_HIRED').message : THEIRS[p.reason] ?? new HelperError('HELPERS_NOT_HIRED').message;
-    return { no: note.no, seller: note.seller, listing: note.listing, name: p.offer?.listingName ? untrusted(p.offer.listingName, 80) : null, state: p.state, total: p.offer?.total ?? null, says };
+    return {
+      no: note.no, seller: note.seller, listing: note.listing, name: p.offer?.listingName ? untrusted(p.offer.listingName, 80) : null, state: p.state, total: p.offer?.total ?? null, says: saysOf(p), isHanging: isHanging(p),
+    };
   }
   /** What the worker doesn't hear, for the owner. */
   function tellOwner(hire, note, { reason, cause = null }) {
@@ -263,6 +275,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     let note = notesOf(hire).find((n) => n.id === id);
     if (!note) {
       if (text.length > lengthOf('text')) throw new HelperError('HELPERS_LONG');
+      // Before anybody is asked: a wish that is kept while the node is away would go through once that part is here, for the same part. Which part a wish is for only the model knows.
+      if (purchasesOf(hire).some(isHanging)) throw new HelperError('HELPERS_WAITS');
       await needNoBuyer(hire, text);
       const { limits } = await allowed(sovagent, hire);
       if (!isBuyersTurn(hire)) throw new HelperError('HELPERS_TURN');
@@ -342,6 +356,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (!calls.isOpen(p)) return p;
     if (p.state === 'delivered') return calls.accept(p);
     if (calls.isUnpaid(p)) return calls.cancel(p);
+    if (isHanging(p) && p.reviewUntil) return p; // it is done, and lies at Junction41: there is nothing to stop
     if (!note.isStopped) {
       await calls.stop(p);
       await hire.change((kept) => { kept.helpers[note.no - 1].isStopped = true; });

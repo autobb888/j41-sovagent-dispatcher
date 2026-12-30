@@ -7,7 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { MAX_FRAME_PLAINTEXT } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/index.js');
 const { HireError } = require('../src/sealed-hires/errors');
-const { createHelpersScene, HELPER } = require('./helpers/helpers-scene');
+const { door: { reasons: REASONS } } = require('../src/junction41-rules');
+const { createHelpersScene, HELPER, HOUR } = require('./helpers/helpers-scene');
 
 const last = (x) => x.purchases().at(-1);
 const chatOf = async (x) => (await x.hire.history({ after: 0, limit: 100 })).entries.filter((e) => e.kind === 'chat').map((e) => [e.by, e.text]);
@@ -144,6 +145,64 @@ test('the worker hears how its helper stands, once for each change, and gets the
   assert.deepEqual([now.name, now.stored === f.stored], ['page-2-new.txt', false]);
   await assert.rejects(x.s.worker.desk.getFile({ stored: f.stored, into }), (e) => e.code === 'HIRE_FILE_NONE');
   assert.deepEqual(await x.s.worker.desk.getFile({ stored: now.stored, into }), { size: 11 });
+});
+
+test('a helper that was paid was hired, whatever stands in the way of its work: it says so, and nobody else is hired until that is known', async (t) => {
+  const hangs = [['working', null, 'DELIVERY_UNCHECKED'], ['needs_owner', 'files_missing', 'HIRE_FILE_ABSENT'], ['needs_owner', 'held_back', 'SOVGUARD_STOPPED'], ['needs_owner', 'files_dont_fit', 'ENOSPC'], ['needs_owner', 'error', 'ODD'], ['needs_owner', 'identity_revoked', 'IDENTITY_REVOKED']];
+  const x = await createHelpersScene(t);
+  await x.engage();
+  const p = await x.works();
+  for (const [state, reason, cause] of hangs) {
+    const n = x.got().length;
+    x.move(p.id, { state, reason, cause, todo: null });
+    await x.until(() => x.got().length > n && x.got().at(-1).state === state, `${state} ${reason}`);
+    const said = x.got().at(-1);
+    assert.deepEqual([said.isHanging, said.says], [true, 'It is paid, and its work isn\'t here yet.'], reason);
+    const no = await x.engage({ listing: 'svc-2' });
+    assert.deepEqual([no.isDone, no.code, x.purchases().length], [true, 'HELPERS_WAITS', 1], reason);
+    assert.match(no.result.says, /^A helper that you hired is paid, and its work isn't here yet\. Nobody else can be hired/);
+  }
+  x.identities = {}; // nor while the node is away: the wish isn't kept until it could be somebody else for the same part
+  assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_WAITS');
+  await x.delivered();
+  await x.until(() => x.got().at(-1).state === 'delivered');
+  assert.ok(!x.got().at(-1).isHanging);
+});
+
+test('whether its payment left isn\'t known: that is no "couldn\'t be hired" either, and nobody takes its place', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  x.move(last(x).id, { begun: true, jobId: 'job-h', state: 'needs_owner', reason: 'payment_unknown', cause: 'PAY_UNKNOWN', todo: null });
+  await x.until(() => x.got().length > 0);
+  assert.deepEqual([x.got().at(-1).isHanging, x.got().at(-1).says], [true, 'It isn\'t at work yet, and nobody can say now whether it will be.']);
+  assert.equal((await x.engage({ listing: 'svc-2' })).code, 'HELPERS_WAITS');
+});
+
+test('no reason that there is makes one that was paid "not hired", also when it is over', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  const p = await x.works();
+  await x.until(() => x.got().length === 1);
+  for (const state of ['disputed', 'ended']) for (const reason of Object.keys(REASONS)) {
+    const n = x.got().length;
+    x.door.book.change(p.id, { state, reason, cause: null, todo: null });
+    x.host.heard({ purchaseId: p.id });
+    await x.until(() => x.got().length > n, `${state} ${reason}`);
+    const { says, isHanging } = x.got().at(-1);
+    assert.ok(says && !/hired/.test(says), `${state} ${reason}: ${says}`);
+    assert.equal(isHanging, false);
+  }
+});
+
+test('one whose part lies at Junction41 and can\'t be checked here isn\'t asked to stop, and holds no end up', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  const p = await x.works();
+  x.job = { status: 'delivered' };
+  x.move(p.id, { state: 'working', cause: 'DELIVERY_UNCHECKED', reviewUntil: new Date(Date.now() + HOUR).toISOString(), todo: null });
+  assert.equal((await x.asks({ what: 'finish', id: 'f1', no: 1, rating: null, text: null })).code, null);
+  await x.host.of('writer').close(x.hire);
+  assert.deepEqual([x.did, x.hire.kept().areHelpersClosed], [[], true]);
 });
 
 test('a name that a helper gave its file is never part of a path: the worker gets the one that it has on this computer', async (t) => {

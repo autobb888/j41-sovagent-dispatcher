@@ -271,6 +271,24 @@ test('that one works is no message; that one doesn\'t go on is, with the reason 
   assert.deepEqual([helpers.areAtWork, /does nothing more/.test(helpers.standing())], [false, true]);
 });
 
+test('one that is paid and whose work isn\'t here yet: the model hears that, waits for it, and never that it does nothing more', async (t) => {
+  const w = setUp(t);
+  const helpers = await hired(w);
+  const is = { what: 'helper', no: 1, name: 'Translations', total: '1.05000000', says: 'It is paid, and its work isn\'t here yet.', isHanging: true, files: [] };
+  await w.step('helper-1-1', { ...is, state: 'working' });
+  assert.match(helpers.standing(), /- helper 1, 1\.05 VRSCTEST: is hired, and its work isn't here yet\. Hire nobody else for its part/);
+  await w.step('helper-1-2', { ...is, state: 'needs_owner' });
+  await until(() => w.heard.length === 1);
+  assert.match(w.heard[0].content, /Helper 1 \("Translations"\): It is paid, and its work isn't here yet\. It may still come, as a message of its own\. Nobody else can be hired for its part until then\. If that part can't wait, do it yourself/);
+  assert.doesNotMatch(w.heard[0].content, /nothing more|missing/);
+  assert.deepEqual([helpers.areAtWork, w.heard.length], [true, 1], 'the first was no news');
+  w.answers.finish = { code: 'HELPERS_NOT_NOW', result: { says: 'That can\'t be done now. Go on without it.' } };
+  assert.match(await helpers.end(), /hasn't brought its part/);
+  await w.delivers('helper-1-3');
+  await until(() => w.heard.length === 2);
+  assert.match(helpers.standing(), /has delivered: file 1/);
+});
+
 test('one that the model is done with is no news any more, except for what it still delivers', async (t) => {
   const w = setUp(t);
   const helpers = await hired(w);

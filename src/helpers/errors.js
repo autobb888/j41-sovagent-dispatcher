@@ -14,6 +14,7 @@ const SENTENCES = Object.freeze({
   HELPERS_PRICE: 'It costs more by now than when you found it. Look for it again, and decide anew',
   HELPERS_TIME: 'It wouldn\'t be done before this hire ends. Do that part yourself, or say in your delivery that it is missing',
   HELPERS_RUNNING: 'You have hired this one for this hire already, and it isn\'t done. Wait for what it sends, write to it, or finish it first',
+  HELPERS_WAITS: 'A helper that you hired is paid, and its work isn\'t here yet. Nobody else can be hired until it is known what becomes of that. Go on with your own part, and do that one yourself if it can\'t wait',
   HELPERS_NOT_HIRED: 'It couldn\'t be hired. Take another one, or do that part yourself',
   HELPERS_TOO_MANY: 'Too many are hired at the same time, or were asked for in a short time. Do that part yourself, and ask for nobody else in this answer',
   HELPERS_LONG: 'That is too long for a helper. Write only what its part needs, and in fewer words',

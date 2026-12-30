@@ -254,8 +254,7 @@ test('all helpers of the hire together stay within its sum, whatever the worker 
 test('what is the owner\'s to know, the worker doesn\'t hear: it reads one sentence, and the log has the reason', async (t) => {
   const x = await createHelpersScene(t);
   x.rules([{ effect: 'deny', kind: 'any', seller: HELPER, listing: 'any' }]);
-  const { says: NOT } = (await x.engage()).result;
-  assert.equal(NOT, 'It couldn\'t be hired. Take another one, or do that part yourself.');
+  assert.equal((await x.engage()).result.says, 'It couldn\'t be hired. Take another one, or do that part yourself.');
   assert.match(x.log.at(-1), /helper 1: A rule of the owner forbids it\./);
   x.rules([]);
   await x.engage({ listing: 'svc-2' });
@@ -264,7 +263,7 @@ test('what is the owner\'s to know, the worker doesn\'t hear: it reads one sente
     x.move(x.purchases().at(-1).id, { state: 'needs_owner', reason, cause });
     await x.until(() => x.log.some((line) => words.test(line)), reason);
     await x.until(() => x.got().at(-1)?.state === 'needs_owner');
-    assert.equal(x.got().at(-1).says, NOT);
+    assert.equal(x.got().at(-1).says, 'It is paid, and its work isn\'t here yet.');
   }
   x.move(x.purchases().at(-1).id, { state: 'ended', reason: 'seller_declined' });
   await x.until(() => x.got().at(-1).state === 'ended');
