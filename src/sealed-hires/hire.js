@@ -109,7 +109,7 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       const wasPassed = by === role || notes.allowed.includes(hash) || (!held && e.no <= notes.place && !notes.look.some((l) => l.no === e.no));
       if (held && !isHeldToo) return { ...message, code: held.code ?? 'SOVGUARD_STOPPED', why: held.why ?? null };
       const { no, isUnsure, check } = wasPassed || isHeldToo ? { isUnsure: notes.unsure.includes(e.no), check: (notes.checks ?? []).find((c) => c.no === e.no)?.check } : await lookedAt(lookAt, askAbout(h.about(), { kind, text, about, files: list }));
-      if (no) return { ...message, code: no.code, why: no.why };
+      if (no) return { ...message, code: no.code, why: no.why, ...(no.laterMs && { laterMs: no.laterMs }) };
       return { ...message, text, about, files: list, ...(isUnsure ? { flagged: true } : {}), ...(check ? { check } : {}), ...(isHeldToo && held ? { heldFor: { code: held.code ?? 'SOVGUARD_STOPPED', why: held.why ?? null } } : {}) };
     } catch (err) {
       if (err?.name !== 'SealedHireError') throw err;

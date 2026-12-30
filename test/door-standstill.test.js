@@ -117,7 +117,7 @@ async function deliveredWhile(x, away) {
   await x.until(() => x.worker.desks.has(jobId), () => 'its work never began');
   away();
   x.delivers = does;
-  return { id, isDelivered: () => x.j41.jobs.get(jobId).status === 'delivered' };
+  return { id, jobId, isDelivered: () => x.j41.jobs.get(jobId).status === 'delivered' };
 }
 
 for (const [what, begins, ends, cause] of [
@@ -125,10 +125,10 @@ for (const [what, begins, ends, cause] of [
   ['Junction41 doesn\'t hand out its message', (x) => { x.front = ({ at }) => (/^GET .*\/frames/.test(at) ? 'cut' : undefined); }, (x) => { x.front = null; }, 'NO_CONNECTION'],
   ['Junction41 doesn\'t hand out its files', (x) => { x.front = ({ at }) => (/^GET .*\/sealed-files\//.test(at) ? { status: 503, code: 'DOWN' } : undefined); }, (x) => { x.front = null; }, null],
 ]) {
-  test(`the work is delivered while ${what}: the purchase stays with the seller, is no matter for the owner, and is looked at again in a moment`, async (t) => {
+  test(`the work is delivered while ${what}: the purchase stays with the seller, is no matter for the owner, and goes on once that is over`, async (t) => {
     const x = await createDoorScene(t);
     await x.open();
-    const { id, isDelivered } = await deliveredWhile(x, () => begins(x));
+    const { id, jobId, isDelivered } = await deliveredWhile(x, () => begins(x));
     const states = new Set();
     let p = null;
     await x.until(async () => { p = await x.get(id); states.add(p.state); return isDelivered() && (cause ? p.cause === cause : Boolean(p.cause)); }, () => JSON.stringify(p));
@@ -140,10 +140,10 @@ for (const [what, begins, ends, cause] of [
     assert.match((await listed(x, id))[0].text, /doesn't get on/);
 
     ends(x);
-    const back = Date.now();
+    x.tells('job.delivered', jobId); // news of it is looked at when it comes, however long the wait is by now
     p = await x.goesTo(id, 'delivered');
-    assert.ok(Date.now() - back < 60_000, `${Date.now() - back} ms after it was back`);
-    assert.deepEqual([p.files.length, p.cause, await listed(x, id)], [3, null, []]);
+    assert.deepEqual([p.files.length, p.cause], [3, null]);
+    await x.until(async () => (await listed(x, id)).length === 0, () => 'its owner still reads of it'); // once that look is over
   });
 }
 
@@ -182,6 +182,30 @@ test('where the delivery is read and where its files are fetched, the same failu
     const read = await orCode(async () => { throw e; });
     assert.deepEqual([read.retryable === true, (await goes(e))[0], (await goes(read))[0]], isLater ? [true, 'working', 'working'] : [false, 'needs_owner', 'needs_owner'], what);
   }
+});
+
+test('work that isn\'t here is looked at again ever more rarely, and never before the time that was asked for', async () => {
+  const time = Date.parse('2026-12-30T12:00:00Z');
+  const line = new HireError('NO_CONNECTION');
+  /** `away`: so many seconds it hasn't been here already. `left`: so many until nobody can complain any more. */
+  const waits = async (no, { away = null, left = null } = {}) => {
+    const { says, is } = await looksWith(no, away === null ? {} : { notHereSince: new Date(time - away * 1000).toISOString() }, left === null ? {} : { reviewWindowExpiresAt: new Date(time + left * 1000).toISOString() }, () => time);
+    assert.equal(is.notHereSince, new Date(time - (away ?? 0) * 1000).toISOString(), 'since when is noted once');
+    return says[3] / 1000;
+  };
+  assert.deepEqual([await waits(line), await waits(line, { away: 60 }), await waits(line, { away: 400 }), await waits(line, { away: 2000 }), await waits(line, { away: 90_000 })], [20, 20, 100, 500, 600]);
+  const { orCode } = createReading({});
+  const read = (e) => orCode(async () => { throw e; });
+  const many = failed({ code: 'RATE_LIMITED', statusCode: 429, retryAfter: 120 });
+  assert.deepEqual([await waits(many), await waits(await read(many)), await waits(await read(new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 }))), await waits({ code: 'HIRE_FILE_WAITS', retryable: true, laterMs: 45_000 })], [120, 120, 60, 45]);
+  assert.deepEqual([await waits(many, { away: 90_000 }), await waits(failed({ code: 'RATE_LIMITED', statusCode: 429, retryAfter: 1200 }), { away: 90_000 })], [600, 1200]);
+  // Never more than a quarter of what is left to complain in, whoever asks for it and whatever is wrong.
+  assert.deepEqual([await waits(line, { away: 90_000, left: 1200 }), await waits(many, { left: 200 }), await waits(line, { left: 60 }), await waits(line, { left: 8 })], [300, 50, 15, 10]);
+  assert.deepEqual([await waits({ code: 'SOVGUARD_STOPPED', retryable: false }), await waits({ code: 'SOVGUARD_STOPPED', retryable: false }, { left: 1200 })], [600, 300]);
+  assert.equal(await waits(line, { away: 90_000, left: -5 }), 600, 'and once that is over, it goes on as slowly as before');
+  assert.equal(await waits(failed({ code: 'ENOSPC', syscall: 'write' })), 20, 'a disk that has room again is seen soon');
+  const { is } = await looksWith(null, { notHereSince: new Date(time).toISOString() });
+  assert.equal(is.notHereSince, null, 'it is here');
 });
 
 test('the files of an older hire, while Junction41 doesn\'t answer: they are on their way too', async () => {

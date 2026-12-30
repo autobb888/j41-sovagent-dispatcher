@@ -22,14 +22,14 @@ function createFiles({ book, now = Date.now }) {
   const roundOf = (p, key) => (p.delivery?.key === key ? p.delivery.round : (p.delivery?.round ?? 0) + 1);
 
   return {
-    /** Fetches a delivery and notes its files. Gives null, or why it isn't here: {code}, `retryable` where they couldn't be had just now. What came stays for the next try. */
+    /** Fetches a delivery and notes its files. Gives null, or why it isn't here: {code}, `retryable` where they couldn't be had just now, with `laterMs` where somebody said how long that takes. What came stays for the next try. */
     async save(p, delivery, hire) {
       const round = roundOf(p, delivery.key);
       const into = path.join(book.filesOf(p.id), String(round));
       let got;
       try { got = await hire.fetch(into); } catch (e) { return e; }
       const missing = got.find((f) => f.code || !f.path);
-      if (missing) return { code: missing.code ?? 'HIRE_FILE_ABSENT', retryable: missing.retryable === true };
+      if (missing) return { code: missing.code ?? 'HIRE_FILE_ABSENT', retryable: missing.retryable === true, laterMs: missing.laterMs };
       const root = book.filesOf(p.id);
       const files = got.map((f, i) => {
         const at = path.relative(root, path.resolve(f.path));

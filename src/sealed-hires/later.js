@@ -18,4 +18,7 @@ function isLater(e) {
   return e instanceof Error && !isOurs(e) && isFromThere(e) && fateOf(e) === 'later';
 }
 
-module.exports = { isLater };
+/** The same as fields, for an answer that holds a code in place of an error: `laterMs` where somebody said how long to wait. */
+const laterOf = (e) => (isLater(e) ? { retryable: true, ...(waitOf(e) !== null && { laterMs: waitOf(e) }) } : {});
+
+module.exports = { isLater, laterOf };

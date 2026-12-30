@@ -21,7 +21,7 @@ const { createRequests } = require('../hire-requests');
 const { listingPriceIn } = require('../listing-price');
 const { listingIn, nameOnChain } = require('../order-facts');
 const { isLate } = require('../promised-work');
-const { fateOf } = require('../sealed-hires/junction41');
+const { fateOf, waitOf } = require('../sealed-hires/junction41');
 const { isLater } = require('../sealed-hires/later');
 const { runnerOf } = require('../hosting/who-runs');
 const { callError, causeOf, reasonOf } = require('./codes');
@@ -34,6 +34,7 @@ const WALLET_AGAIN_MS = 20_000;
 const SOON_MS = 5000;
 const HOUR_AGAIN_MS = 5 * 60_000;
 const OWNER_AGAIN_MS = 10 * 60_000;
+const LAST_AGAIN_MS = 10_000;
 const DAY_MS = 24 * 3600_000;
 /** They do it again, and until when isn't known yet. */
 const REDO = { from: null, isOver: false, isOwners: false };
@@ -244,6 +245,16 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     return p;
   }
 
+  /**
+   * How long until work that isn't here is looked at again. Where that may end by itself it begins with seconds and takes a quarter of the time that has gone by already, up to
+   * ten minutes, or as long as was asked for: whoever has too much to do isn't asked by each purchase all the time. It is never more than a quarter of what is left to complain in.
+   */
+  function againIn({ notHereSince, reviewUntil }, no, mayEnd) {
+    const wait = mayEnd ? Math.max(WALLET_AGAIN_MS, Math.min(OWNER_AGAIN_MS, (now() - Date.parse(notHereSince)) / 4), waitOf(no) ?? 0) : OWNER_AGAIN_MS;
+    const left = reviewUntil ? Date.parse(reviewUntil) - now() : 0;
+    return left > 0 ? Math.max(LAST_AGAIN_MS, Math.min(wait, left / 4)) : wait;
+  }
+
   async function follow(p) {
     const hire = await hands(p);
     const is = await hire.look();
@@ -251,16 +262,17 @@ function createWork({ tools, move, payMore, paymentOnFile, paidOnTop = () => [],
     p = noteByHand(p);
     if (is.dispute?.action === 'rework' && !is.dispute.code) is.dispute.isOwners = await hire.isOwners(p.complaint);
     const redo = is.redo && { from: is.redo.from, isOver: isLate(is.redo.from, now()), isOwners: await hire.isOwners(p.complaint) }; // on whose complaint they do it again
-    let next = { lateSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
+    let next = { lateSince: null, notHereSince: null, ...stateOf(p, is), reviewUntil: is.reviewUntil, sovguard: is.sovguard, toPay: toPay(p, hire, is), ...(redo || p.redo ? { redo } : {}) };
     // No news comes when the seller's time is over, and it may begin with a payment.
     let again = !next.redo || next.redo.isOver ? undefined : next.redo.from === null ? HOUR_AGAIN_MS : Math.min(DAY_MS, Math.max(0, Date.parse(next.redo.from) - now()) + 500);
     if (is.delivery && is.status !== 'rework' && !['ended', 'refused'].includes(next.state) && is.delivery.key !== p.delivery?.key) {
       const no = is.delivery.code ? is.delivery : await saveFiles(p, is.delivery, hire);
       if (no) {
+        next.notHereSince = p.notHereSince ?? new Date(now()).toISOString();
         const isWaiting = isLater(no); // that says nothing about the work, and it isn't its owner's to mend
         // It isn't the program's to accept before its files are here.
         next = { ...next, ...(next.state === 'delivered' ? { state: isWaiting ? 'working' : 'needs_owner' } : {}), reason: isWaiting ? next.reason : reasonOf(no), cause: no.code };
-        again = isWaiting || (!is.delivery.code && isAway(no)) ? WALLET_AGAIN_MS : OWNER_AGAIN_MS;
+        again = againIn(next, no, isWaiting || reasonOf(no) === 'files_dont_fit');
       } else next = { ...next, deliverySignedAt: is.delivery.signedAt };
     }
     if (next.todo === null && p.more) takeMore.back(p); // nobody pays that any more

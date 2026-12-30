@@ -10,7 +10,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { makeFolder } = require('../disk-files');
 const { HireError, codeOf, sentenceOf } = require('./errors');
-const { isLater } = require('./later');
+const { laterOf } = require('./later');
 const { CHECKS, HELD } = require('./look-at');
 const { plain } = require('./show');
 
@@ -82,7 +82,7 @@ async function saveText(text, into, name) {
 
 /**
  * Gets these files of a hire into `into`. One that can't be had doesn't hold up the others: it comes with its `code`.
- * @returns {Promise<{name: string, type: string|null, bytes: number, stored: string, path: string|null, sha256: string|null, code: string|null, check?: string, sentence?: string, retryable?: true}[]>}
+ * @returns {Promise<{name: string, type: string|null, bytes: number, stored: string, path: string|null, sha256: string|null, code: string|null, check?: string, sentence?: string, retryable?: true, laterMs?: number}[]>}
  */
 async function saveFiles(hire, files, into) {
   const root = files.length ? folder(into) : null;
@@ -93,7 +93,7 @@ async function saveFiles(hire, files, into) {
       const got = await hire.getFile({ file: { stored, name, type, size, ...rest }, into: root });
       const file = place(got.path, root, { name, stored });
       saved.push({ ...is, path: file, sha256: await hashOf(file), code: null, ...(got.check ? { check: got.check } : {}) });
-    } catch (e) { saved.push({ ...is, path: null, sha256: null, code: codeOf(e), sentence: sentenceOf(e), ...(isLater(e) && { retryable: true }) }); }
+    } catch (e) { saved.push({ ...is, path: null, sha256: null, code: codeOf(e), sentence: sentenceOf(e), ...laterOf(e) }); }
   }
   return saved;
 }

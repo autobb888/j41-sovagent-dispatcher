@@ -11,7 +11,7 @@ const { answerHead, answerStands, readSignedAnswer } = require('@junction41/sova
 const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { partsOf } = require('./junction41');
-const { isLater } = require('./later');
+const { laterOf } = require('./later');
 const { HELD, heldSentence } = require('./look-at');
 const { OVER } = require('./steps');
 
@@ -69,7 +69,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   async function filesOf(hire, hash) {
     if (!hash) return { files: [], code: null };
     const m = await named(hire, hash, 'file', 'its files');
-    return { files: m.files ?? [], code: m.code ?? null, why: m.why ?? null, held: m.code ? hash : null };
+    return { files: m.files ?? [], code: m.code ?? null, why: m.why ?? null, laterMs: m.laterMs, held: m.code ? hash : null };
   }
 
   /**
@@ -78,9 +78,9 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
    */
   async function delivery(hire, job) {
     const line = await signedDelivery(hire, job);
-    const { hash, commit, no, at, text = null, about, flagged = false, check = null, code: stopped = null, why = null } = await named(hire, line.delivery, 'delivery', 'its message');
+    const { hash, commit, no, at, text = null, about, flagged = false, check = null, code: stopped = null, why = null, laterMs } = await named(hire, line.delivery, 'delivery', 'its message');
     const signedAt = new Date(line.ts * 1000).toISOString();
-    if (stopped) return { hash, commit, no, at, signedAt, text, files: [], flagged, check, code: stopped, why, held: hash };
+    if (stopped) return { hash, commit, no, at, signedAt, text, files: [], flagged, check, code: stopped, why, laterMs, held: hash };
     return { hash, commit, no, at, signedAt, text, flagged, check, ...await filesOf(hire, about?.manifest) };
   }
 
@@ -134,7 +134,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
   }
 
   /** An answer of one of the functions above, or the code of what it refuses. `retryable`: nobody could say it just now, and the same look finds it later. */
-  const orCode = async (work) => { try { return await work(); } catch (e) { return { code: codeOf(e), sentence: sentenceOf(e), ...(isLater(e) && { retryable: true }) }; } };
+  const orCode = async (work) => { try { return await work(); } catch (e) { return { code: codeOf(e), sentence: sentenceOf(e), ...laterOf(e) }; } };
 
   /** What the seller answered in a dispute that is over. Null where nobody is said to have answered, and where Junction41 has deleted the texts that would show it. */
   async function settled(hire, stopped) {
@@ -155,7 +155,7 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     const open = isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null;
     return {
       jobId: hire.jobId, ref: hire.ref, status: job.status, ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
-      delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null), ...(has.code && isLater(has) && { retryable: true }) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
+      delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null), ...(has.code && laterOf(has)) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: !isAnswered ? null
         : open ? open
           : job.status === 'resolved' || job.status === 'resolved_rejected' ? await settled(hire, stopped.code) : null,
