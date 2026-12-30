@@ -101,21 +101,21 @@ async function passOnOwn(name, { yes = false, keep, ...others }, d) {
     const { client } = agent;
     held = await d.hold(id, client);
     if (held.no) throw refuse('WALLET_BUSY', `${BUSY[held.no](held.waits ?? undefined)} Run this again in a few minutes.`);
-    const whileItMay = async () => { await whileNothingIsOwed(id, { client, dir }); await whileNothingIsOpen(id, { client, dir }); };
-    await whileItMay();
+    const whileItMay = async () => { await whileNothingIsOwed(id, { client, dir }); return whileNothingIsOpen(id, { client, dir }); };
+    const complaints = await whileItMay();
     const { pieces: all, left } = piecesOf((await client.getUtxos()).utxos, { iAddress, address: iAddress });
     const pieces = lessKept(all, stay);
     const stays = leftInWords(left, coin);
     if (!pieces.length) {
       say(`Nothing lies at ${id} that could go${stay ? `, beside the ${coins(stay)} ${coin} that stay there for the chain's fees` : ''}. What was paid to it a moment ago counts once a block has it.`);
-      if (stays) say(stays);
+      for (const more of [stays, complaints]) if (more) say(more);
       return;
     }
 
     const to = await receiverOf(keys, d);
     say(`\n  ${coins(pieces.reduce((sum, p) => sum + p.sats, 0))} ${coin} go from ${id} to ${to.shown}, who can take it back. The network keeps ${coins(FEE_SATS * pieces.length)}${stay ? `, and ${coins(stay)} stay at ${id} for the chain's fees` : ''}.`);
     if (pieces.length > 1) say(`  It takes ${pieces.length} transactions: ${pieces.map((p) => coins(p.sats)).join(', ')}.`);
-    if (stays) say(`  ${stays}`);
+    for (const more of [stays, complaints]) if (more) say(`  ${more}`);
     const noted = door.facts(id).takenBackBy?.recoverer;
     const isNoted = noted === to.address;
     if (!isNoted) say(`\n  Look twice: ${noted ? `who could take it back was noted here as ${noted}, and now it is ${to.shown}` : `who can take it back is by the chain ${to.shown}, and nothing is noted here about that`}.`);

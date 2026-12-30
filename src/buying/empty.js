@@ -9,6 +9,8 @@ const { askYes } = require('../ask');
 const { lookAt, nodeCalled } = require('../chain-rpc');
 const { createBook } = require('../door/book');
 const { FEE_SATS } = require('../fee-tank');
+const { readPages } = require('../job-pages');
+const { unansweredSince } = require('../lists/running');
 const { sendFailure } = require('../money-outcome');
 const { lastBlockFor } = require('../payment-expiry');
 const { isPlainCoin, coinsLeftAlone, leftInWords } = require('../plain-coins');
@@ -28,22 +30,47 @@ const OPEN = ['requested', 'accepted', 'in_progress', 'paused', 'rework', 'deliv
 /** A piece of money at the address of its key that is no larger than this stays there, for the chain's fees. What Junction41 gives a new name can be more: that pays hires too, and goes along. */
 const KEPT_FOR_FEES_SATS = 2_000_000;
 
-/** Refuses while something that `id` bought is open: of its programs, or by hand. */
+/** So many jobs that aren't over it reads. */
+const PAGES = { pageSize: 100, maxPages: 10 };
+
+/**
+ * Refuses while something that `id` bought is open: of its programs, or by hand. A complaint that the seller doesn't answer in time stays open however long
+ * they take, and nothing can be due there without the buyer's yes: that is no reason to wait.
+ * @returns {Promise<string|null>} what to say of such complaints
+ */
 async function whileNothingIsOpen(id, { client, dir }) {
   const ofPrograms = createBook({ dir }).open().filter((p) => p.buyerAgent === id && !p.isDone); // for one that only waits for its files nothing can be to pay
+  const unsure = (e) => refuse('OPEN_NOT_CHECKED', `Junction41 doesn't say now whether something that ${id} bought is still open (${untrusted(e.message, 200)}). Try again in a while.`);
   let jobs;
-  try { jobs = (await client.getMyJobs({ role: 'buyer', status: OPEN.join(','), limit: 100 })).data.filter((j) => !ofPrograms.some((p) => p.jobId === j.id)); } catch (e) {
-    throw refuse('OPEN_NOT_CHECKED', `Junction41 doesn't say now whether something that ${id} bought is still open (${untrusted(e.message, 200)}). Try again in a while.`);
+  try {
+    const all = await readPages(async (page) => {
+      const { data } = await client.getMyJobs({ role: 'buyer', status: OPEN.join(','), ...page });
+      if (!Array.isArray(data)) throw new Error('it gave no list');
+      return data;
+    }, PAGES);
+    if (all.hasMore) throw new Error(`only the newest ${all.jobs.length} were read`);
+    ({ jobs } = all);
+  } catch (e) { throw unsure(e); }
+  const mayCost = (named) => refuse('BUYER_BUSY', `${id} still has something open, and may have to pay for it: ${named.slice(0, 10).join(', ')}${named.length > 10 ? ` and ${named.length - 10} more` : ''}. Run this again when it is over.`);
+
+  const all = [
+    ...ofPrograms.map((p) => ({ named: `purchase ${p.id} (${p.state})`, short: p.id, job: p.state === 'disputed' && !p.more ? jobs.find((j) => j.id === p.jobId && j.status === 'disputed') : null })),
+    ...jobs.filter((j) => !ofPrograms.some((p) => p.jobId === j.id)).map((j) => ({ named: `job ${untrusted(j.id, 60)} (${untrusted(j.status, 20)})`, short: untrusted(j.id, 60), job: j.status === 'disputed' ? j : null })),
+  ];
+  const open = all.filter((one) => !one.job);
+  if (open.length) throw mayCost(open.map((one) => one.named));
+  const waits = [];
+  for (const one of all) {
+    let answer;
+    try { answer = await client.getDispute(one.job.id); } catch (e) { throw unsure(e); }
+    (unansweredSince(one.job, answer, Date.now()) ? waits : open).push(one);
   }
-  const open = [...ofPrograms.map((p) => `purchase ${p.id} (${p.state})`), ...jobs.map((j) => `job ${untrusted(j.id, 60)} (${untrusted(j.status, 20)})`)];
-  // Which complaint is whose, and whether it is answered, the list doesn't say.
-  const complaints = jobs.filter((j) => j.status === 'disputed').map((j) => untrusted(j.id, 60));
-  const takeBack = [
-    complaints.length && ` A complaint of yours waits until the seller answers it, however long that takes. Taking it back frees this wallet: \`j41-dispatcher dispute-withdraw ${id} ${complaints.length === 1 ? complaints[0] : '<job>'}\`. That job can't be disputed again then.`,
-    ofPrograms.some((p) => p.state === 'disputed' && p.complaint) && ' Your program can take its own complaint back.',
-  ].filter(Boolean).join('');
-  if (open.length) throw refuse('BUYER_BUSY', `${id} still has something open, and may have to pay for it: ${open.slice(0, 10).join(', ')}${open.length > 10 ? ` and ${open.length - 10} more` : ''}. Run this again when it is over.${takeBack}`);
+  if (open.length) throw mayCost(open.map((one) => one.named));
+  if (!waits.length) return null;
+  const which = listed(waits.map((one) => one.short));
+  return `Your ${waits.length > 1 ? `complaints about ${which} stay open until the sellers answer them` : `complaint about ${which} stays open until the seller answers it`}. Money that comes back then comes to ${id}: run this command again after that.`;
 }
+const listed = (some) => (some.length > 1 ? `${some.slice(0, -1).join(', ')} and ${some.at(-1)}` : some[0]);
 
 const atStart = (text) => text[0].toUpperCase() + text.slice(1);
 /** A node that is further behind names the owner of before. */
@@ -165,12 +192,12 @@ async function emptyBuyer(name, { yes = false }, d) {
     const { client } = agent;
     held = await d.hold(id, client);
     if (held.no) throw refuse('WALLET_BUSY', `${BUSY[held.no](held.waits ?? undefined)} Run this again in a few minutes.`);
-    await whileNothingIsOpen(id, { client, dir: d.dir });
+    const complaints = await whileNothingIsOpen(id, { client, dir: d.dir });
     const { pieces, left } = piecesOf((await client.getUtxos()).utxos, keys);
     const stays = leftInWords(left, coin);
     if (!pieces.length) {
       say(`Nothing lies at ${id} that could be sent. What was sent to it a moment ago counts once a block has it.`);
-      if (stays) say(stays);
+      for (const more of [stays, complaints]) if (more) say(more);
       return;
     }
 
@@ -186,7 +213,7 @@ async function emptyBuyer(name, { yes = false }, d) {
 
     say(`\n  ${coins(pieces.reduce((sum, p) => sum + p.sats, 0))} ${coin} go from ${id} to ${to.shown}${owner ? ', who can take it back' : ''}. The network keeps ${coins(FEE_SATS * pieces.length)}.`);
     if (pieces.length > 1) say(`  It takes ${pieces.length} transactions: ${pieces.map((p) => coins(p.sats)).join(', ')}.`);
-    if (stays) say(`  ${stays}`);
+    for (const more of [stays, complaints]) if (more) say(`  ${more}`);
     say(`  Its programs can't buy anything with it until new money comes to ${keys.iAddress}.\n`);
     const noted = door.facts(id).takenBackBy?.recoverer;
     const isNoted = noted === owner?.address;

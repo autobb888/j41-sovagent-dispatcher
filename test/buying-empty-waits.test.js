@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { acquireFileLock, releaseFileLock } = require('../src/file-lock');
 const { EVE, I } = require('./helpers/buying-world');
-const { shop, bought, refused, read, at } = require('./helpers/empty-buyer');
+const { shop, bought, disputed, refused, read, at } = require('./helpers/empty-buyer');
 
 test('nothing goes while something that it bought is open, and what is open is named. A hire that is over and only waits for its files is no reason', async (t) => {
   const w = await shop(t);
@@ -17,9 +17,9 @@ test('nothing goes while something that it bought is open, and what is open is n
   assert.doesNotMatch(out, /pur_a|pur_b/);
   fs.rmSync(path.join(w.dir, 'purchases'), { recursive: true });
   bought(w, 'd', { state: 'working', todo: 'follow', isDone: true }); // over and paid: only its files aren't here yet
-  const open7 = ['requested', 'accepted', 'in_progress', 'paused', 'rework', 'delivered', 'disputed'];
-  w.jobs = open7.map((status) => ({ id: `job-${status}`, status }));
-  await refused(w, new RegExp(open7.map((status) => `job-${status}`).join('.*')), '--yes');
+  const open6 = ['requested', 'accepted', 'in_progress', 'paused', 'rework', 'delivered'];
+  w.jobs = open6.map((status) => ({ id: `job-${status}`, status }));
+  await refused(w, new RegExp(open6.map((status) => `job-${status}`).join('.*')), '--yes');
   for (const none of [null, undefined]) {
     w.jobs = none;
     await refused(w, /Junction41 doesn't say/, '--yes');
@@ -28,19 +28,77 @@ test('nothing goes while something that it bought is open, and what is open is n
   assert.equal((await w.run('buyer', 'empty', 'newbie', '--yes')).code, 0);
 });
 
-test('a complaint can wait for its answer without end, so it is said how the buyer takes one back, and only where there is one', async (t) => {
+test('a complaint that waits for the seller however long it takes stops nothing: the money goes, and it is said what stays open and what to do when money comes back', async (t) => {
+  const w = await shop(t, { typed: ['y'] });
+  w.jobs = [disputed(w, 'job-1'), disputed(w, 'job-2')];
+  w.jobs.push({ id: 'job-3', status: 'delivered' });
+  const no = await refused(w, /may have to pay for it: job job-3 \(delivered\)\. Run this again when it is over\. Nothing was sent/, '--yes');
+  assert.doesNotMatch(no, /job-1|job-2|complaint/);
+  w.jobs.pop();
+  const { code, out } = await w.run('buyer', 'empty', 'newbie');
+  assert.equal(code, 0, out);
+  assert.deepEqual(w.sent.map((s) => s.to), [[['bob', 499_990_000]]]);
+  const said = /Your complaints about job-1 and job-2 stay open until the sellers answer them\. Money that comes back then comes to newbie: run this command again after that\./;
+  assert.match(out.split('(y/N)')[0], said, 'before the yes');
+  assert.doesNotMatch(out, /dispute-withdraw|takes? it back frees/);
+
+  // With nothing left there, one that is open is still named.
+  w.coins = [];
+  fs.rmSync(path.join(w.own, 'wallet-pending.json'), { force: true });
+  w.jobs = [disputed(w, 'job-1')];
+  assert.match((await w.run('buyer', 'empty', 'newbie', '--yes')).out, /Nothing lies at newbie[^]*Your complaint about job-1 stays open until the seller answers it\. Money that comes back then comes to newbie: run this command again after that\./);
+});
+
+test('every other complaint stops it, without advice to take one back', async (t) => {
   const w = await shop(t);
-  w.jobs = [{ id: 'job-1', status: 'delivered' }];
-  assert.doesNotMatch(await refused(w, /job-1 \(delivered\)/, '--yes'), /complaint/);
-  w.jobs = [{ id: 'job-1', status: 'delivered' }, { id: 'job-2', status: 'disputed' }];
-  await refused(w, /Run this again when it is over\. A complaint of yours waits until the seller answers it, however long that takes\. Taking it back frees this wallet: `j41-dispatcher dispute-withdraw newbie job-2`\. That job can't be disputed again then\. Nothing was sent\./, '--yes');
-  w.jobs = [{ id: 'job-2', status: 'disputed' }, { id: 'job-3', status: 'disputed' }];
-  await refused(w, /`j41-dispatcher dispute-withdraw newbie <job>`\. That job can't be disputed again then/, '--yes');
-  w.jobs = [];
-  bought(w, 'e', { state: 'disputed', reason: 'seller_complained' });
-  assert.doesNotMatch(await refused(w, /pur_e+ \(disputed\)/, '--yes'), /complaint/, 'the seller\'s own isn\'t the buyer\'s to take back');
-  bought(w, 'f', { state: 'disputed', complaint: { at: '2026-12-20T10:00:00.000Z' } });
-  assert.doesNotMatch(await refused(w, /Your program can take its own complaint back/, '--yes'), /dispute-withdraw/);
+  const other = {
+    'nothing was delivered': { job: { delivery: null } },
+    'promised work didn\'t come': { outcome: 'work_missing' },
+    'the seller answered: money back': { action: 'refund' },
+    'the seller answered: once more, and the buyer is to say yes': { deadline_owner: 'buyer' },
+    'the seller complained': { raised_by: EVE },
+    'the seller still has time': { deadline_passed: false, deadline_at: '2099-01-01T00:00:00.000Z' },
+    'it cost nothing': { job: { amount: 0 } },
+    'the payment isn\'t there yet': { job: { payment: { verified: false } } },
+    'Junction41 checked the data': { check: { result: 'fits' } },
+  };
+  for (const [what, is] of Object.entries(other)) {
+    w.jobs = [disputed(w, 'job-1', is), disputed(w, 'job-2')];
+    const out = await refused(w, /may have to pay for it: job job-1 \(disputed\)\. Run this again when it is over\. Nothing was sent/, '--yes');
+    assert.doesNotMatch(out, /complaint|dispute-withdraw|job-2/, what);
+  }
+  w.jobs = [disputed(w, 'job-2'), disputed(w, 'job-9')];
+  delete w.j41.more['GET /v1/jobs/job-9/dispute'];
+  await refused(w, /Junction41 doesn't say now whether something that newbie bought is still open/, '--yes');
+});
+
+test('the same goes for what a program bought; and while more has to be paid for it, it stops', async (t) => {
+  const w = await shop(t);
+  w.jobs = [disputed(w, 'job-1', { raised_by: EVE })];
+  const its = { state: 'disputed', jobId: 'job-1' };
+  const first = bought(w, 'e', { ...its, reason: 'seller_complained' });
+  assert.doesNotMatch(await refused(w, new RegExp(`${first} \\(disputed\\)`), '--yes'), /complaint/);
+  w.jobs = [disputed(w, 'job-1')];
+  bought(w, 'e', { ...its, complaint: { at: '2026-12-20T10:00:00.000Z' }, more: { what: 'rework', amount: '1' } });
+  assert.doesNotMatch(await refused(w, new RegExp(`${first} \\(disputed\\)`), '--yes'), /take its own complaint back/);
+  w.jobs = []; // Junction41 doesn't have it in its list of disputes any more
+  bought(w, 'e', { ...its, complaint: { at: '2026-12-20T10:00:00.000Z' } });
+  await refused(w, new RegExp(`${first} \\(disputed\\)`), '--yes');
+  w.jobs = [disputed(w, 'job-1')];
+  const { code, out } = await w.run('buyer', 'empty', 'newbie', '--yes');
+  assert.equal(code, 0, out);
+  assert.match(out, new RegExp(`Your complaint about ${first} stays open until the seller answers it`));
+});
+
+test('all of its open jobs are looked at, however many wait for an answer', async (t) => {
+  const w = await shop(t);
+  const all = [...Array.from({ length: 100 }, (_, i) => ({ id: `job-${i}`, status: 'disputed' })), { id: 'job-last', status: 'in_progress' }];
+  w.j41.more['GET /v1/me/jobs'] = (_, req) => {
+    const asked = new URL(req.url, 'http://x').searchParams;
+    const from = Number(asked.get('offset') ?? 0);
+    return [200, { data: all.slice(from, from + 100) }];
+  };
+  await refused(w, /job job-last \(in_progress\)/, '--yes');
 });
 
 test('nothing goes while a payment is on its way or is leaving, and which one is said', async (t) => {

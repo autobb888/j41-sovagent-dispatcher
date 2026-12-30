@@ -49,6 +49,14 @@ function bought(w, id, more) {
   fs.writeFileSync(path.join(w.dir, 'purchases', `${name}.json`), JSON.stringify({ v: 1, id: name, version: 1, createdAt: 'x', buyerAgent: 'newbie', state: 'working', ...more }));
   return name;
 }
+/**
+ * A hire that `newbie` paid and got, and complained about: what Junction41 lists, and its answer about the dispute, with `more` of a test's own. The seller's time to answer is over.
+ * @returns {object} the job, for `w.jobs`
+ */
+function disputed(w, id, { job, ...more } = {}) {
+  w.j41.more[`GET /v1/jobs/${id}/dispute`] = () => [200, { dispute: { id: `d-${id}`, raised_by: I, action: 'pending', outcome: null, ...more }, deadline_owner: 'seller', deadline_at: '2026-12-20T10:00:00.000Z', deadline_passed: true, ...more }];
+  return { id, status: 'disputed', amount: 2, currency: 'VRSCTEST', sellerVerusId: EVE, buyerVerusId: I, delivery: { hash: 'h' }, payment: { verified: true }, ...job };
+}
 const refused = async (w, why, ...more) => {
   const { code, out } = await w.run('buyer', 'empty', 'newbie', ...more);
   assert.deepEqual([code, w.sent], [1, []], out);
@@ -57,4 +65,4 @@ const refused = async (w, why, ...more) => {
   return out;
 };
 
-module.exports = { shop, bought, refused, read, at, FEE, R };
+module.exports = { shop, bought, disputed, refused, read, at, FEE, R };

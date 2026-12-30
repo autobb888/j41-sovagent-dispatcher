@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { lessKept } = require('../src/wallet-pass-on');
 const { BOB, EVE, I } = require('./helpers/buying-world');
-const { shop, bought, at, FEE, R } = require('./helpers/empty-buyer');
+const { shop, bought, disputed, at, FEE, R } = require('./helpers/empty-buyer');
 const { mixed } = require('./helpers/mixed-coins');
 
 const KEEP = 1_000_000; // 100 writes, as the fee tank wants them
@@ -159,6 +159,21 @@ test('nothing goes while it owes a refund, by the files here or by Junction41', 
   bought(w, 'd', { state: 'working', todo: 'follow', isDone: true }); // over and paid: only its files aren't here yet
   const { code, out } = await w.passOn('--yes');
   assert.equal(code, 0, out);
+});
+
+test('a complaint of its own about something that it bought, which the seller doesn\'t answer, stops nothing; what it owes itself does as before', async (t) => {
+  const w = await seller(t);
+  w.jobs = [disputed(w, 'job-1')];
+  w.complain('job-7', { action: 'refund', refund_percent: 100 });
+  assert.doesNotMatch(await refused(w, /newbie owes money back[^]*job-7/, '--yes'), /job-1/);
+  w.complaints = {};
+  w.jobs = [disputed(w, 'job-1'), disputed(w, 'job-2', { raised_by: I, job: { sellerVerusId: I } })]; // it hired itself: the answer is its own to give
+  assert.doesNotMatch(await refused(w, /may have to pay for it: job job-2 \(disputed\)\. Run this again/, '--yes'), /job-1|complaint/);
+  w.jobs.pop();
+  const { code, out } = await w.passOn('--yes');
+  assert.equal(code, 0, out);
+  assert.match(out, /Your complaint about job-1 stays open until the seller answers it\. Money that comes back then comes to newbie: run this command again after that\./);
+  assert.equal(w.sent.length, 1);
 });
 
 test('nothing goes while a payment is on its way or something that it bought is open, and what changed while the question stood is looked at again', async (t) => {

@@ -30,6 +30,15 @@ function overdueIn(job, answer, d, until, now) {
 /** Whose time runs in a dispute, and until when. */
 const clockOf = (answer) => [answer?.deadline_owner ?? unwrapDispute(answer)?.deadline_owner, answer?.deadline_at ?? unwrapDispute(answer)?.deadline_at ?? null];
 
+/** Of a hire of this buyer: when the seller's time to answer its complaint ended, where that complaint stays open however long they take. Any other dispute: null. */
+function unansweredSince(job, answer, now) {
+  const d = unwrapDispute(answer);
+  const [owner, until] = clockOf(answer);
+  if (job.status !== 'disputed' || !d || (d.action ?? 'pending') !== 'pending' || owner === 'buyer' || d.raised_by === job.sellerVerusId) return null;
+  const { staysOpen, endedAt } = overdueIn(job, answer, d, until, now);
+  return staysOpen ? endedAt : null;
+}
+
 /** Until when the owner can pick the buyer of a sealed hire. Then it is declined. */
 function untilOf({ code, orderedAt }) {
   const at = code === NOT_INVITED ? saysNoAt(orderedAt, true) : null;
@@ -107,11 +116,8 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
       const answer = answerOf(job);
       const late = lateSince(job, answer);
       if (late) add('missing', job, { since: late });
-      const d = unwrapDispute(answer);
-      const [owner, until] = clockOf(answer);
-      if (job.status !== 'disputed' || !d || (d.action ?? 'pending') !== 'pending' || owner === 'buyer' || d.raised_by === job.sellerVerusId) continue;
-      const { staysOpen, endedAt } = overdueIn(job, answer, d, until, now());
-      if (staysOpen) add('unanswered', job, { since: endedAt });
+      const since = unansweredSince(job, answer, now());
+      if (since) add('unanswered', job, { since });
     }
     return { found, notAsked };
   }
@@ -151,4 +157,4 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
   };
 }
 
-module.exports = { createRunning };
+module.exports = { createRunning, unansweredSince };

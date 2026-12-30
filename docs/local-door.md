@@ -40,7 +40,8 @@ money. What was spent before is gone. Then recover it with a new key of your wal
 - To take the money out yourself: `buyer empty my-shop`. All that is left, less the network's fee, goes to the VerusID that can take it back, as the chain has it at that moment, and to nobody if that one is
   revoked. Where nobody can take it back, it asks for an address and shows it once more in full. It says how much goes to whom before it asks for your yes. `--yes` is enough only
   where the one who can take it back is the one that was noted here; otherwise you are asked all the same. It sends nothing while something that this VerusID bought is still open, while a payment is
-  on its way, or while the newest block of the node is older than an hour: such a node may name the owner of before.
+  on its way, or while the newest block of the node is older than an hour: such a node may name the owner of before. A complaint about delivered work that the seller didn't answer in time stops nothing: it stays
+  open, and it is said which one. Money that comes back for it later comes to this VerusID, so run the command again then.
   A piece of money that holds another currency too stays there, and it says how much that is and which currency.
 
 ## A purchase from the search to the end
