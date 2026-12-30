@@ -254,10 +254,12 @@ test('the checker of texts finds nothing in our own frame. A trick in a helper\'
 test('the model hears that a helper is only heard again once it wrote to it, where it can still write to it', async (t) => {
   const w = setUp(t);
   await hired(w);
-  await w.step('helper-1-m1', { what: 'helper_says', no: 1, name: 'Translations', state: 'working', text: 'Which tone?' });
-  await w.step('helper-1-m2', { what: 'helper_says', no: 1, name: 'Translations', state: 'delivered', text: 'Done.' });
-  await until(() => w.heard.length === 2);
-  assert.deepEqual(w.heard.map((m) => m.content.includes('You hear from it again once you have written to it with tell_helper, or when it has delivered.')), [true, false]);
+  await w.step('helper-1-m0', { what: 'helper_says', no: 1, name: 'Translations', state: 'working', isFirst: true, text: 'Hello.' });
+  await w.step('helper-1-m1', { what: 'helper_says', no: 1, name: 'Translations', state: 'working', isFirst: false, text: 'Which tone?' });
+  await w.step('helper-1-m2', { what: 'helper_says', no: 1, name: 'Translations', state: 'delivered', isFirst: false, text: 'Done.' });
+  await until(() => w.heard.length === 3);
+  assert.deepEqual(w.heard.map((m) => m.content.includes('You hear from it again once you have written to it with tell_helper, or when it has delivered.')), [false, true, false]);
+  assert.deepEqual(w.heard.map((m) => m.content.includes('Write back only where it needs an answer for its part, and never only to thank it.')), [true, true, false]);
 });
 
 test('that one works is no message; that one doesn\'t go on is, with the reason and what to do', async (t) => {

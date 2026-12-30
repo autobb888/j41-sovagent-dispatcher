@@ -256,7 +256,7 @@ test('a helper can\'t keep the model busy: after one word the next comes once th
   await x.works();
   x.job = { status: 'in_progress' };
   const isQuiet = async (n) => { await x.s.program.poll(); await x.s.program.poll(); assert.equal(saysIn(x).length, n); };
-  writes(x, ['One.']);
+  writes(x, ['Zero.', 'One.']); // its hello, and a word right after it
   await x.until(() => saysIn(x).length === 1);
   writes(x, ['Two.', 'Three.']);
   await isQuiet(1);
@@ -268,7 +268,37 @@ test('a helper can\'t keep the model busy: after one word the next comes once th
   await x.until(() => saysIn(x).length === 3);
   writes(x, ['Five.']);
   await isQuiet(3);
-  assert.deepEqual(saysIn(x), [['helper-1-m1', 'One.'], ['helper-1-m3', 'Two.\n\nThree.'], ['helper-1-m4', 'Four.']]);
+  assert.deepEqual(saysIn(x), [['helper-1-m2', 'Zero.\n\nOne.'], ['helper-1-m4', 'Two.\n\nThree.'], ['helper-1-m5', 'Four.']]);
+});
+
+test('the hello of a helper\'s program doesn\'t count as its word: the first answer after it is heard too, and the next ones wait', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  x.job = { status: 'in_progress' };
+  writes(x, ['Hello, I begin right away.']);
+  await x.until(() => saysIn(x).length === 1);
+  writes(x, ['Which Dutch, of here or of Belgium?']);
+  await x.until(() => saysIn(x).length === 2);
+  writes(x, ['Are you there?', 'I take the one of here.']);
+  await x.s.program.poll(); await x.s.program.poll();
+  assert.deepEqual(saysIn(x), [['helper-1-m1', 'Hello, I begin right away.'], ['helper-1-m2', 'Which Dutch, of here or of Belgium?']]);
+  assert.deepEqual(x.got().filter((e) => e.what === 'helper_says').map((e) => e.isFirst), [true, false]);
+  assert.equal((await x.asks({ what: 'tell', id: 't1', no: 1, text: 'Of here.' })).code, null);
+  await x.until(() => saysIn(x).length === 3);
+  assert.equal(saysIn(x)[2][1], 'Are you there?\n\nI take the one of here.');
+});
+
+test('a hello that comes only after the worker has written to it is one like any other, and nothing opens twice by it', async (t) => {
+  const x = await createHelpersScene(t);
+  await x.engage();
+  await x.works();
+  x.job = { status: 'in_progress' };
+  assert.equal((await x.asks({ what: 'tell', id: 't1', no: 1, text: 'And the title.' })).code, null);
+  for (const [n, text] of [[1, 'Hello.'], [2, 'The title too.']]) { writes(x, [text]); await x.until(() => saysIn(x).length === n); }
+  writes(x, ['One more.']);
+  await x.s.program.poll(); await x.s.program.poll();
+  assert.equal(saysIn(x).length, 2);
 });
 
 test('cut off while a helper\'s word is handed on: the same one comes again, and what was written since isn\'t lost', async (t) => {

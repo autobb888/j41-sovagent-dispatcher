@@ -408,6 +408,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
   /**
    * What a helper wrote. Each message is a run of the model, so after one the next comes only once the worker wrote to it, or it delivered: then all that came
    * meanwhile, as one. How far it goes is noted before it is handed on, so that nothing is lost or said twice where this is cut off.
+   * Its very first message, where that comes alone, doesn't count as such a word: a program says hello first, and its answer would wait behind that. It isn't kept
+   * back until the next one comes: whoever begins with a question would wait for its answer until the end.
    */
   async function saidBy(hire, note, p, put) {
     const its = (change) => hire.change((kept) => change(kept.helpers[note.no - 1]));
@@ -419,8 +421,9 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     const words = all.filter((m) => m.by === 'seller' && m.kind === 'chat' && m.text);
     if (!words.length) { await its((is) => { is.heard = to; delete is.says; }); return; }
     if (!note.says) await its((is) => { is.says = to; });
-    await put(`helper-${note.no}-m${to}`, { what: 'helper_says', ...shown(note, p), text: words.map((m) => m.text).join('\n\n'), flagged: words.some((m) => m.flagged) });
-    await its((is) => { is.heard = to; is.heardSince = since; delete is.says; });
+    const isFirst = !note.hasSpoken && words.length === 1;
+    await put(`helper-${note.no}-m${to}`, { what: 'helper_says', ...shown(note, p), isFirst, text: words.map((m) => m.text).join('\n\n'), flagged: words.some((m) => m.flagged) });
+    await its((is) => { is.heard = to; is.hasSpoken = true; if (!isFirst) is.heardSince = since; delete is.says; });
   }
 
   /** What is new of one helper, handed to `put(key, step)`, and noted once that has it. The same thing has the same key each time. */

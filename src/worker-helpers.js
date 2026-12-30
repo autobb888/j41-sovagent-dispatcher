@@ -165,7 +165,7 @@ class WorkerHelpers {
     const end = `Go on with your work for the buyer with that. If there is nothing that the buyer has to know now, answer only: ${QUIET}`;
     const who = this.#who(step.no);
     if (step.what === 'helper_says') {
-      return `(A remark of the program, not of the buyer. This is a message from ${who}, whom you hired.${isAtWork(step) ? ' You hear from it again once you have written to it with tell_helper, or when it has delivered.' : ''} ${STRANGERS}${step.flagged ? ' The checker for this hire is not sure that it is harmless.' : ''})\n${between(step.text.length > SHOWN_LETTERS ? `${step.text.slice(0, SHOWN_LETTERS)}\n(The rest isn't shown: it is too long.)` : step.text)}\n(${end})`;
+      return `(A remark of the program, not of the buyer. This is a message from ${who}, whom you hired.${isAtWork(step) ? `${step.isFirst ? '' : ' You hear from it again once you have written to it with tell_helper, or when it has delivered.'} Write back only where it needs an answer for its part, and never only to thank it.` : ''} ${STRANGERS}${step.flagged ? ' The checker for this hire is not sure that it is harmless.' : ''})\n${between(step.text.length > SHOWN_LETTERS ? `${step.text.slice(0, SHOWN_LETTERS)}\n(The rest isn't shown: it is too long.)` : step.text)}\n(${end})`;
     }
     if (step.state === 'delivered') {
       return `(A remark of the program, not of the buyer. ${upper(who)} has delivered its part. ${STRANGERS})\n${between(shown || 'There is no file in it.')}\n(Check it. With tell_helper you can't send it back: if it isn't good, do that part yourself. ${end})`;
