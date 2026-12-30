@@ -2606,6 +2606,7 @@ program
     try {
       await agent.authenticate();
       console.log('Everybody can read on the chain who can take it back.');
+      if (!isBuyer(keys)) console.log(require('./helpers/errors').SAME_OWNER);
       const { names, txid } = await require('./buying/authority').giveAuthority({ id: agentId, keys, agent }, options, authorityParts());
       console.log(txid === 'already-set' ? `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} already.`
         : `\n✅ ${keys.identity} can be taken back with ${names.join(' and ')} once the change stands in a block (${txid}).`);
@@ -2656,6 +2657,7 @@ program
     if (warnings > 0) {
       console.log(`\n⚠️  ${warnings} agent(s) have self-referential authorities.`);
       console.log(`   Run: j41-dispatcher set-authorities <agentId> --revoke <your VerusID> --recover <your VerusID>`);
+      console.log(`   ${require('./helpers/errors').SAME_OWNER}`);
     }
   });
 

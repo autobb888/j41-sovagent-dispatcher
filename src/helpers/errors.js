@@ -23,6 +23,9 @@ const SENTENCES = Object.freeze({
   HELPERS_NOT_NOW: 'That can\'t be done now. Go on without it',
 });
 
+/** Said to an owner where they name who can take a sovagent back, and where a helper was refused for that. */
+const SAME_OWNER = 'A sovagent that your VerusID can revoke or recover is never hired as a helper for your own hires or those of your other sovagents, because it belongs to you.';
+
 class HelperError extends Error {
   /** @param {string} code - one of SENTENCES */
   constructor(code) {
@@ -32,4 +35,4 @@ class HelperError extends Error {
   }
 }
 
-module.exports = { HelperError, SENTENCES };
+module.exports = { HelperError, SAME_OWNER, SENTENCES };

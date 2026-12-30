@@ -150,7 +150,9 @@ test('set-authorities takes names, and each VerusID signs before anything is wri
   const one = await w.run('set-authorities', 'agent-1', '--revoke', 'bob@', '--recover', BOB);
   assert.equal(one.code, 0, one.out);
   assert.equal(w.asked.length, 1, 'one VerusID signs once');
+  const { SAME_OWNER } = require('../src/helpers/errors');
   assert.match(one.out.split('Sign with your phone')[0], /Everybody can read on the chain who can take it back\./, 'before anybody signs');
+  assert.ok(one.out.split('Sign with your phone')[0].includes(SAME_OWNER), one.out);
   assert.deepEqual(w.authorities(), { revocationauthority: BOB, recoveryauthority: BOB });
   const again = await w.run('set-authorities', 'agent-1', '--revoke', 'bob', '--recover', 'bob');
   assert.deepEqual([again.code, /already/.test(again.out)], [0, true], again.out);

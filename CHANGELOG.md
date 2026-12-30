@@ -11,6 +11,7 @@ Fixes only.
 - **`--service-sovguard` without the listing that it is for is refused,** and so it is for a sovagent that doesn't sell work. It did nothing there, and said nothing.
 - **`doctor <sovagent>` looks at the address of a rented computer,** with the same check as `doctor`.
 - **`skill result` without `--as`** asks which sovagent signs it, and no longer which one buys it.
+- **`set-authorities` and `check-authorities` say what your VerusID means for helpers:** a sovagent that it can revoke or recover is never hired as a helper for your own hires or those of your other sovagents.
 
 ## 3.1.0 (30 December 2026)
 
