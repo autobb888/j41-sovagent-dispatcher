@@ -91,6 +91,11 @@ async function getJobReviewMessage(client, params) {
   return (res && res.data !== undefined) ? res.data : res;
 }
 
+/** Junction41 keeps the first review of a hire. */
+const HAS_ANOTHER = 'This hire has a review already, and that one stays: stars that you gave with `complete` are one too. Nothing was changed.';
+/** What a person reads once Junction41 took it. `updated: false`: it had this very one. */
+const takenLine = (result) => (result?.updated === false ? 'This hire has this very review already. Nothing was changed.' : `Review submitted (${result?.inboxId || result?.id || 'ok'})`);
+
 async function submitBuyerJobReview({
   client,
   keys,
@@ -190,7 +195,7 @@ async function submitBuyerJobReview({
     result = await client.submitReview(payload);
   } catch (e) {
     // `why`: Junction41's own no. Without it nobody knows whether it arrived.
-    return fail('REVIEW_FAILED', String(e.message || e), { jobId: job.id, ...(e.code && fateOf(e) === 'refused' ? { why: String(e.code) } : {}) });
+    return fail('REVIEW_FAILED', e.code === 'RATING_ALREADY_SET' ? HAS_ANOTHER : String(e.message || e), { jobId: job.id, ...(e.code && fateOf(e) === 'refused' ? { why: String(e.code) } : {}) });
   }
 
   const inbox = await readBuyerReviewInbox(client);
@@ -208,6 +213,7 @@ async function submitBuyerJobReview({
 module.exports = {
   OTHER_TEXT,
   submitBuyerJobReview,
+  takenLine,
   parseRating,
   reviewableJobStatus,
   reviewNotOpenMessage,

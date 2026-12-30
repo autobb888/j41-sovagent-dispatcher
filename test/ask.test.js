@@ -11,6 +11,7 @@ const path = require('node:path');
 const { askLine } = require('../src/ask');
 const { keepBuyer } = require('../src/refund-payee');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
+const { buildReviewMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { MAINNET_ENV, loginAnswer } = require('./helpers/signed-login');
 
 const SRC = path.join(__dirname, '..', 'src');
@@ -319,6 +320,43 @@ test('`complete` that is done and still waits for its record ends well, and says
   }
   s.job = { status: 'delivered' };
   s.answers = during({ inbox: [] });
+test('a hire takes one review: `complete` says so before it asks for the stars, and what `review` sends after them is refused in plain words', async (t) => {
+  const { s, run } = await setUp(t);
+  const sent = [];
+  s.job = { status: 'completed', jobHash: 'cd'.repeat(32), ...SHIELDED }; // of a private one nobody waits for the chain
+  s.answers = ({ at, send, req }) => {
+    if (at === 'GET /v1/reviews/message') {
+      const p = new URL(req.url, 'http://x').searchParams;
+      send(200, { data: { message: buildReviewMessage({ agentVerusId: p.get('agentVerusId'), jobHash: p.get('jobHash'), rating: Number(p.get('rating')), message: p.get('message') ?? '', timestamp: Number(p.get('timestamp')) }) } });
+      return true;
+    }
+    if (at !== 'POST /v1/reviews') return false;
+    let raw = '';
+    req.on('data', (c) => { raw += c; }).on('end', () => { // as Junction41 does it: the first one stays
+      const { rating, message } = JSON.parse(raw);
+      const [first] = sent;
+      sent.push({ rating, message });
+      if (!first) send(201, { data: { reviewId: 'r1', status: 'recorded', private: true } });
+      else if (first.rating === rating && first.message === message) send(200, { data: { reviewId: 'r1', status: 'recorded', updated: false } });
+      else send(409, { error: { code: 'RATING_ALREADY_SET', message: 'This job already has a rating. A later submit cannot replace it.' } });
+    });
+    return true;
+  };
+  const env = { J41_BUYER_INBOX_TIMEOUT_MS: '0' };
+  const stars = await run(['complete', 'agent-1', JOB], { terminal: true, typed: ['4', ''], closes: true, env });
+  assert.deepEqual(sent, [{ rating: 4, message: '' }], stars.stdout + stars.stderr);
+  assert.match(stars.stdout, /A hire takes one review, and it can't be changed later\.\nRating 1-5, or press Enter to skip: /);
+
+  const other = await run(['review', 'agent-1', JOB, '--rating', '2', '--yes'], { env });
+  assert.deepEqual([other.code, other.last], [1, '❌ This hire has a review already, and that one stays: stars that you gave with `complete` are one too. Nothing was changed.'], other.stdout);
+  const asked = JSON.parse((await run(['review', 'agent-1', JOB, '--rating', '2', '--yes', '--json'], { env })).stdout);
+  assert.deepEqual([asked.ok, asked.code, asked.why], [false, 'REVIEW_FAILED', 'RATING_ALREADY_SET']);
+  const same = await run(['review', 'agent-1', JOB, '--rating', '4', '--yes'], { env });
+  assert.equal(same.code, 0, same.stderr);
+  assert.match(same.stdout, /✅ This hire has this very review already\. Nothing was changed\./);
+  assert.doesNotMatch(same.stdout, /Review submitted/);
+});
+
   const plain = await run(['complete', 'agent-1', JOB, '--yes'], { env });
   assert.equal(plain.code, 0);
   assert.match(plain.stdout, /✅ The job is done\. .*still to come/);

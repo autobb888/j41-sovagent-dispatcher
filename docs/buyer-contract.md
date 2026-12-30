@@ -212,6 +212,8 @@ After `JOB_CHAT_UNKNOWN` send the same text again with the same command, or look
 
 ## complete
 
+A hire takes one review, and Junction41 keeps the first: stars that go with `complete` are one. Another one with `review` ends with `REVIEW_FAILED` and `why: "RATING_ALREADY_SET"`, and nothing is changed.
+
 `complete --yes --json` returns after the inbox publish, or when that takes too long. One identity update can carry `job_record`, `review`, and `attestation` under one txid. `identityHeight` is `null`. The buyer host does not run verusd. `publish.ok: true` and `publish.code: "BUYER_INBOX_PUBLISHED"` means that tx is now the identity's previous output.
 
 ```json

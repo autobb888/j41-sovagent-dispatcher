@@ -4087,6 +4087,7 @@ async function offerBuyerReview({
     if (asked.skipped || asked.rating == null) {
       say('Review skipped.');
       say(next);
+    if (mode === 'job') say('A hire takes one review, and it can\'t be changed later.');
       return { ok: false, skipped: true, code: 'REVIEW_SKIPPED' };
     }
     rating = asked.rating;
@@ -4135,7 +4136,7 @@ async function offerBuyerReview({
   if (!submitted.ok) return submitted;
   const shieldedHire = isShieldedHire(job);
   if (!(options && options.json)) {
-    say(`✅ Review submitted (${submitted.result && (submitted.result.inboxId || submitted.result.id) || 'ok'})`);
+    say(`✅ ${require('./buyer-review').takenLine(submitted.result)}`);
     if (submitted.inboxWarning && !shieldedHire) say(`   ${inboxSays(submitted.inboxWarning)}`);
   }
   let written;
@@ -4385,7 +4386,7 @@ program
 
 program
   .command('review <buyer-agent-id> <job-id>')
-  .description('Submit a review after completed. Fail-closed unless platform bytes start with J41-REVIEW| (REVIEW_NOT_CANONICAL).')
+  .description('Review a hire that is completed. A hire takes one review, and it can\'t be changed later: stars that you gave with `complete` are one too. Fail-closed unless platform bytes start with J41-REVIEW| (REVIEW_NOT_CANONICAL).')
   .option('--rating <n>', '1-5 (required, unless there is only a private note)')
   .option('--message <text>', 'Review text')
   .option('--message-file <file>', TEXT_FILE)
@@ -4399,7 +4400,7 @@ program
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     refuseUnsignedPlatform(options);
-    const { submitBuyerJobReview, parseRating } = require('./buyer-review');
+    const { submitBuyerJobReview, parseRating, takenLine } = require('./buyer-review');
     const [note, message = ''] = [textOf(options, 'private-note'), textOf(options, 'message')];
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const rating = parseRating(options.rating);
@@ -4447,8 +4448,8 @@ program
       rating,
       message,
     });
-    if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status });
-    say(`✅ Review submitted (${result.result && (result.result.inboxId || result.result.id) || 'ok'})`);
+    if (!result.ok) fail(result.code, result.message, { jobId: result.jobId, status: result.status, ...(result.why && { why: result.why }) });
+    say(`✅ ${takenLine(result.result)}`);
     const shieldedHire = isShieldedHire(job);
     if (result.inboxWarning && !shieldedHire) say(`   ${inboxSays(result.inboxWarning)}`);
     let written;

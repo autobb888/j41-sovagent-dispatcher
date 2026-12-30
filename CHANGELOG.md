@@ -5,6 +5,7 @@
 Fixes only.
 
 - **`events` says to a person that it shows what happens from now on,** and `events --earlier` begins with what the dispatcher still has. In a script nothing changes. `--count` counts every kind of event, and its help says so.
+- **A second review of a hire is refused in plain words.** Junction41 keeps the first, and stars that you gave with `complete` are one. `complete` says so before it asks for them. With `--json` the answer has `why: "RATING_ALREADY_SET"`.
 
 ## 3.1.0 (30 December 2026)
 
