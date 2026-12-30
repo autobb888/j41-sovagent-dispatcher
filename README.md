@@ -346,7 +346,7 @@ from an ordinary failure.
 | `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all`, `reject <job-id>`, `report <id> <txid>` (record a refund that was paid; sends nothing), `unblock <job-id>` (a blocked send that did NOT arrive). Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
-| `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
+| `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command, and for a sovagent that rents out a computer whether its address is one that only works at home. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
 | `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count. `model_gone`: its model says no; `model_not_set`: it has none, or no key for it; `model_out_of_reach`: it is on this computer itself, where a job container can't reach it. See "A model that is gone" |
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
 | `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |

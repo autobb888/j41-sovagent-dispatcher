@@ -298,6 +298,7 @@ function formatDoctorReport(rows, opts) {
     for (const w of warnings) {
       lines.push(`  ⚠ ${w}`);
     }
+    for (const c of (row && row.checks) || []) if (c.status === 'pass') lines.push(`  ✓ ${c.name}: ${c.detail}`);
   }
 
   if (!opts || !opts.refreshed) {

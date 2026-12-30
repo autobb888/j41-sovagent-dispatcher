@@ -318,6 +318,23 @@ function isComputeAgent(row, agentId, cfg) {
   }
 }
 
+/** Can a buyer reach the machines that these sovagents rent out, by the address that stands in the settings? `rows`: {id}, the ones that rent out a machine. */
+function rentalSshCheck(rows, { cfg, outboundSshV1 }) {
+  const is = (status, detail, ...more) => mkCheck('rental.ssh_public', 'Rental SSH', status, detail, ...more);
+  if (rows.length === 0) return is('skip', 'no compute listing');
+  const { assertRentalHostPublic, sshHostnameForAgent } = require('./ssh-host');
+  const lan = rows.filter(({ id }) => {
+    try { assertRentalHostPublic(id, cfg); return false; } catch (e) {
+      if (e && (e.code === 'RENTAL_LAN_HOST' || /RENTAL_LAN_HOST/.test(String(e.message || e)))) return true;
+      throw e;
+    }
+  });
+  if (outboundSshV1) return is('pass', 'compute.outbound-ssh-v1 — edge will issue public host:port on attach 200');
+  if (!lan.length) return is('pass', 'ssh_hostname is public');
+  return is('fail', `RENTAL_LAN_HOST: ${lan[0].id} ssh_hostname ${sshHostnameForAgent(lan[0].id, cfg) || ''} is RFC1918/LAN — need compute.outbound-ssh-v1 or a public ssh_hostname`,
+    'wait for compute.outbound-ssh-v1 on GET /v1/version', 'wait for compute.outbound-ssh-v1 (J41 compute edge) — do not seal RFC1918');
+}
+
 function agentPublicUrl(agentCfg) {
   const u = agentCfg && (agentCfg.publicUrl || agentCfg.webhookUrl);
   return u != null && String(u).trim() !== '' ? String(u).trim() : '';
@@ -993,37 +1010,7 @@ async function runDoctor(opts = {}) {
     } catch { cfg = {}; }
   }
 
-  const computeRows = identities.filter((r) => isComputeAgent(r, r.id, cfg));
-  if (computeRows.length === 0) {
-    checks.push(mkCheck('rental.ssh_public', 'Rental SSH', 'skip', 'no compute listing'));
-  } else {
-    const { assertRentalHostPublic } = require('./ssh-host');
-    const lan = [];
-    for (const row of computeRows) {
-      try {
-        assertRentalHostPublic(row.id, cfg);
-      } catch (e) {
-        if (e && (e.code === 'RENTAL_LAN_HOST' || /RENTAL_LAN_HOST/.test(String(e.message || e)))) {
-          lan.push(row.id);
-        } else {
-          throw e;
-        }
-      }
-    }
-    if (deps.outboundSshV1) {
-      checks.push(mkCheck('rental.ssh_public', 'Rental SSH', 'pass',
-        'compute.outbound-ssh-v1 — edge will issue public host:port on attach 200'));
-    } else if (lan.length) {
-      const { sshHostnameForAgent } = require('./ssh-host');
-      const host = sshHostnameForAgent(lan[0], cfg) || '';
-      checks.push(mkCheck('rental.ssh_public', 'Rental SSH', 'fail',
-        `RENTAL_LAN_HOST: ${lan[0]} ssh_hostname ${host} is RFC1918/LAN — need compute.outbound-ssh-v1 or a public ssh_hostname`,
-        `wait for compute.outbound-ssh-v1 on GET /v1/version`,
-        `wait for compute.outbound-ssh-v1 (J41 compute edge) — do not seal RFC1918`));
-    } else {
-      checks.push(mkCheck('rental.ssh_public', 'Rental SSH', 'pass', 'ssh_hostname is public'));
-    }
-  }
+  checks.push(rentalSshCheck(identities.filter((r) => isComputeAgent(r, r.id, cfg)), { cfg, outboundSshV1: deps.outboundSshV1 }));
 
   const modelRows = identities.filter((r) => isApiEndpointAgent(r, loadLocalAgentConfig(agentsDir, r.id, deps.fs)));
   if (modelRows.length === 0) {
@@ -1205,6 +1192,8 @@ module.exports = {
   nodeFix,
   nodeWarning,
   runDoctor,
+  isComputeAgent,
+  rentalSshCheck,
   formatDoctorTable,
   formatIdentitySummary,
   classifyDockerError,

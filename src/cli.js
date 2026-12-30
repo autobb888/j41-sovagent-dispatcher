@@ -11699,7 +11699,24 @@ async function runHireabilityDoctor(agentId, options) {
 
   const sealed = new Map((await hiresNow(targets.map((t) => t.id)).catch(() => [])).map((is) => [is.id, is])); // its work is only hired sealed
   const rowFor = (t, snapshotOrErr) => {
+  // One that rents out a machine: can a buyer reach it? The same look as in `doctor` of the whole computer.
+  const { isComputeAgent, rentalSshCheck } = require('./doctor');
+  let settings = {};
+  try { settings = loadDispatcherConfig(); } catch { /* as in doctorLiveInputs */ }
+  const rentals = classifyIdentities(AGENTS_DIR).filter((r) => isComputeAgent(r, r.id, settings)).map((r) => r.id);
+  const rents = (t) => rentals.includes(t.id);
+  const outboundSshV1 = targets.some(rents) && await require('./compute-edge').fetchOutboundSshV1({ apiUrl: J41_API_URL });
     const identity = (t.keys && t.keys.identity) || null;
+    const row = hireRow(t, snapshotOrErr);
+    if (!rents(t)) return row;
+    const check = rentalSshCheck([t], { cfg: settings, outboundSshV1 });
+    if (check.status === 'fail') {
+      row.diagnosis.hireable = false;
+      row.diagnosis.blockers.push({ code: 'rental_lan_host', problem: check.detail, fix: check.nextCommand });
+    }
+    return { ...row, checks: [check] };
+  };
+  const hireRow = (t, snapshotOrErr) => {
     if (snapshotOrErr && snapshotOrErr._gatherError) {
       return {
         id: t.id,
