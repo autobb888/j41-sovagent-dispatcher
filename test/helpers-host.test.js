@@ -136,14 +136,41 @@ test('a helper has to be done before the hire ends, by its own length', async (t
   const x = await createHelpersScene(t);
   x.main.endsAt = new Date(Date.now() + HOUR - 5000).toISOString();
   await isNo(x, 'HELPERS_TIME');
-  x.main.endsAt = null;
-  await isNo(x, 'HELPERS_TIME', {}, 'nobody knows when it ends');
   x.main.endsAt = new Date(Date.now() + 9 * HOUR).toISOString();
   await new Promise((go) => { setTimeout(go, 200); }); // the hire is looked at once more after each no, and keeps the end that Junction41 says
   await x.hire.keep({ endsAt: new Date(Date.now() + HOUR - 5000).toISOString() });
   await isNo(x, 'HELPERS_TIME', {}, 'Junction41 moved it for a payment that nobody has seen');
   await x.hire.keep({ endsAt: null });
   assert.equal((await x.engage()).code, null);
+});
+
+test('a wish that comes before Junction41 has begun to count the time of the hire waits for that, and then goes through', async (t) => {
+  const x = await createHelpersScene(t);
+  x.main.endsAt = null; // paid, and the clock begins a moment later
+  for (let i = 0; i < 3; i++) {
+    const is = await x.engage({ id: 'a' });
+    assert.deepEqual([is.isDone, is.laterMs > 0, x.purchases().length], [false, true, 0]);
+  }
+  x.main.endsAt = new Date(Date.now() + 2 * HOUR).toISOString();
+  const { code, result } = await x.engage({ id: 'a' });
+  assert.deepEqual([code, result.no, x.purchases().length], [null, 1, 1]);
+});
+
+test('a clock that never begins is a no after half an hour, and no no for good', async (t) => {
+  const x = await createHelpersScene(t);
+  x.main.endsAt = null;
+  assert.equal((await x.engage({ id: 'a' })).isDone, false);
+  x.later = 31 * 60_000;
+  await isNo(x, 'HELPERS_NOT_NOW', { id: 'a' });
+  x.later = 0;
+  x.main.endsAt = new Date(Date.now() + 2 * HOUR).toISOString();
+  assert.equal((await x.engage({ id: 'b' })).code, null, 'the same one, at the same sum');
+});
+
+test('a hire whose time Junction41 doesn\'t count at all gets no helper: nobody knows when it ends', async (t) => {
+  const x = await createHelpersScene(t);
+  x.main.hasNoClock = true;
+  await isNo(x, 'HELPERS_TIME');
 });
 
 test('nobody who takes part in the hire already helps, nor who belongs to one of them', async (t) => {

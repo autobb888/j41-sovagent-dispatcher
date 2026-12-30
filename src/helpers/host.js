@@ -121,6 +121,8 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     if (job?.jobHash !== ref || !AT_WORK.has(job.status)) return { cause: 'HELPERS_HIRE_OVER' };
     const { from, amount, ts } = hire.facts();
     if (!(await inBlock(parts.agentInfo, job, { buyer: from, price: amount, orderedAt: ts })).ok) return { cause: 'HELPERS_UNPAID' };
+    // Junction41 begins to count the time of a hire a moment after its payment. Before that nobody knows when it ends, and it is asked again.
+    if (job.session && !job.session.endsAt) throw notNow('HELPERS_CLOCK');
     const minutes = minutesOf(offer.listing?.value);
     if (![hire.kept().endsAt, job.session?.endsAt].filter(Boolean).every((endsAt) => isInTime({ minutes, endsAt, now: now() })) || !job.session?.endsAt) return { cause: 'HELPERS_TIME' };
     if (await isOneOfThem(p, offer, [parts.agentInfo.iAddress, wallet.iAddress, from])) return { cause: 'HELPERS_SELLER' };

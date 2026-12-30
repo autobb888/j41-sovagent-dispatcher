@@ -105,7 +105,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
           address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
           platformFeeAddress: FEES_TO, feeAmount: Number(line.fee), platformFeeTxid: null,
         },
-        ...(job.signedSteps ? { signedSteps: true } : {}), reworkCost: job.reworkCost ?? null, reworkInvoice: job.reworkInvoice ?? null, session: { minutes: 60, ...(job.endsAt && { endsAt: job.endsAt }) },
+        ...(job.signedSteps ? { signedSteps: true } : {}), reworkCost: job.reworkCost ?? null, reworkInvoice: job.reworkInvoice ?? null, session: job.hasNoClock ? null : { minutes: 60, ...(job.endsAt && { endsAt: job.endsAt }) },
       }),
       sealed: {
         v: 2, accepted: job.accepted, last: job.last, ...(line && { sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller } }),
