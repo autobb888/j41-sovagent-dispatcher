@@ -113,6 +113,11 @@ test('show, updates, trust and result', async (t) => {
   const { package: about, result, reason } = readPackageResult(sent[0].text);
   assert.deepEqual([about, result, reason], [shop.sha256, 'warning', 'takes']);
   assert.ok(sent[0].signature);
+
+  const agents = path.join(shop.dir, 'agents');
+  fs.cpSync(path.join(agents, 'buyer-1'), path.join(agents, 'buyer-2'), { recursive: true });
+  const which = await shop.json(['result', 'get-weather', '--nothing-found']);
+  assert.deepEqual([which.said.code, which.said.message], ['BUYER_NEEDED', 'Say with --as which sovagent of this computer signs it. They are listed by: j41-dispatcher buyers']);
 });
 
 test('the mark of the seller stands beside its skills, before one is bought and after', async (t) => {

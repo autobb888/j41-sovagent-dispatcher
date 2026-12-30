@@ -131,11 +131,11 @@ function registerSkillCommands(program, d) {
     const is = await require('../seller-address').sellerTyped({ typed });
     return is.ok ? is : { ok: false, code: is.code, message: is.message, ...(is.retryable && { retryable: true }) };
   };
-  /** The one that buys: the one that was named, or the only one that is here. */
-  function buyerFor(named) {
+  /** Which sovagent of this computer it is: the one that was named, or the only one that is here. `does`: what it is wanted for. */
+  function sovagentFor(named, does) {
     if (named) return { ok: true, id: named };
     const ids = d.listRegisteredAgents().filter((id) => d.loadAgentKeys(id)?.iAddress);
-    return ids.length === 1 ? { ok: true, id: ids[0] } : { ok: false, code: 'BUYER_NEEDED', message: `Say with --as which sovagent of this computer buys it. ${ids.length ? 'They are listed by: j41-dispatcher buyers' : 'None is registered here yet: j41-dispatcher setup'}` };
+    return ids.length === 1 ? { ok: true, id: ids[0] } : { ok: false, code: 'BUYER_NEEDED', message: `Say with --as which sovagent of this computer ${does} it. ${ids.length ? 'They are listed by: j41-dispatcher buyers' : 'None is registered here yet: j41-dispatcher setup'}` };
   }
   const nextLines = (say, lines = []) => { for (const line of lines) say(`  ${line}`); };
 
@@ -164,7 +164,7 @@ function registerSkillCommands(program, d) {
         return got;
       }
       await d.unlock();
-      const buyer = buyerFor(options.as);
+      const buyer = sovagentFor(options.as, 'buys');
       if (!buyer.ok) return buyer;
       const { yes, json, amount, currency, maxTotal } = options;
       const bought = await require('../buy/hire-run').runHire({
@@ -237,7 +237,7 @@ function registerSkillCommands(program, d) {
     .option('--json', 'One JSON object on stdout')
     .action(run(async ({ options, say }, what) => {
       await d.unlock();
-      const signer = buyerFor(options.as);
+      const signer = sovagentFor(options.as, 'signs');
       return signer.ok ? sayResult({ dir: d.dir, network: d.network, what, options, say, signer: signer.id, loadAgentKeys: d.loadAgentKeys, sessionOf: d.sessionOf }) : signer;
     }));
 

@@ -10,6 +10,7 @@ Fixes only.
 - **`complete` ends the hire of a model that is in use,** as Junction41 allows it: nobody delivers such a hire, so it said "not delivered". The question says that the model takes no more calls then, and that what isn't used up doesn't come back by itself.
 - **`--service-sovguard` without the listing that it is for is refused,** and so it is for a sovagent that doesn't sell work. It did nothing there, and said nothing.
 - **`doctor <sovagent>` looks at the address of a rented computer,** with the same check as `doctor`.
+- **`skill result` without `--as`** asks which sovagent signs it, and no longer which one buys it.
 
 ## 3.1.0 (30 December 2026)
 
