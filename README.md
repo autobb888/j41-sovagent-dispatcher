@@ -1607,7 +1607,8 @@ your own that one says so, else J41. Until then `refunds list` says that it was 
 waits, and the same signed transaction goes out again at each round (every 5 minutes, while
 the dispatcher runs). There is nothing to do, and the buyer can't be paid twice by it. The
 buyer and J41 are told once a block has it. If no block can take it any more, `refunds list`
-says so and names `refunds unblock <id>`.
+says so and names `refunds unblock <id>`. While no dispatcher runs, `refunds report <id> <txid>`
+with that same transaction notes it: it asks once, and sends nothing.
 
 The chain can still replace its newest blocks. So the signed transaction stays on disk, and
 the money that it needs is used for nothing else, until the refund is ten blocks deep. If its

@@ -465,6 +465,63 @@ test('a marker that can\'t be read: what the refund is, the queue says', async (
   assert.deepEqual(await cli.refundsReport(r.state, 'job-torn', theirs), { recorded: true });
 });
 
+test('no dispatcher runs: refunds report with its own transaction notes it once a block has it, and sends nothing', async (t) => {
+  for (const [jobId, send] of [['job-sent', async () => TXID], ['job-alone-2', async () => { throw alone(); }]]) {
+    const r = refund(t, jobId, send, [async () => assert.fail('sent again')]);
+    r.is = WAITS;
+    await r.round();
+    const report = () => { r.said = ''; return cli.refundsReport(r.state, jobId, TXID.toUpperCase()); };
+    const { getTxStatus } = r.state._testAgentSession.client;
+    if (r.marker().sentAt) {
+      assert.deepEqual(await report(), { recorded: false, queued: true });
+      assert.match(r.said, /no block has it yet/);
+      r.state._testAgentSession.client.getTxStatus = async () => { throw new Error('ECONNREFUSED'); };
+      assert.deepEqual(await report(), { recorded: false, queued: true });
+      assert.match(r.said, new RegExp(`Whether a block has ${TXID} can't be seen now\\. Nothing was noted\\.`));
+      assert.doesNotMatch(r.said, /no block has it yet/, 'nobody said that');
+      r.state._testAgentSession.client.getTxStatus = getTxStatus;
+      const session = r.state._testAgentSession;
+      Object.defineProperty(r.state, '_testAgentSession', { configurable: true, get() { throw new Error('AUTH_BACKOFF'); } });
+      assert.deepEqual(await report(), { recorded: false, queued: true });
+      assert.match(r.said, /can't be seen now/, 'nor where this computer can\'t sign in');
+      Object.defineProperty(r.state, '_testAgentSession', { value: session, writable: true });
+    }
+    assert.deepEqual([r.isRefunded(), r.told], [false, []]);
+    r.is = IN_A_BLOCK;
+    assert.deepEqual(await report(), { recorded: true });
+    const { status, refundTxid } = cli.loadPendingRefunds()[jobId];
+    assert.deepEqual([status, refundTxid, r.isRefunded(), r.marker(), r.told.length, r.signed, fs.existsSync(KEPT(jobId))], ['refunded', TXID, true, null, 1, 1, true], r.said);
+    assert.match(r.said, new RegExp(`a block has ${TXID}, so it is refunded`));
+
+    r.is = null;
+    fs.writeFileSync(KEPT(jobId), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT(jobId), 'utf8')), goneAt: 1 }));
+    assert.deepEqual(await report(), { recorded: false, queued: true });
+    assert.equal(r.listed().state, 'on_its_way');
+    r.is = IN_A_BLOCK;
+    assert.deepEqual(await report(), { recorded: true });
+    assert.deepEqual([r.listed(), fs.existsSync(KEPT(jobId)), r.told.length], [undefined, true, 1], 'a block has it again, and that is all');
+  }
+});
+
+test('no dispatcher runs: refunds report asks by itself whether a block can still take what was signed', async (t) => {
+  const theirs = 'cd'.repeat(32);
+  for (const [jobId, isKept] of [['job-ends', false], ['job-ends-2', true]]) {
+    let height = LAST + 9;
+    const r = refund(t, jobId, async () => TXID, [], { getChainInfo: async () => ({ blockHeight: height }) });
+    r.state.chainSource.getHeight = async () => height;
+    r.is = isKept ? IN_A_BLOCK : WAITS;
+    await r.round();
+    [r.is, r.chain[TXID]] = [null, null];
+    if (isKept) fs.writeFileSync(KEPT(jobId), JSON.stringify({ ...JSON.parse(fs.readFileSync(KEPT(jobId), 'utf8')), goneAt: 1 }));
+    r.chain[theirs] = pays(theirs, [['iBuyerTest', 1]]);
+    r.state._testAgentSession.client.getTxStatus = async (txid) => (txid === theirs ? { txid, confirmations: 3 } : unknown());
+    await assert.rejects(() => cli.refundsReport(r.state, jobId, theirs), /it may still confirm/);
+    height = LAST + 10;
+    assert.deepEqual(await cli.refundsReport(r.state, jobId, theirs), { recorded: true });
+    assert.deepEqual([r.listed(), r.marker(), fs.existsSync(KEPT(jobId)), r.isRefunded()], [undefined, null, false, true]);
+  }
+});
+
 test('where nobody can look, nothing is noted, and it says what helps', async (t) => {
   const theirs = 'cd'.repeat(32);
   const r = refund(t, 'job-dark');

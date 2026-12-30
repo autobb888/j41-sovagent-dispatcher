@@ -14406,6 +14406,11 @@ function noteKept({ jobId, rawhex }, more) {
   try { writeOnDisk(keptRefundPath(jobId), JSON.stringify({ ...cur, ...more }, null, 2)); } catch { /* what was signed is still there */ }
 }
 
+function noteBlockAgain(is) {
+  noteKept(is, { goneAt: undefined, isOver: undefined, spentAt: undefined });
+  console.log(`  [refund] ✅ ${refundKeyShort(is.jobId)}: a block has ${is.txid} again.`);
+}
+
 /**
  * Looks at the refunds that count and aren't deep enough yet. Where no block has one any more, the same transaction goes out again: no other one is ever built
  * in its place. It ends DEAD_AFTER_BLOCKS deep, or where no block can take it any more (isRefundOver), and then the lists say so.
@@ -14424,8 +14429,7 @@ async function lookAtKeptRefunds(state, isLate) {
       if (depth >= require('./payment-expiry').DEAD_AFTER_BLOCKS) { fs.rmSync(keptRefundPath(jobId), { force: true }); continue; }
       if (depth > 0) {
         if (!is.goneAt) continue;
-        noteKept(is, { goneAt: undefined, isOver: undefined, spentAt: undefined });
-        console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: a block has ${txid} again.`);
+        noteBlockAgain(is);
         continue;
       }
       if (!is.goneAt) noteKept(is, { goneAt: Date.now() });
@@ -14595,6 +14599,14 @@ async function settleLateRefundSend(state, agent, jobId, entry, ledgerPath, outc
   }
 }
 
+/** A refund whose marker stayed: noted if a block has its transaction by now, and then its entry says so too. */
+async function bookOwnRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath) {
+  if (!await bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath)) return false;
+  updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], { status: 'refunded', refundedAt: new Date().toISOString() }); }, ledgerPath); // `refunds list --all` shows it
+  console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: a block has ${txid}, so it is refunded.`);
+  return true;
+}
+
 /**
  * Item 19: an in-flight marker whose transaction is known (`txid`: txidOfMarker). If a block has it, it is noted. If not, the same signed transaction
  * goes out once more: only that one can ever pay it, however often it is sent. Once no block can take it any more that ends, and a person unblocks the
@@ -14605,11 +14617,7 @@ async function resolveInflightRefund(state, jobId, entry, marker, txid, ledgerPa
   if (!agentInfo) return false;
   try {
     const agent = await getAgentSession(state, agentInfo);
-    if (await bookRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath)) {
-      updatePendingRefunds((m) => { if (m[jobId]) Object.assign(m[jobId], { status: 'refunded', refundedAt: new Date().toISOString() }); }, ledgerPath); // `refunds list --all` shows it
-      console.log(`  [refund] ✅ ${refundKeyShort(jobId)}: a block has ${txid}, so it is refunded.`);
-      return true;
-    }
+    if (await bookOwnRefund(state, agent, agentInfo, jobId, entry, txid, ledgerPath)) return true;
     if (!marker.rawhex || marker.isOver || !readRefundInflight(jobId)) return false;
     if (await isRefundOver(state, jobId, marker, txid)) { noteRefundOver(jobId, marker); return false; }
     try {
@@ -15964,6 +15972,34 @@ async function sweepStrandedRefunds(state, opts = {}) {
   } catch { /* said above */ }
 }
 
+/** What was signed here for this refund: the marker of one that doesn't count yet, or what is kept of one whose block is gone. */
+const signedFor = (key) => require('./lists/refunds').keptRefunds(DISPATCHER_DIR).find((is) => is.jobId === key && is.goneAt) ?? readRefundInflight(key);
+
+/**
+ * A round notes what this computer sent, once a block has it. Without a dispatcher `refunds report` does the same for this refund, if `txid` is its own
+ * transaction. True: it is noted. False: it isn't its own, or no block has it. Null: nobody says.
+ */
+async function noteOwnIfMined(state, key, txid, entry, ledgerPath) {
+  const is = signedFor(key);
+  const agentInfo = state.agents.find((a) => a.id === (is?.agentInfoId ?? entry?.agentInfoId));
+  if (!agentInfo || require('./lists/refunds').txidIn(is)?.toLowerCase() !== txid) return false;
+  try {
+    const agent = await getAgentSession(state, agentInfo);
+    if (!is.goneAt && entry && await bookOwnRefund(state, agent, agentInfo, key, entry, txid, ledgerPath)) return true;
+    const depth = await depthOf(agentInfo, agent.client, txid);
+    if (is.goneAt && depth > 0) { noteBlockAgain(is); return true; }
+    return depth === null ? null : false;
+  } catch { return null; }
+}
+
+/** A round also notes that no block can take a signed refund any more. A command that hangs on it asks by itself. */
+async function noteIfOver(state, key) {
+  const { canStillPay, txidIn } = require('./lists/refunds');
+  const is = signedFor(key);
+  if (!canStillPay(is) || !await isRefundOver(state, key, is, txidIn(is))) return;
+  if (is.goneAt) noteKept(is, { isOver: true }); else noteRefundOver(key, is);
+}
+
 /**
  * `refunds report <id> <txid>`: record a refund that was PAID (by this
  * dispatcher in a send whose outcome it could not tell, or by hand). Sends no
@@ -15977,6 +16013,9 @@ async function refundsReport(state, key, txid, ledgerPath) {
   const entry = loadPendingRefunds(ledgerPath)[key];
   if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
   const { canStillPay, keptRefunds, lostBlocks, txidIn } = require('./lists/refunds');
+  const isMined = await noteOwnIfMined(state, key, txid, entry, ledgerPath);
+  if (isMined) return { recorded: true };
+  await noteIfOver(state, key);
   const lost = lostBlocks(DISPATCHER_DIR).find((is) => is.key === key);
   if (lost?.state === 'lost') { // Junction41 has the first one noted, and that isn't taken back: this is for the lists here
     if (lost.txid.toLowerCase() === txid) throw new Error(`${txid} can't get into a block any more. Look on the chain whether the buyer has the money. If not, pay them, and report that transaction`);
@@ -15994,7 +16033,8 @@ async function refundsReport(state, key, txid, ledgerPath) {
     if (txidIn(sent).toLowerCase() !== txid) throw new Error(`this dispatcher ${how} ${txidIn(sent)} for ${key}, and it may still confirm. Another transaction is accepted in its place once that one can't get into a block any more, about an hour after it was ${how}`);
   }
   if (lost || (entry && isRefundOnItsWay(sent))) { // noted once a block has it
-    for (const line of lost ? [`[refunds] ${lost.text}`] : refundInflightGuidance(key, '[refunds] ', sent)) console.log(line);
+    if (isMined === null) console.log(`[refunds] Whether a block has ${txid} can't be seen now. Nothing was noted. The dispatcher looks every 5 minutes while it runs, or run this again.`);
+    else for (const line of lost ? [`[refunds] ${lost.text}`] : refundInflightGuidance(key, '[refunds] ', sent)) console.log(line);
     return { recorded: false, queued: true };
   }
   if (isStrandedEntry(entry) || String(key).startsWith(STRANDED_PREFIX)) return refundsReportStranded(state, key, txid, entry, ledgerPath);
