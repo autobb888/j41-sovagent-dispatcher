@@ -4184,7 +4184,7 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
   if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.');
   const already = job.status === 'completed';
   // The seller of a model delivers nothing: its hire is worked on until the buyer ends it, and Junction41 takes that.
-  const isModelInUse = job.status === 'in_progress' && require('./rental-worker').isApiEndpointJob(job);
+  const isModelInUse = job.status === 'in_progress' && jobOwnsModelWindow(job);
   if (!already && !isModelInUse && job.status !== 'delivered') {
     fail('COMPLETE_NOT_DELIVERED', `Job status is ${job.status}, not delivered.`, { jobId: job.id, status: job.status });
   }
