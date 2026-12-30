@@ -784,7 +784,7 @@ Keep the address to yourself: whoever knows it can ask your SovGuard too. This p
 | Setting | What it is about |
 |---|---|
 | `j41-dispatcher sovguard`, `[sovguard]` | hires of work |
-| `--service-sovguard`, the listing's `sovguard` | hires of work where you chose nothing. `off` and `junction41` for what you sell are written there too; your own leaves it as it is. For a computer or a model it decides alone: with a yes SovGuard is on, with a no it is off unless the buyer switches it on (here: `hire --sovguard`) |
+| `--service-sovguard`, the listing's `sovguard` | hires of work where you chose nothing. `off` and `junction41` for what you sell are written there too; your own leaves it as it is. The option goes with the whole listing (`--service-name`, `--service-price` and the rest), and is refused without it. For a computer or a model the listing decides alone, and this program writes a no there: with a yes SovGuard is on, with a no it is off unless the buyer switches it on (here: `hire --sovguard`) |
 | the SovGuard of an access contract or of a data sale | is agreed in that contract or listing, and nothing here changes it |
 
 #### A bounty ends in a sealed hire

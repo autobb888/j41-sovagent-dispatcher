@@ -46,6 +46,31 @@ test('a new listing starts without SovGuard, and --service-sovguard switches it 
   assert.deepEqual(await after(t, SETUP, [...FINALIZE, '--service-sovguard'], [...FINALIZE, '--no-service-sovguard']), [false, true, false]);
 });
 
+test('where the option would change nothing it is refused in plain words, and nothing is written', async (t) => {
+  const { home, j41, start } = await onboardingRig(t, { isQuick: true });
+  j41.status = 'registered';
+  const run = async (...args) => { const is = start(...args); return [await is.done, is.out]; };
+  const files = () => Object.fromEntries(fs.readdirSync(home, { recursive: true }).filter((f) => f.endsWith('.json')).map((f) => [f, fs.readFileSync(path.join(home, f), 'utf8')]));
+  const [made, out] = await run(...SETUP);
+  assert.equal(made, 0, out);
+  const before = [files(), j41.broadcasts.length];
+  const NO_LISTING = (flag) => `❌ ${flag} needs the listing that it is for: give --service-name and --service-price with it, and --service-description and --service-turnaround as they are now, because the listing is written anew. Nothing was written.`;
+  const NO_WORK = (flag) => `❌ ${flag} is only for a listing of work, and this sovagent sells something else. Nothing was written.`;
+  for (const [args, says] of [
+    [['finalize', 'agent-1', '--service-sovguard'], NO_LISTING('--service-sovguard')],
+    [['finalize', 'agent-1', '--no-service-sovguard', '--service-name', 'Reviews'], NO_LISTING('--no-service-sovguard')],
+    [['finalize', 'agent-1', '--interactive', '--service-sovguard'], NO_LISTING('--service-sovguard')],
+    [['register', 'agent-1', 'another', '--service-sovguard'], NO_LISTING('--service-sovguard')],
+    [['register', 'agent-1', 'another', '--kind', 'model', ...LISTING, '--service-sovguard'], NO_WORK('--service-sovguard')],
+    [['setup', 'agent-2', 'another', '--yes', '--kind', 'compute', '--profile-name', 'n', '--profile-description', 'd', ...LISTING, '--service-sovguard'], NO_WORK('--service-sovguard')],
+  ]) {
+    const [code, said] = await run(...args);
+    assert.equal(code, 1, `${args.join(' ')}: ${said}`);
+    assert.ok(said.split('\n').includes(says), `${args.join(' ')}: ${said}`);
+    assert.deepEqual([files(), j41.broadcasts.length], before, args.join(' '));
+  }
+});
+
 test('an update that doesn\'t mention SovGuard leaves it on', async (t) => {
   const only = (file) => (dir) => fs.rmSync(path.join(dir, file));
   const again = ['finalize', 'agent-1', '--profile-name', 'n', '--profile-description', 'f', ...LISTING];

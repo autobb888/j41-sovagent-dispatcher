@@ -8,6 +8,7 @@ Fixes only.
 - **A second review of a hire is refused in plain words.** Junction41 keeps the first, and stars that you gave with `complete` are one. `complete` says so before it asks for them. With `--json` the answer has `why: "RATING_ALREADY_SET"`.
 - **`sealed show` says whose side it shows** where the buyer and the seller of a hire are both on this computer, and which command shows the other one. With `--json` it has `agentId` beside `role`.
 - **`complete` ends the hire of a model that is in use,** as Junction41 allows it: nobody delivers such a hire, so it said "not delivered". The question says that the model takes no more calls then, and that what isn't used up doesn't come back by itself.
+- **`--service-sovguard` without the listing that it is for is refused,** and so it is for a sovagent that doesn't sell work. It did nothing there, and said nothing.
 
 ## 3.1.0 (30 December 2026)
 

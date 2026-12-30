@@ -533,16 +533,25 @@ function warnDeprecatedLifecycleOptions(options) {
   return given.map(([, flag]) => flag);
 }
 
+/** SovGuard is a yes or a no of one listing of work. Where the option says it for none, nobody is left to think that it was done. */
+function whySovguardDoesNothing({ serviceSovguard, serviceName, servicePrice }, isWork) {
+  if (serviceSovguard == null) return null;
+  const flag = `--${serviceSovguard === false ? 'no-' : ''}service-sovguard`;
+  if (!isWork) return `${flag} is only for a listing of work, and this sovagent sells something else. Nothing was written.`;
+  if (serviceName && servicePrice) return null;
+  return `${flag} needs the listing that it is for: give --service-name and --service-price with it, and --service-description and --service-turnaround as they are now, because the listing is written anew. Nothing was written.`;
+}
+
 /**
- * register / finalize / setup: warn on deprecated options, refuse an unreadable length (exit 1).
+ * register / finalize / setup: warn on deprecated options, refuse an unreadable length and an option that would do nothing (exit 1).
  * Only a kind that publishes a labour service (agent) has a hire length to refuse (fix round 1,
  * M4): a data, compute or model listing publishes none, so its --service-turnaround is never sent.
  */
 function checkListingOptions(options, { kind, identity } = {}) {
   warnDeprecatedLifecycleOptions(options);
   if (options.servicePrivateMode !== undefined) console.warn('⚠️  --service-private-mode has no effect: it never made a hire private, and it isn\'t written any more.');
-  if (!labourServicesAllowed(kind, identity)) return;
-  const err = sessionLengthOptionError(options);
+  const isWork = labourServicesAllowed(kind, identity);
+  const err = whySovguardDoesNothing(options, isWork) ?? (isWork ? sessionLengthOptionError(options) : null);
   if (err) {
     console.error(`❌ ${err}`);
     process.exit(1);
