@@ -145,9 +145,9 @@ function wordSays(word, { network, id }) {
 /**
  * One run of `account` for an account of this computer. What it gives is for programs. Throws what went wrong.
  * @param {{action: string, word?: string, options?: object, id: string, client: object, key: object, network: string, expiryForIdentity: Function, cost: string, say: (line: string) => void,
- *   confirm: (question: string) => Promise<boolean>, sayWhoReads: () => void, readFile?: Function, fetchBytes?: Function}} o
+ *   confirm: (question: string) => Promise<boolean>, sayWhoReads: () => void, isThere?: () => Promise<boolean>, readFile?: Function, fetchBytes?: Function}} o
  */
-async function runAccount({ action, word, options = {}, id, sayWhoReads, readFile = (file) => require('node:fs').readFileSync(file, 'utf8'), fetchBytes = webBytes, ...o }) {
+async function runAccount({ action, word, options = {}, id, isThere = async () => true, sayWhoReads, readFile = (file) => require('node:fs').readFileSync(file, 'utf8'), fetchBytes = webBytes, ...o }) {
   const { client, key, network, say } = o;
   const is = await readOwn({ client, network });
   const facts = (more = {}) => ({ ok: true, id, iAddress: key.iAddress, isSeller: is.isSeller, page: is.page, sovguard: is.sovguard, ...(is.wrong && { wrong: is.wrong }), ...more });
@@ -187,6 +187,7 @@ async function runAccount({ action, word, options = {}, id, sayWhoReads, readFil
     say(`The page of ${id} will be:`);
     for (const line of pageLines(page)) say(line);
     if (is.isSeller) say('  Its name and its website come from its profile.');
+    if (!(await isThere())) say('  ⚠️  This Junction41 doesn\'t show the pages of accounts yet, so people don\'t find it there. On the chain it stands all the same, and it costs the same.');
   }
   const txid = await write(o, { content: { page }, isSeller: is.isSeller }, isEmpty ? 'Take it away?' : 'Write it?');
   say(`✅ Written (${txid}). It is there once that is in a block.`);

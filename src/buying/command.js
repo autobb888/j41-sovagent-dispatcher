@@ -42,7 +42,8 @@ async function registered(name, { agentsDir, door, sessionOf, say, chooseSigning
   } catch (e) {
     if (e.name !== 'RegistrationTimeoutError' && !/timed out/.test(e.message)) throw e;
     door.saveFacts(id, timedOut(e));
-    throw refuse('BUYER_LATER', `The name isn't there yet. Junction41 goes on with it. Run the same command again in a few minutes: j41-dispatcher buyer add ${id}`);
+    const isKnown = e.name === 'RegistrationTimeoutError'; // else the request itself got no answer
+    throw refuse('BUYER_LATER', `The name isn't there yet. ${isKnown ? 'Junction41 has the request and goes on with it.' : 'Junction41 didn\'t answer, so nobody knows here whether it registers the name. It costs nothing either way.'} Run the same command again in a few minutes: j41-dispatcher buyer add ${id}`);
   }
   door.saveFacts(id, { registeredAt: new Date().toISOString() }); // its first money may still be on its way (bring-over.js)
   return door.load(id);

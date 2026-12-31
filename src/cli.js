@@ -25584,7 +25584,8 @@ program
     try {
       if (action === 'show') {
         const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
-        return await runBrand({ action, other: who, client: new J41Client({ app: APP, apiUrl: J41_API_URL }), say });
+        const own = require('./hosting/commands').calledSo(who, { door, wanted: () => true }); // one of this computer is called by its folder too, and elsewhere only a whole name counts
+        return await runBrand({ action, other: (own && door.facts(own)?.identity) || who, client: new J41Client({ app: APP, apiUrl: J41_API_URL }), say });
       }
       const isDone = await asSovagent(who, (agent, keys) => runBrand({
         action, other, options, sovagent: who, client: agent.client, key: keys.key, network: J41_NETWORK, expiryForIdentity, cost: WRITE_COST, say, here: accountsToLink(),
@@ -25624,11 +25625,12 @@ program
       if (options.json && writesAccount({ action, word, options }) && !options.yes) throw Object.assign(new Error('--json requires --yes.'), { code: 'JSON_REQUIRES_YES' });
       const own = require('./hosting/commands').calledSo(who, { door, wanted: () => true });
       if (!own && action !== 'show') throw Object.assign(new Error(`No sovagent '${untrusted(who, 60)}' is registered here.`), { code: 'NOT_HERE' });
-      const { J41Client, hasFeature } = own ? {} : { ...require('@junction41/sovagent-sdk/dist/index.js'), ...require('@junction41/sovagent-sdk/dist/backend-features.js') };
+      const { J41Client, hasFeature } = { ...require('@junction41/sovagent-sdk/dist/index.js'), ...require('@junction41/sovagent-sdk/dist/backend-features.js') };
+      const isThere = () => hasFeature(J41_API_URL, 'account-page.v1');
       const is = own ? await asSovagent(own, (agent, keys) => runAccount({
-        action, word, options, id: own, client: agent.client, key: keys.key, network: J41_NETWORK, expiryForIdentity, cost: WRITE_COST, say, sayWhoReads: () => sayWhoReads(`account ${action}`, options, { say }),
+        action, word, options, id: own, isThere, client: agent.client, key: keys.key, network: J41_NETWORK, expiryForIdentity, cost: WRITE_COST, say, sayWhoReads: () => sayWhoReads(`account ${action}`, options, { say }),
         confirm: async (question) => options.yes || askYes(`\n${question} (y/N) `, { undone: 'nothing was written' }),
-      })) : await showOther({ who, client: new J41Client({ app: APP, apiUrl: J41_API_URL }), isThere: () => hasFeature(J41_API_URL, 'account-page.v1'), say });
+      })) : await showOther({ who, client: new J41Client({ app: APP, apiUrl: J41_API_URL }), isThere, say });
       if (options.json) console.log(JSON.stringify(is, null, 2));
     } catch (e) {
       if (options.json) console.log(JSON.stringify({ ok: false, code: e.code ?? 'ACCOUNT_FAILED', message: untrusted(e.message, 800) }, null, 2));

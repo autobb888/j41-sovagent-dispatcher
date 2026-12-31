@@ -125,6 +125,14 @@ test('while the names aren\'t on the chain it says so, and signs nothing', async
   assert.deepEqual([w.offers, w.asked.filter((x) => /brand/.test(x))], [[], []]);
 });
 
+test('`brand show` with the short name of one that is here asks for its whole name, and any other name goes out as it was typed', async (t) => {
+  const { w, go, lay } = await rig(t, ['shop']);
+  lay('sue', { ...w.main.pair, identity: 'sue.sovagent@', iAddress: OWNER });
+  await go(['brand', 'show', 'sue']);
+  await go(['brand', 'show', 'theirs@']);
+  assert.deepEqual(w.asked.filter((x) => /brands/.test(x)).map((x) => x.split('/').at(-1)), ['sue.sovagent@', 'theirs@']);
+});
+
 test('with a Verus node the command waits for it, as `brand sign` does', () => {
   const called = (args, options = {}) => ({ name: () => 'brand', parent: { name: () => 'j41-dispatcher', parent: null }, args, opts: () => options });
   assert.deepEqual([needOf(called(['offer', 'shop'], { all: true })), needOf(called(['offer', 'shop', 'x@'])), needOf(called(['sign', 'maple'])), needOf(called(['show', 'x@']))], ['money', null, 'money', null]);

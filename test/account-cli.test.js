@@ -85,3 +85,15 @@ test('with a Verus node only what writes waits for it', () => {
   assert.deepEqual([[['page', 'shop'], { tagline: 'A' }], [['page', 'shop']], [['page', 'shop'], { empty: true }], [['sovguard', 'shop', 'none']], [['sovguard', 'shop']], [['show', 'shop']]].map(([args, o]) => needOf(called(args, o))),
     ['money', null, 'money', 'money', null, null]);
 });
+
+test('where Junction41 doesn\'t show pages yet, that is said before the question, and one that does says nothing of it', { timeout: 60_000 }, async (t) => {
+  const { w, go, sent } = await rig(t);
+  const not = /This Junction41 doesn't show the pages of accounts yet, so people don't find it there\. On the chain it stands all the same, and it costs the same\.[^]*Write it\?/;
+  const early = await go('page', 'shop', '--tagline', 'Reads code');
+  assert.match(early.said, not);
+  assert.equal(sent('shop'), 0);
+  w.more['GET /v1/version'] = () => ({ version: '1', commit: 'c', features: ['vdxf.key-names-v2', 'account-page.v1'] });
+  const there = await go('page', 'shop', '--tagline', 'Reads code');
+  assert.match(there.said, /Write it\?/);
+  assert.doesNotMatch(there.said, /doesn't show the pages/);
+});

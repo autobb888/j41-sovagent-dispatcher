@@ -34,6 +34,20 @@ test('a new one: registered, taken back by its owner\'s VerusID in one write, an
   assert.deepEqual([w.j41.isListed, w.j41.services.length], [undefined, 0], 'no profile and no listing');
 });
 
+test('a registration that takes long: whether Junction41 has it is said as it is', async (t) => {
+  const w = await world(t);
+  w.j41.more['POST /v1/onboard'] = () => [408, { error: { code: 'TIMEOUT', message: 'Request to POST /v1/onboard timed out after 30000ms' } }];
+  const lost = await w.run('buyer', 'add', 'newbie');
+  assert.equal(lost.code, 1, lost.out);
+  assert.match(lost.out, /Junction41 didn't answer, so nobody knows here whether it registers the name\. It costs nothing either way\. Run the same command again in a few minutes: j41-dispatcher buyer add newbie/);
+  assert.doesNotMatch(lost.out, /goes on with it/);
+
+  delete w.j41.more['POST /v1/onboard'];
+  w.j41.status = 'confirming';
+  const long = await w.run('buyer', 'add', 'newbie');
+  assert.match(long.out, /Junction41 has the request and goes on with it\. Run the same command again in a few minutes: j41-dispatcher buyer add newbie/);
+});
+
 test('later: without an owner it works, says what that means, and the same command goes on', async (t) => {
   const w = await world(t);
   const first = await w.run('buyer', 'add', 'newbie');
