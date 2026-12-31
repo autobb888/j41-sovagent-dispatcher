@@ -172,7 +172,7 @@ let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
 const { modelGoneText, modelNotSet, answersWithModel } = require('./model-check.js');
-const { NOTHING_OPEN, lookAgain, nameBefore, registerIdentity, timedOut, whoseIdentity } = require('./register-identity.js');
+const { NOTHING_OPEN, isAbout, lookAgain, registerIdentity, timedOut, whoseIdentity } = require('./register-identity.js');
 const newName = require('./new-name');
 const { silent } = require('./junction41-rules');
 const { FOR_EVER } = require('@junction41/sovagent-sdk/dist/account/index.js');
@@ -2538,8 +2538,8 @@ program
         saveKeyFacts(agentId, keys, { ...NOTHING_OPEN, identity: undefined, iAddress: undefined });
         // The other one gets its i-address if it was missing. One that waits for another name goes on waiting for that.
         const its = door.facts(other);
-        if (!its.iAddress && nameBefore(its).toLowerCase() === nameBefore({ identity: name }).toLowerCase()) door.saveFacts(other, { ...NOTHING_OPEN, identity: name, iAddress });
-        console.log(`\n✅ Resolved. ${agentId} is now clean — register it with a different name.`);
+        if (!its.iAddress && isAbout(its, name)) door.saveFacts(other, { ...NOTHING_OPEN, identity: name, iAddress });
+        console.log(`\n✅ ${agentId} waits for no name any more. Give it another one: j41-dispatcher register ${agentId} <name>`);
         return;
       }
     }
@@ -9110,9 +9110,10 @@ program
               : (localCfg.modelPricing || []);
             // An offer that names no limit promises none, whatever stands on this computer.
             const isOffer = Boolean(apiSvc.says || kindByName(a.identity) || state.movedSellers?.has(a.id));
-            const { limitsHeld, listedLimits, unheardOf } = require('./proxy-limits');
+            const { limitsHeld, listedLimits, noLimits, unheardOf } = require('./proxy-limits');
             const rateLimits = listedLimits(apiSvc, { isOffer, local: localCfg.rateLimits });
-            if (isOffer && unheardOf(cfg.proxy)) console.log(`[API] ${a.id}: ${unheardOf(cfg.proxy)}`);
+            const aboutLimits = isOffer ? unheardOf(cfg.proxy) : noLimits(limitsHeld({ said: rateLimits, isOffer, proxy: cfg.proxy }), isOffer);
+            if (aboutLimits) console.log(`[API] ${a.id}: ${aboutLimits}`);
             // T6 — the TUI's API-endpoint screen saves the credential into
             // agent-config.json as `upstreamAuth`, but this only ever read
             // `apiEndpointAuth`, so a key configured through the dashboard was NEVER

@@ -63,4 +63,8 @@ test('a text says who somebody is by their i-address or their name, however it i
   for (const text of ['A letter to Carol.', 'agentplatform', '']) assert.equal(namesOne(text, carol), false, text);
   assert.deepEqual(['a rose by any name', 'for rose@'].map((text) => namesOne(text, { iAddress: 'iB', name: 'rose.VRSC@' })), [false, true]);
   assert.equal(namesOne('anything', { iAddress: 'iB', name: null }), false);
+  const ice = { iAddress: 'iB', name: 'ice.sovagent.VRSCTEST@' };
+  for (const text of ['write to alice.sovagent@', 'n-ice.sovagent@', 'the.ice.sovagent@', 'ice.sovagents']) assert.equal(namesOne(text, ice), false, `${text}: a longer name is somebody else`);
+  for (const text of ['ice.sovagent@', '(ice.sovagent.vrsctest@)', 'ask ice.sovagent.', 'to:ICE.sovagent']) assert.equal(namesOne(text, ice), true, text);
+  assert.deepEqual(['primrose@', 'rose@ asked'].map((text) => namesOne(text, { iAddress: 'iB', name: 'rose@' })), [false, true]);
 });

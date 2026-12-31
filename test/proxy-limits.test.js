@@ -2,7 +2,7 @@
 /** What one buyer may use of a model at a time: what the listing says, and no limit of ours. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { limitsHeld, listedLimits, overLimit, unheardOf, noteTokens, _reset, _size } = require('../src/proxy-limits');
+const { limitsHeld, listedLimits, noLimits, overLimit, unheardOf, noteTokens, _reset, _size } = require('../src/proxy-limits');
 
 const SEC = 1000;
 const T0 = 1_800_000_000_000;
@@ -58,6 +58,9 @@ test('which limits a listing names: an offer its own and nothing from this compu
   assert.deepEqual([listedLimits({ rateLimits: { atOnce: 9 } }, { local }), listedLimits({}, { local }), listedLimits({}, {})], [{ atOnce: 9 }, local, {}]);
   assert.equal(unheardOf({ rate_limit_rps: 0, upstream_timeout_ms: 5 }), null);
   assert.match(unheardOf({ rate_limit_rps: 5, max_inflight_per_buyer: 2 }), /^rate_limit_rps, max_inflight_per_buyer under \[proxy\]/);
+  assert.match(noLimits(limitsHeld({ said: {} }), false), /no limit holds.*10 calls a second, 4 at once and 200,000 tokens an answer.*api-setup --help/);
+  assert.deepEqual([noLimits(limitsHeld({ said: {} }), true), noLimits(limitsHeld({ said: { atOnce: 2 } }), false), noLimits(limitsHeld({ said: {}, proxy: { rate_limit_rps: 5 } }), false)], [null, null, null]);
   const cli = require('./helpers/cli-source').cliSource();
+  assert.match(cli, /const aboutLimits = isOffer \? unheardOf\(cfg\.proxy\) : noLimits\(limitsHeld\(\{ said: rateLimits, isOffer, proxy: cfg\.proxy \}\), isOffer\);\n\s+if \(aboutLimits\) console\.log/);
   assert.match(cli, /listedLimits\(apiSvc, \{ isOffer, local: localCfg\.rateLimits \}\)[\s\S]{0,6000}isOffer,\n\s+limitsOf: \(jobId\) => \{ const its = limitsOfHire\(DISPATCHER_DIR, jobId\)/, 'the program hands both to the proxy');
 });

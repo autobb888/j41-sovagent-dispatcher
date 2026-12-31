@@ -36,6 +36,12 @@ function unheardOf(proxy = {}) {
   return set.length ? `${set.join(', ')} under [proxy] in config.toml: no buyer can read that, so it doesn't hold for an offer. Put the limits into the listing: j41-dispatcher api-setup --help names them` : null;
 }
 
+/** What to tell the seller of a listing of before for which nothing is said: until 3.1 this program held it to numbers of its own. Or null. */
+function noLimits(held, isOffer) {
+  if (isOffer || Object.values(held).some(Boolean)) return null;
+  return 'no limit holds for what one buyer may use of it at a time. Up to version 3.1 this program held every buyer to 10 calls a second, 4 at once and 200,000 tokens an answer, and no listing said so. Put your own into the listing: j41-dispatcher api-setup --help names them';
+}
+
 const MINUTE = 60;
 const _used = new Map(); // seller and buyer → second → { calls, tokens }
 const keyOf = (agentId, buyer) => `${agentId.length}:${agentId}:${buyer}`;
@@ -93,4 +99,4 @@ const noteTokens = (agentId, buyer, tokens, now = Date.now()) => { if (tokens > 
 
 const _reset = () => { _used.clear(); _clearedAt = 0; };
 
-module.exports = { limitsHeld, listedLimits, unheardOf, overLimit, noteTokens, _reset, _size: () => _used.size };
+module.exports = { limitsHeld, listedLimits, noLimits, unheardOf, overLimit, noteTokens, _reset, _size: () => _used.size };

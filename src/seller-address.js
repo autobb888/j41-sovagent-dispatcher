@@ -90,7 +90,7 @@ async function askNode(chain, who, what, height) {
   } catch (e) {
     return { ...notChecked(e.message, `Try again in a few minutes. If it stays like this, ${lookAt(chain)}.`), retryable: true };
   }
-  if (!found) return no('SELLER_NOT_FOUND', `The Verus node knows no identity called ${untrusted(who, 80)}. ${NOTHING} Type the full name, like shop.agentplatform@, or the i-address.`);
+  if (!found) return no('SELLER_NOT_FOUND', `The Verus node knows no identity called ${untrusted(who, 80)}. ${NOTHING} Type the whole name up to the @, like shop.sovagent@ or shop.agentplatform@, or the i-address.`);
   const is = { who: found.iAddress, name: found.name || null };
   if (found.state.revoked) return no('PAY_SELLER_REVOKED', `The identity ${shown(is)} is revoked, so somebody else may have its keys. ${NOTHING} Ask support.`);
   return { ok: true, ...is, state: found.state, ...paid };

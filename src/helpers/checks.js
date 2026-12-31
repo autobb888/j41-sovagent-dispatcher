@@ -56,11 +56,16 @@ function turnOf({ step, message }) {
   return ['helper_says', 'again'].includes(step.what) || (step.what === 'helper' && step.files.length > 0) ? null : undefined;
 }
 
-/** Does this text say who somebody is? `name`: as the node has it, `carol.agentplatform.VRSCTEST@`. A name of one word only counts with its `@`: without, it may be any word. */
+/** Does this text say who somebody is? `name`: as the node has it, `carol.agentplatform.VRSCTEST@`. A name of one word only counts with its `@`: without, it may be any word.
+ * A longer name that ends the same way is somebody else: `alice.sovagent@` isn't `ice.sovagent@`. */
 function namesOne(text, { iAddress, name }) {
   const said = text.toLowerCase();
+  if (said.includes(iAddress.toLowerCase())) return true;
   const own = String(name ?? '').toLowerCase().replace(/(\.vrsc(test)?)?@$/, '');
-  return said.includes(iAddress.toLowerCase()) || (own !== '' && said.includes(own.includes('.') ? own : `${own}@`));
+  if (!own) return false;
+  const letter = '[\\p{L}\\p{N}_-]';
+  const itself = own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<!${letter}\\.?)${itself}${own.includes('.') ? `(?!${letter})` : '@'}`, 'u').test(said);
 }
 
 module.exports = { AT_WORK, circleOf, isHanging, isInTime, isTied, isWithin, leftOf, lowerOf, namesOne, turnOf };

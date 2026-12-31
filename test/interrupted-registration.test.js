@@ -181,6 +181,38 @@ test('an answer about another identity says nothing about the name: it isn\'t ta
   assert.deepEqual([now.identity, now.iAddress, now.pendingName], [undefined, undefined, 'newbie']);
 });
 
+test('a number that is about another name than the one that is noted says nothing about it', async (t) => {
+  const { home, j41, facts, start } = await rig(t);
+  await start('init', '-n', '1').done;
+  const file = path.join(home, '.j41/dispatcher/agents/agent-1/keys.json');
+  fs.writeFileSync(file, JSON.stringify({ ...facts(), onboardId: 'o-1', pendingName: 'bob', kind: 'agent' }));
+  j41.status = 'registered'; // o-1 is newbie.agentplatform@
+  const run = start('recover', 'agent-1');
+  assert.equal(await run.done, 1, run.out);
+  assert.ok(j41.asked > 0, 'the number was asked for');
+  assert.deepEqual([facts().identity, facts().iAddress, facts().pendingName], [undefined, undefined, 'bob']);
+});
+
+test('what turns up below one kind isn\'t given to a folder that waits for the same name below another', async (t) => {
+  const { home, j41, facts, start } = await rig(t, { parents: FIVE });
+  await start('init', '-n', '2').done;
+  const fileOf = (id) => path.join(home, `.j41/dispatcher/agents/${id}/keys.json`);
+  const read = (id) => JSON.parse(fs.readFileSync(fileOf(id), 'utf8'));
+  const [bare, other] = [facts(), read('agent-2')];
+  fs.writeFileSync(fileOf('agent-1'), JSON.stringify({ ...bare, registeringAs: 'newbie.sovdata@', kind: 'data' }));
+  fs.writeFileSync(fileOf('agent-2'), JSON.stringify({ ...other, registeringAs: 'newbie.sovagent@', kind: 'agent' }));
+  j41.names['newbie.sovagent@'] = own(bare.address, { name: 'newbie.sovagent@' });
+  const run = start('recover', 'agent-2');
+  assert.equal(await run.done, 0, run.out);
+  assert.match(run.out, /belongs to agent-1, not agent-2[\s\S]*agent-2 waits for no name any more\. Give it another one: j41-dispatcher register agent-2 <name>/);
+  assert.deepEqual([read('agent-1').identity, read('agent-1').registeringAs, read('agent-1').kind], [undefined, 'newbie.sovdata@', 'data']);
+  // The one it does wait for, it gets.
+  fs.writeFileSync(fileOf('agent-1'), JSON.stringify({ ...bare, registeringAs: 'newbie.sovagent@', kind: 'agent' }));
+  fs.writeFileSync(fileOf('agent-2'), JSON.stringify({ ...other, registeringAs: 'newbie.sovagent@', kind: 'agent' }));
+  assert.equal(await start('recover', 'agent-2').done, 0);
+  assert.deepEqual([read('agent-1').identity, read('agent-1').iAddress], ['newbie.sovagent@', I]);
+});
+
 test('whose it is can\'t be read, or it is still being registered: said so, and the name stays noted', async (t) => {
   const { j41, facts, start } = await rig(t);
   j41.names.newbie = 503;

@@ -55,6 +55,13 @@ const isThere = (is) => is.status === 'registered' && Boolean(is.identity) && Bo
 /** The first part of the name that an earlier run was about, or ''. `facts`: keys.json. */
 const nameBefore = (facts) => leafFromIdentity(facts.registeringAs ?? (facts.iAddress ? null : facts.identity) ?? facts.pendingName ?? '');
 
+/** Is this whole name the one that an earlier run was about? One of which only the first part was noted is about any with that part. */
+function isAbout(facts, identity) {
+  const before = String(facts.registeringAs ?? (facts.iAddress ? null : facts.identity) ?? '');
+  const plain = (name) => name.toLowerCase().replace(/(\.vrsc(test)?)?@$/, '');
+  return before.includes('.') ? plain(before) === plain(identity) : nameBefore(facts).toLowerCase() === leafFromIdentity(identity).toLowerCase();
+}
+
 /**
  * What became of a registration that an earlier run began: { is: 'own', identity, iAddress }, 'open' (it goes on, with `status` and `says`), 'failed' with
  * why, 'none', or 'unknown' with why.
@@ -200,4 +207,4 @@ async function registerIdentity({ client, key, name, shown = null, kind, also = 
   }
 }
 
-module.exports = { NOTHING_OPEN, isThere, lookAgain, moreOf, nameBefore, registerIdentity, signFor, timedOut, whoseIdentity };
+module.exports = { NOTHING_OPEN, isAbout, isThere, lookAgain, moreOf, registerIdentity, signFor, timedOut, whoseIdentity };

@@ -1360,7 +1360,7 @@ async function addAgentScreen(inquirer) {
   console.log('\n  ═══ Sign up — register a listing ═══\n');
   console.log('  What are you listing?\n');
   const isLinux = process.platform === 'linux';
-  if (!isLinux) console.log('  compute (GPU rental) is a Linux NVIDIA host chapter — hidden on this OS.\n');
+  if (!isLinux) console.log('  Renting out a computer (GPU rental) needs Linux and an NVIDIA graphics card, so it isn\'t offered here.\n');
   const kinds = LISTING_KINDS.filter((one) => isLinux || one !== 'compute');
   const { kindChoice } = await promptWithEsc(inquirer, [{
     type: 'list', pageSize: 10, name: 'kindChoice', message: 'Kind:',

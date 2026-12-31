@@ -62,7 +62,7 @@ function unsoldTerms(raw) {
 function planTerms(identityData, { name, raw, listingType = null }) {
   const unsold = unsoldTerms(raw);
   if (unsold) return unsold;
-  if (hasMoved(identityData)) return fail('TERMS_NO_PLACE', 'Its listings are offers, and an offer has no place for contract terms. Nothing was written.');
+  if (hasMoved(identityData)) return fail('TERMS_NO_PLACE', 'Contract terms can\'t be written for this sovagent any more: its listings have the form of today, and that one has no field for them. Nothing was written.');
   const read = readOnChainServices(identityData);
   if (!read.ok) return read;
   const found = findOne(read.present ? read.all : [], name);

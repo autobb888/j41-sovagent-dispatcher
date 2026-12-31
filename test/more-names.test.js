@@ -205,7 +205,7 @@ test('the menu offers it with the name, and hands it to the setup', { timeout: 1
   for (const [parents, sets] of [[PARENTS, [['data', 'model']]], [BEFORE, []]]) {
     const { home, j41 } = await rig(t, { parents });
     const src = path.join(__dirname, '..', 'src');
-    const typed = { choice: ['add', 'quit'], purpose: ['sell'], kindChoice: ['data'], agentId: ['data-1'], name: ['newbie'], also: ['model'], confirm: [true] };
+    const typed = { choice: ['add', 'quit'], purpose: ['sell'], kindChoice: ['data'], agentId: ['data-1'], name: ['newbie'], also: ['model'], about: ['What new people ask most.'], confirm: [true] };
     const script = `(async () => {
       const typed = ${JSON.stringify(typed)};
       const { default: inquirer } = await import(${JSON.stringify(require.resolve('inquirer'))});
