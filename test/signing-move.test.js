@@ -88,6 +88,17 @@ test('no name and no money yet: it goes along without looking back. A name that 
   assert.deepEqual(late.lookedFrom(), [1500]);
 });
 
+test('a registration that was cut off, and its whole name is noted: that is the VerusID that is looked for', async (t) => {
+  const s = await moving(t, { late: { bornAt: 1500 } });
+  const file = path.join(s.agentsDir, 'late', 'keys.json');
+  const { identity: _identity, iAddress: _iAddress, ...keys } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  s.ids[0].identity.name = 'sovalate';
+  s.ids[0].iAddress = require('../src/verus-primitives').addressOfName('sovalate.sovdata@', 'verustest');
+  fs.writeFileSync(file, JSON.stringify({ ...keys, registeringAs: 'sovalate.sovdata@' }));
+  assert.equal(await signFull(s.d), 0, s.text());
+  assert.deepEqual(s.lookedFrom(), [1500]);
+});
+
 test('updated from a version that had our own code in it: the keys go to the node, and none of it is fetched', async (t) => {
   const s = await moving(t, THREE, { mode: null });
   s.hasLight = false;

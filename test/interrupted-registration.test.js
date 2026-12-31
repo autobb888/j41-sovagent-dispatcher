@@ -114,6 +114,13 @@ test('without its number one\'s own name is found below whichever parent it stan
     assert.equal(await run.done, 0, run.out);
     assert.deepEqual([facts().identity, facts().iAddress, facts().kind], [whole, I, kind], run.out);
   }
+  // What a name sells is said by its parent, whatever the command that finds it is for.
+  fs.writeFileSync(file, JSON.stringify({ ...bare, pendingName: 'newbie' }));
+  for (const name of Object.keys(j41.names)) delete j41.names[name];
+  j41.names['newbie.sovdata@'] = own(bare.address, { name: 'newbie.sovdata@' });
+  const again = start('register', 'agent-1', 'newbie');
+  await again.done;
+  assert.deepEqual([facts().identity, facts().kind], ['newbie.sovdata@', 'data'], again.out);
 });
 
 test('another whole name than the one that was shown isn\'t signed for', async (t) => {
@@ -186,4 +193,19 @@ test('whose it is can\'t be read, or it is still being registered: said so, and 
   assert.equal(await again.done, 1);
   assert.match(again.out, /same command again/);
   assert.equal(facts().pendingName, 'newbie');
+});
+
+test('by its number: what the chain has counts before what Junction41 notes of it, and one that failed says why', async () => {
+  const { lookAgain } = require('../src/register-identity');
+  const address = OTHER;
+  const asked = (is, onChain) => lookAgain({
+    address, facts: { onboardId: 'n-1', registeringAs: 'newbie.sovagent@' },
+    client: { onboardStatus: async () => is, getIdentityKeys: async (name) => { if (!onChain) throw Object.assign(new Error('nobody'), { statusCode: 404 }); return own(address, { name }); } },
+  });
+  const waits = { status: 'confirming', identity: 'newbie.sovagent@', waits: true, message: 'The block isn\'t there yet' };
+  assert.deepEqual(await asked(waits, true), { is: 'own', identity: 'newbie.sovagent@', iAddress: I });
+  assert.deepEqual(await asked(waits, false), { is: 'open', status: 'confirming', says: 'The block isn\'t there yet' });
+  assert.deepEqual(await asked({ status: 'failed', identity: 'newbie.sovagent@', error: 'no coins' }, false), { is: 'failed', why: 'no coins' });
+  assert.deepEqual(await asked(Promise.reject(Object.assign(new Error('busy'), { statusCode: 503 })), true), { is: 'unknown', why: 'busy' }, 'no answer about the number isn\'t no number');
+  assert.equal((await asked(Promise.reject(Object.assign(new Error('gone'), { statusCode: 404 })), true)).is, 'own', 'a number that Junction41 doesn\'t know says nothing: the name does');
 });
