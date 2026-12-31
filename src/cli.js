@@ -17551,7 +17551,7 @@ async function handleCrashRecovery(state) {
       console.log('  [refund] ⏸️  needs_review (not sent, pay address missing): ' + jobId.substring(0, 8)
         + ' identity ' + untrusted(entry.orphan && entry.orphan.buyerVerusId, 60));
     } else {
-      console.log(`  [refund] ⏸️  ${sumLine(entry, NATIVE_COIN)} for ${entry.buyerAddress} waits for your yes: ${approveLine(jobId, entry)}`);
+      console.log(`  [refund] ⏸️  ${sumLine(entry, NATIVE_COIN)} for ${untrusted(entry.buyerAddress, 60)} waits for your yes: ${approveLine(jobId, entry)}`);
     }
   }
 
@@ -17613,7 +17613,7 @@ async function refundAbandonedJob(state, jobId, active) {
     buyerAddress: record.buyerAddress,
     reason: record.reason,
   });
-  console.log(`  [refund] ⏸️  ${sumLine(record, NATIVE_COIN)} for ${record.buyerAddress} waits for your yes: ${approveLine(jobId, record)}`);
+  console.log(`  [refund] ⏸️  ${sumLine(record, NATIVE_COIN)} for ${untrusted(record.buyerAddress, 60)} waits for your yes: ${approveLine(jobId, record)}`);
 }
 
 /**
