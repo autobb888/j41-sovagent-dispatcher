@@ -122,6 +122,7 @@ function registerSkillCommands(program, d) {
         }
         say(is.unchanged ? 'The chain names this catalog already, so nothing was written.' : `✅ Published: ${is.txid}`);
         say(`  Junction41 fetches it from this computer, so keep the dispatcher running. How it stands: j41-dispatcher datasets list ${agentId}`);
+        await d.sayIfUnserved(agentId);
         return { ok: true, code: 'SKILL_PUBLISHED', ...answer, txid: is.txid ?? null, unchanged: is.unchanged };
       } finally { try { agent.stop?.(); } catch { /* it is over */ } }
     }));

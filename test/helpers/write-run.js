@@ -3,6 +3,7 @@
 const { execFile } = require('node:child_process');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const g = require('./signing-goldens');
@@ -40,4 +41,12 @@ async function runWrites(home, args, { env = {}, killAt } = {}) {
   return { code, said, sent: fs.readFileSync(SENT, 'utf8').split('\n').filter(Boolean) };
 }
 
-module.exports = { homeOf, runWrites };
+/** A dispatcher that is running, and answers every question on its socket with `answer`. */
+async function running(t, home, answer) {
+  fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'dispatcher.pid'), String(process.pid));
+  const server = net.createServer((c) => { c.on('error', () => {}); c.on('data', () => c.end(`${JSON.stringify(answer)}\n`)); });
+  await new Promise((resolve) => { server.listen(path.join(home, '.j41', 'dispatcher', 'control.sock'), resolve); });
+  t.after(() => server.close());
+}
+
+module.exports = { homeOf, runWrites, running };

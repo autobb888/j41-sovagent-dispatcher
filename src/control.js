@@ -802,6 +802,12 @@ function buildHealthDocument(state, startedAt) {
 /** Every command `ctl` takes: one list for the CLI's check and for the control plane's own answer. */
 const CTL_COMMANDS = ['status', 'jobs', 'agents', 'resources', 'earnings', 'history', 'providers', 'inbox', 'inbox-redrive', 'leases', 'stop-rental', 'held-dismiss', 'held-start', 'held-refund', 'sealed', 'shutdown', 'canary'];
 
+/** The sellers whose catalog this program hands out (dataset-door.js): those that were there when it started, and only where it has a web address. */
+function catalogsServed(state) {
+  const { resolveListingKind, sellsCatalog } = require('./listing-kind');
+  return state.webhookMode ? (state.agents ?? []).filter((a) => sellsCatalog(resolveListingKind(a.kind, a.identity))).map((a) => a.id) : [];
+}
+
 async function handleCommand(cmd, state, handlers, startedAt) {
   const action = cmd.action || cmd.command || cmd.cmd;
 
@@ -820,7 +826,7 @@ async function handleCommand(cmd, state, handlers, startedAt) {
 
     case 'inbox':
       // `keys move` asks for it here, that of 2.41 and 2.42 for the first: a dispatcher that can't read what it moves doesn't answer with this.
-      return { ...buildInboxSurface(state), knowsNewKeyNames: true, readsOffers: true };
+      return { ...buildInboxSurface(state), knowsNewKeyNames: true, readsOffers: true, servesCatalogs: catalogsServed(state) };
 
     case 'leases': {
       // S5 — compute-supply leases. Empty when [compute] is disabled.

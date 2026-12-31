@@ -7358,10 +7358,21 @@ program
         process.exit(1);
       }
       for (const line of plan.nextLines) console.log(line);
+      await sayIfUnserved(agentId);
     } finally {
       try { agent.stop?.(); } catch {}
     }
   });
+
+/** Says it where the dispatcher that runs now doesn't hand out this seller's catalog: it takes in its sellers, and its web address, only when it starts. */
+async function sayIfUnserved(agentId) {
+  const { SOCKET_PATH, sendCommand } = require('./control');
+  if (!(await require('./daemon-guard').probeControlSocket(SOCKET_PATH)).live) return;
+  const { servesCatalogs } = await sendCommand({ action: 'inbox' }).catch(() => ({}));
+  if (servesCatalogs?.includes(agentId)) return;
+  console.warn(`⚠️  The dispatcher that runs now ${servesCatalogs ? 'doesn\'t' : 'may not'} hand out the catalog of ${agentId}: a seller and a web address that weren't there when it started, it doesn't have.`);
+  console.warn('   Until then Junction41 can\'t reach the catalog, and nobody can buy. Stop the dispatcher and start it again: j41-dispatcher start --webhook-url https://…');
+}
 
 // Stage 2A Task 7: a data agent's many datasets. Declared in its agent-config.json `datasets`; the catalog of them is
 // served by this dispatcher's door and its sha256 written into the identity's one dataset entry.
@@ -7481,6 +7492,7 @@ datasetsCmd
           else console.log(`   ${notReadYet('it fetches and verifies the catalog')}`);
         }
         console.log(`   Check: j41-dispatcher datasets list ${agentId}`);
+        await sayIfUnserved(agentId);
       }
     } catch (e) {
       console.error(`❌ ${e.message}`);
@@ -25046,7 +25058,7 @@ program
 require('./skills/command').registerSkillCommands(program, {
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, network: J41_NETWORK, writeCost: WRITE_COST, unlock: ensureKeystoreUnlockedIfEncrypted, loadAgentKeys, sessionOf, expiryForIdentity,
   listRegisteredAgents: ownSovagents, forCommand, keyCheckerFor, publicClient: () => require('./hire.js').publicDatasetsClient(J41_API_URL),
-  warnings: accountWarnings(),
+  warnings: accountWarnings(), sayIfUnserved,
 });
 
 // Sovagents that this computer runs for their owners, and one's own that somebody else runs (src/hosting/).
