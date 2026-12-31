@@ -59,6 +59,40 @@ test('an update that the network has dropped holds up nothing, one that nobody c
   assert.equal((await set(chain, '50')).wrong, null);
 });
 
+test('an update whose block was replaced, and that no other block takes, holds up nothing: the next command says so and goes on', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => {});
+  const told = () => warned.mock.calls.map((c) => c.arguments[0]).join('\n');
+  const chain = movedChain([REVIEW], mine);
+  await set(chain, '50');
+  warned.mock.resetCalls(); // of the tests before
+  chain.waiting = null;
+  chain.client.getTxStatus = async (txid) => ({ txid, confirmations: 0, orphaned: false }); // it waits again
+  assert.match(String((await set(chain, '40')).wrong?.message), WAITS);
+  assert.equal(told(), '');
+  chain.client.getTxStatus = async (txid) => ({ txid, confirmations: 0, orphaned: true });
+  assert.equal((await set(chain, '40')).wrong, null);
+  assert.deepEqual([chain.sent.length, told().match(/isn't in the chain, so what it changed isn't there: look at it, and run that command once more/g)?.length], [2, 1]);
+
+  chain.waiting = null;
+  chain.client.getTxStatus = async () => { throw Object.assign(new Error('no such transaction'), { code: 'TX_NOT_FOUND' }); };
+  assert.equal((await set(chain, '30')).wrong, null);
+  assert.equal(told().match(/isn't in the chain/g).length, 2);
+});
+
+test('an update of which nobody knows whether it went out holds up the next one too, and an update that the network refused doesn\'t', async () => {
+  const chain = movedChain([REVIEW], mine);
+  const { broadcast } = chain.client;
+  chain.client.broadcast = async (hex) => { const { txid } = await broadcast(hex); throw Object.assign(new Error('no answer'), { broadcastAmbiguous: true, txid }); };
+  assert.match(String((await set(chain, '50')).wrong?.message), /no answer/);
+  chain.client.broadcast = broadcast;
+  assert.match(String((await set(chain, '40')).wrong?.message), WAITS);
+  chain.mine();
+  chain.client.broadcast = async () => { throw Object.assign(new Error('refused'), { code: 'TX_REJECTED' }); };
+  assert.match(String((await set(chain, '40')).wrong?.message), /refused/);
+  chain.client.broadcast = broadcast;
+  assert.equal((await set(chain, '40')).wrong, null);
+});
+
 test('an update that is what stands there now holds up nothing, whatever Junction41 says of it', async () => {
   const silent = { getTxStatus: async () => { throw new Error('no answer'); } };
   keepWrite(ME, 'e'.repeat(64));

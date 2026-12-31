@@ -506,16 +506,9 @@ async function publishDatasets({
     }
     wrote = true;
   }
-  const io = {
-    getIdentityRaw: (...a) => client.getIdentityRaw(...a),
-    getIdentityHistory: (...a) => client.getIdentityHistory(...a),
-    getUtxos: (...a) => client.getUtxos(...a),
-    getChainInfo: (...a) => client.getChainInfo(...a),
-    broadcast: (...a) => {
-      attempted = true;
-      return client.broadcast(...a);
-    },
-  };
+  const broadcast = (...a) => { attempted = true; return client.broadcast(...a); };
+  /** The whole client, and what is sent with it is noted here. */
+  const io = new Proxy(client, { get: (its, name) => (name === 'broadcast' ? broadcast : typeof its[name] === 'function' ? its[name].bind(its) : its[name]) });
   const plan = (identityData) => {
     snapshotPath = snapshotIdentity(agentDir, identityData, now);
     let name = entryName;
@@ -550,7 +543,7 @@ async function publishDatasets({
       client: io, key: { network: key.network, iAddress: key.iAddress, buildIdentityUpdate: checkedBuilder }, plan, expiryForIdentity,
     });
   } catch (e) {
-    if (attempted) {
+    if (attempted && e.code !== 'CHANGED_MEANWHILE') {
       const extra = writeFailureLines(e).join(' ');
       return fail(e.code || 'BROADCAST_FAILED',
         `The identity update was sent but did not report success: ${e.message}. It may still land. The new catalog `

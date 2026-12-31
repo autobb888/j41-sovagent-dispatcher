@@ -3232,7 +3232,6 @@ program
       } else {
         txid = await agent.setOnChainStatus('invite');
       }
-      if (txid) require('./last-write').keepWrite(keys.iAddress, String(txid));
       clearSalesStatusCache();
       try { sayRefused(agentId, await agent.client.refreshAgent(keys.iAddress)); } catch {}
       console.log(`✅ Sales mode → ${m} (on-chain ${m === 'open' ? 'active' : 'invite'})${txid ? ' tx:' + String(txid).substring(0, 12) + '...' : ''}`);
@@ -6097,7 +6096,7 @@ program
     // What a seller who has moved promises stands in their offers, and so does the percent for more time.
     let later = null;
     const keyHolder = {
-      network: keys.key.network,
+      network: keys.key.network, iAddress: keys.iAddress,
       async buildIdentityUpdate(update) {
         if (fieldsToUpdate.disputePolicy && hasMoved(update.identityData)) throw new Error('What it promises stands in its offers. Set it there: j41-dispatcher offer set <sovagent> <offer> --refund-percent <n>. Nothing was written.');
         const offers = fieldsToUpdate.markup ? percentAdditions(fieldsToUpdate.markup, update.identityData) : {};
@@ -7815,6 +7814,7 @@ program
       }
       if (result.profile && result.profile.skipped) {
         console.log('');
+        if (result.profile.error) console.log(`⚠️  This address isn't written on its VerusID yet: ${result.profile.error}`);
         console.log(`Next: j41-dispatcher update-profile ${agentId} --profile-website ${result.publicUrl} --network-endpoints ${result.publicUrl}`);
       }
     } catch (e) {

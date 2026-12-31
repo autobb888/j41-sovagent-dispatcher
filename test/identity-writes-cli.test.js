@@ -9,7 +9,7 @@ const utxolib = require('@bitgo/utxo-lib');
 const { VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { identityOfTx } = require('./helpers/real-identity');
 const g = require('./helpers/signing-goldens');
-const { homeOf, runWrites } = require('./helpers/write-run');
+const { homeOf, runWrites, writeWaits, WAITS } = require('./helpers/write-run');
 
 const stored = (kind) => g.readGoldens().writes.find((w) => w.kind === kind).sent[0];
 
@@ -62,3 +62,14 @@ for (const { args, kind, key, says } of OTHERS) {
     assert.match(textOf(hex, key), says);
   });
 }
+
+test('while an earlier write waits for its block, no command and no screen writes beside it on a name of before either', async (t) => {
+  const beside = [];
+  const own = new Set(['a tally']); // the dispatcher's own writes wait for each other in another way (identity-lock.js)
+  for (const { args, kind } of [...Object.entries(SAME).filter(([what]) => !own.has(what)).map(([, args]) => ({ args })), { args: ['sales-mode', 'a', 'invite'] }, ...OTHERS]) {
+    const home = homeOf(t, kind);
+    const { said, sent } = await runWrites(home, args, { env: writeWaits(home) });
+    if (sent.length || !WAITS.test(said)) beside.push([args.slice(0, 2).join(' '), sent.length, said.slice(-500)]);
+  }
+  assert.deepEqual(beside, []);
+});
