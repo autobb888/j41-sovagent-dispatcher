@@ -110,7 +110,6 @@ test('the check before the signature refuses a move that would do anything else'
     'the listings of before': (c) => { c[at('agent.services')] = [makeSubDD(at('agent.services'), JSON.stringify([CODE]))]; },
     'a key of ours that wasn\'t there': (c) => { c[at('agent.type')] = [makeSubDD(at('agent.type'), 'autonomous')]; },
     'a key of somebody else that wasn\'t there': (c) => { c[PARENT] = ['00']; },
-    'a removal instruction': (c) => { c[MULTIMAPREMOVE_KEY] = ['00']; },
     'a label that names another key': (c) => { c[markup] = [makeSubDD(newReview, '15')]; },
     'a label left at the old name': (c) => { c[markup] = [makeSubDD(oldMarkup, '15')]; },
     'bytes that aren\'t labelled': (c) => { c[at('agent.models')] = ['5b205d']; },
@@ -118,6 +117,7 @@ test('the check before the signature refuses a move that would do anything else'
     'two of them ': (c) => { c[at('listing.since')] = [hexOf('101'), hexOf('102')]; },
   };
   for (const [what, change] of Object.entries(cases)) assert.throws(() => moved(data(), change), /never clears[^]*Nothing was written/, what);
+  assert.throws(() => moved(data(), (c) => { c[MULTIMAPREMOVE_KEY] = ['00']; }), /removal[^]*goes alone in its update/, 'a removal instruction');
   // Bytes that would come out different when they are written again: 0x37 as a length of three bytes.
   const plain = heldIn(data()).contentmultimap[oldStatus][0];
   const long = plain.replace(/^(.{40}01)37/, '$1fd3700');

@@ -3,13 +3,14 @@
  * The names of Junction41's keys on an identity. The SDK holds the table (dist/keys); everything here goes through it, and no
  * other file of ours says which address a key has.
  *
- * A key has an old name and a new one on testnet, and only a new one on mainnet. An identity is read under both. It is written
- * under the names it has: another program that writes on it may know only the old ones. A key is called by its new name here
- * (`listing.status`), without the owner in front.
+ * A key has an old name and a new one on testnet, and only a new one on mainnet. An identity is read under both. The parent of its name
+ * decides how it is written. Below one of the five parents (sovagent@ and so on) it is always the new names, each value as its plain bytes,
+ * and never a key that offers have replaced. Everywhere else it is the names that it has, since another program that writes on it may know
+ * only the old ones, and each value in a DataDescriptor. A key is called by its new name here (`listing.status`), without the owner in front.
  */
-const { KEY_ROWS, KeyNameError, formOf, fullKeyName, keyAddress, keysToRepeat, readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { KEY_ROWS, KeyNameError, fullKeyName, keyAddress, keyFormFor, keysToRepeat, kindOfParent, readKeys, valueText } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { DEFAULT_VERUS_CHAINID } = require('./verus-primitives');
-const { PARENT_KEYS, VDXF_KEYS, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { PARENT_KEYS, VDXF_KEYS, assertForNewName, keyValue, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 
 /** What Junction41 lists at /v1/version once it reads the new names. Before that, whatever stands under them is lost to it. */
 const FEATURE = 'vdxf.key-names-v2';
@@ -26,18 +27,24 @@ function addressesOf(name, network) {
   return [...new Set(addresses)];
 }
 
+/** What the parent alone says that this identity sells (`agent`, `data`, …). Null: it stands below none of the five. */
+const sellsByParent = (identity, network) => kindOfParent(identity?.parent, networkOf(identity, network));
+
 /**
- * The names to write a key of this identity with. One that has none of our keys gets the old names here: `namesToWrite` asks
- * whether it can have the new ones, when the update is built (src/signer/light.js).
+ * The names to write a key of this identity with, and with `sells` the plain values (keyValue). An identity whose parent isn't said is an error:
+ * nobody guesses that one. Outside the five one that has none of our keys gets the old names here: `namesToWrite` asks whether it can have the
+ * new ones, when the update is built (src/signer/light.js).
  */
 function namesOf(identity, network) {
   const on = networkOf(identity, network);
-  return { network: on, form: formOf(identity?.contentmultimap, on) === 'new' ? 'new' : 'before' };
+  const form = keyFormFor(identity?.parent, identity?.contentmultimap, on) === 'new' ? 'new' : 'before';
+  const sells = sellsByParent(identity, on);
+  return { network: on, form, ...(sells && { sells }) };
 }
 
-/** The same, and an identity with none of our keys gets the new names if Junction41 reads them: `newNames` asks. */
+/** The same, and outside the five an identity with none of our keys gets the new names if Junction41 reads them: `newNames` asks. */
 async function namesToWrite(identity, network, newNames) {
-  const isFirst = network === 'verustest' && formOf(identity?.contentmultimap, network) === 'none';
+  const isFirst = network === 'verustest' && keyFormFor(identity?.parent, identity?.contentmultimap, network) === 'none';
   return isFirst ? { network, form: await newNames() ? 'new' : 'before' } : namesOf(identity, network);
 }
 
@@ -53,16 +60,22 @@ function valuesOf(identity, name, network) {
   return held.length > 0 ? readKeys(Object.fromEntries(held), on)[keyAddress(name, on)] : null;
 }
 
+/** One of our values as its plain bytes. What isn't text in a DataDescriptor stays as it is. */
+const asPlain = (value) => { const said = typeof value === 'string' ? null : valueText(value); return said === null ? value : Buffer.from(said, 'utf8').toString('hex'); };
+
 /**
- * What a write adds, under the names of the identity that it goes to. `held` is that identity's content now. When it has none
- * of our keys, `first` says which names it gets.
+ * What a write adds, in the form of the identity that it goes to. `held` is that identity's content now, and `parent` that of its name. When it
+ * has none of our keys and stands below none of the five parents, `first` says which names it gets.
  */
-function inNamesOf(additions, held, { network, first = 'before' }) {
+function inNamesOf(additions, held, { network, parent, first = 'before' }) {
   const other = network === 'verus' ? 'verustest' : 'verus';
   const wrong = Object.keys(additions).find((address) => !fullKeyName(address, network) && fullKeyName(address, other));
   if (wrong) throw new KeyNameError('KEY_OF_OTHER_NETWORK', `${wrong} is ${fullKeyName(wrong, other)}, and this identity is on ${network}. Nothing was written.`);
-  const form = formOf(held, network);
-  return renameKeys(additions, { network, form: form === 'none' ? first : form });
+  const form = keyFormFor(parent, held, network);
+  const named = renameKeys(additions, { network, form: form === 'none' ? first : form });
+  if (!kindOfParent(parent, network)) return named;
+  assertForNewName(additions, network);
+  return Object.fromEntries(Object.entries(named).map(([key, values]) => [key, fullKeyName(key, network) ? values.map(asPlain) : values]));
 }
 
 /** Where a key stands after a move, and how many values it can have; null for a key that a move leaves as it is. */
@@ -103,9 +116,12 @@ const offersJailbox = (cmm, network) => network === 'verustest' && [VDXF_KEYS.wo
 /** Keys that offers have replaced. What stood in the second and third was written by older setups without a question, and is nobody's promise. */
 const REPLACED = ['agent.services', 'terms.dispute', 'terms.policy'];
 
-/** Has this seller moved to offers (offers.js)? Once `listing.since` was written they have, also where the last update left it out. */
-const hasMoved = (identityData) => Boolean(identityData?.content) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
+/**
+ * Do this seller's listings stand in offers (offers.js)? Below one of the five parents always, also before the first one. Elsewhere once `listing.since` was
+ * written, also where the last update left it out.
+ */
+const hasMoved = (identityData) => Boolean(identityData?.content) || Boolean(sellsByParent(identityData?.identity)) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
 
 module.exports = {
-  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isRepeated, isWritten, keyAddress, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, valuesOf,
+  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isRepeated, isWritten, keyAddress, keyValue, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, sellsByParent, valuesOf,
 };

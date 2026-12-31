@@ -24,8 +24,8 @@ const WORDS = 'text message desc description words title expr params why card.js
 /** or something else. A name that is in neither has to be sorted here. */
 const OTHER = `
   VerusID, action, addr, address, agent, agent-id, agentId, amount, answer, archive, args, bool, bounty-id, buyer, buyer-agent-id, bytes, c, cat, category, choice,
-  code, coin, coins, command, cost, csv, currency, date, day, days, dir, dns, field, field:asc|desc, field:op:value, fields, file, fingerprint,
-  folder, hash, host:port, how, i-address, id, identity, identity-name, job, job-id, jobId, json, json|default, kind, length, level, lines, list, listing,
+  code, coin, coins, command, cost, country, csv, currency, date, day, days, dir, dns, field, field:asc|desc, field:op:value, fields, file, fingerprint,
+  folder, gb, hash, host:port, how, i-address, id, identity, identity-name, job, job-id, jobId, json, json|default, kind, length, level, lines, list, listing,
   mb, method, min, minutes, mode, models, n, n/m, name, name or i-address, name:type, names, number, offer, other, path, pct, percent, place, policy,
   port, price, protos, public key, purchase, reason, request, role, seconds, seller, seller-agent-id, service-id, service-name, skill, slug, sovagent,
   sovagent-or-chat, spec..., tags, terms, time, token, txid, type, types, unit, url, value, verusid, vrsc, what, who, whose, word, writes`.trim().split(/,\s+/);
@@ -74,7 +74,7 @@ const WORD = 'zwetschge';
 const ENV = { WORD, NODE_OPTIONS: `--require ${path.join(__dirname, 'fixtures', 'tell-sent.js')}` };
 /** The program printed who can read it, and then the words went. */
 function isFirst(name, kind, { stdout, stderr = '', said = stdout }, { at = said, what = 'it', more = {} } = {}) {
-  const line = `Who reads ${what}: ${whoCanRead(kind, more).short}.`;
+  const line = kind === 'chain' ? `Who reads ${what}: Everybody can read this, for ever, also after you have changed it.` : `Who reads ${what}: ${whoCanRead(kind, more).short}.`;
   assert.ok(at.includes('[sent]'), `${name}: the words went\n${said}${stderr}`);
   assert.ok(at.split('[sent]')[0].includes(line), `${name}: before that it says "${line}"\n${said}${stderr}`);
 }
@@ -154,11 +154,11 @@ test('what everybody can read: a listing, and what a sovagent says of itself', a
     ['skill publish', ['a', skill, '--title', WORD, '--licence', 'MIT', '--price', '1', '--programs', 'none', '--websites', 'none', '--folders', 'none', '--keys', 'none', '--yes'], { home: 'skill', word: '"catalog":"', what: 'its title and description' }],
     ['offer set', ['a', 'code-review', '--file', offer, '--yes'], { env: { HELD } }],
     ['packs add', ['a', 'code-review', '--units', '50', '--days', '30', '--price', '5', '--name', WORD, '--yes'], { env: { HELD } }],
-    ['warnings answer', ['w-1', WORD], { env: answers({ request: { 'GET /v1/me/warnings': { data: [{ id: 'w-1', kind: 'not_delivered', what: 'x' }] } } }) }],
+    ['warnings answer', ['w-1', WORD], { kind: 'public-words', env: answers({ request: { 'GET /v1/me/warnings': { data: [{ id: 'w-1', kind: 'not_delivered', what: 'x' }] } } }) }],
     ['wanted post', ['a', '--topic', WORD, '--country', 'NL', '--column', 'mm:number', '--rows', '500', '--max-price', '0.01', '--yes'], { kind: 'wanted', env: answers({ postWanted: { id: 'c-1', topic: WORD, columns: [], offers: [] } }) }],
     ['wanted report', ['a', 'c-1', '--reason', 'dishonest'], { kind: 'report', word: 'dishonest', env: answers({ reportWanted: {} }) }],
   ];
-  for (const [name, args, { home: seller = 'agent', kind = 'public-words', what, env = {}, word = WORD } = {}] of all) {
+  for (const [name, args, { home: seller = 'agent', kind = 'chain', what, env = {}, word = WORD } = {}] of all) {
     fs.writeFileSync(ASKED, '');
     const home = homeOf(t, seller);
     fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'config.toml'), '[compute]\nenabled = true\n[compute.providers.box]\ntype = "vast"\nagent_id = "a"\napi_key = "not-a-key"\n', { mode: 0o600 });
@@ -182,11 +182,11 @@ test('a name and a profile that go up with a registration', async (t) => {
     await r.done;
     return { said: r.out };
   };
-  isFirst('setup', 'public-words', await go('setup', 'agent-1', 'newbie', '--yes', ...profile));
+  isFirst('setup', 'chain', await go('setup', 'agent-1', 'newbie', '--yes', ...profile));
   fs.rmSync(path.join(rig.home, '.j41', 'dispatcher', 'agents', 'agent-1', 'finalize-state.json'), { force: true }); // else nothing is left to do
-  isFirst('finalize', 'public-words', await go('finalize', 'agent-1', ...profile.map((v) => (v === WORD ? `${WORD}n` : v))));
+  isFirst('finalize', 'chain', await go('finalize', 'agent-1', ...profile.map((v) => (v === WORD ? `${WORD}n` : v))));
   await go('init', '-n', '2');
-  isFirst('register', 'public-words', await go('register', 'agent-2', WORD));
+  isFirst('register', 'chain', await go('register', 'agent-2', WORD));
   for (const name of ['register', 'setup', 'finalize']) ran.add(name);
 });
 

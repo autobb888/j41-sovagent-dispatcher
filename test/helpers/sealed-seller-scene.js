@@ -34,7 +34,7 @@ const MARKED = textAdditions('listing.sealkeys', 'hires-v2', { network: NETWORK,
 /** An identity with these listings, or offers, as the chain has it. `isMarked`: also with the mark that says that it takes sealed hires. */
 function identityOf(services, { iAddress = SELLER, more = {}, isMarked = true } = {}) {
   return {
-    identityaddress: iAddress, name: 'seller', flags: 0, minimumsignatures: 1, primaryaddresses: [KEY],
+    identityaddress: iAddress, name: 'seller', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', flags: 0, minimumsignatures: 1, primaryaddresses: [KEY],
     contentmultimap: { ...(isOffers(services) ? offered(services) : textAdditions('agent.services', JSON.stringify(services), { network: NETWORK, form: 'new' })), ...(isMarked ? MARKED : {}), ...more },
   };
 }

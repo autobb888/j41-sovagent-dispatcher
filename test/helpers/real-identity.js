@@ -27,9 +27,9 @@ function randomZAddress() {
 const scriptOf = (identity) => prim.IdentityScript.fromIdentity(prim.Identity.fromJson(identity)).toBuffer().toString('hex');
 
 /** getIdentityRaw's `data` for an identity with this contentmultimap, primary = key.address. */
-function realIdentityData(contentmultimap, key, { name = 'tester', privateaddress, blockHeight = 100 } = {}) {
+function realIdentityData(contentmultimap, key, { name = 'tester', privateaddress, blockHeight = 100, parent = PARENT } = {}) {
   const identity = {
-    version: 3, flags: 0, minimumsignatures: 1, primaryaddresses: [key.address], parent: PARENT, name, contentmap: {},
+    version: 3, flags: 0, minimumsignatures: 1, primaryaddresses: [key.address], parent, name, contentmap: {},
     contentmultimap, revocationauthority: PARENT, recoveryauthority: PARENT, systemid: PARENT, timelock: 0,
   };
   if (privateaddress) identity.privateaddress = privateaddress;

@@ -3145,30 +3145,11 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
       const told = sent.length > 0 ? await files.tell(sent) : null;
       const reworkContext = await scanUntrusted(told ? `${asked}\n\n${told.text}` : asked, 'other_agent'); // handleMessage will scan again — acceptable (scanUntrusted is idempotent on clean text)
 
-      // Calculate rework token budget from the dispute policy's share of
-      // the job value, via the single conversion helper — real exchange
-      // rate, real model id, conservative fallback when either is
-      // unavailable (audit fix #3/#4: no hardcoded $0.50/VRSC, no fake
-      // 'claude-sonnet-4').
-      let tokenBudget = null;
-      if (fullJob.amount) {
-        try {
-          const { initialTokenBudget } = require('./token-budget.js');
-          const { resolveLLMConfig } = require('./executors/local-llm.js');
-          const shareVrsc = ((_disputePolicy?.reworkBudgetPercent ?? 50) / 100) * fullJob.amount;
-          const derived = initialTokenBudget({
-            model: resolveLLMConfig().model,
-            amountVrsc: shareVrsc,
-            spendFraction: 1, // the policy already sized the share
-          });
-          tokenBudget = derived.tokens;
-          console.log(`  Rework budget basis: ${derived.basis}`);
-        } catch (e) {
-          console.log('⚠️  Could not calculate token budget:', e.message);
-        }
-      }
-
-      if (!tokenBudget) tokenBudget = require('./token-budget.js').DEFAULT_FALLBACK_TOKEN_BUDGET;
+      // The work again has the room that the work had, unless the seller's listing of before names a share of the price for it.
+      const { reworkBudget } = require('./token-budget.js');
+      const { resolveLLMConfig } = require('./executors/local-llm.js');
+      const { tokens: tokenBudget, basis } = reworkBudget({ model: resolveLLMConfig().model, amountVrsc: fullJob.amount, percent: _disputePolicy?.reworkBudgetPercent });
+      console.log(`  Rework budget basis: ${basis}`);
 
       // A container respawned post-delivery (dispute reconnect) skipped
       // processJob(), so the executor was never init()'d. Initialize it

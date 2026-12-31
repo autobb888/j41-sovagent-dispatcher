@@ -18,6 +18,7 @@ const {
   refreshStaleDispatcherBase,
   callProxiedPath,
 } = require('./buyer-proxy-url');
+const { doorOf } = require('./seller-door');
 
 const GRANT_UPSTREAM_MESSAGE = 'Grant endpointUrl is the upstream, not the seller proxy. Re-run: j41-dispatcher access <buyer> <seller>';
 
@@ -34,6 +35,7 @@ function httpUrlString(value) {
 
 function listingPublicUrlHint(listing) {
   if (!listing || typeof listing !== 'object') return null;
+  if (doorOf(listing)) return doorOf(listing);
   const endpoints = listing.networkEndpoints
     || (listing.network && listing.network.endpoints)
     || (listing.profile && listing.profile.network && listing.profile.network.endpoints);

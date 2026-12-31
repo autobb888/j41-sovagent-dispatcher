@@ -276,6 +276,15 @@ function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.
 }
 
 /**
+ * What a rework may use: as much as the hire had for its price, for it is the same work again. `percent`: the share of the price that a
+ * listing of before names for it. There is no share of ours.
+ */
+function reworkBudget({ model, amountVrsc, percent = null }, env = process.env) {
+  if (percent == null) return initialTokenBudget({ model, amountVrsc }, env);
+  return initialTokenBudget({ model, amountVrsc: (percent / 100) * amountVrsc, spendFraction: 1 }, env); // the share is the seller's own, so nothing is taken off it
+}
+
+/**
  * How many tokens a payment for more work buys, where no request of this sovagent's own says a number. Who pays may write any
  * number beside it, so the amount decides: what a hire of that amount gets, and never more for each coin than this hire got. Without
  * the second, a small payment would buy the whole fallback budget once more wherever nothing can be priced.
@@ -371,6 +380,7 @@ module.exports = {
   NEVER_STALE_MAX_AGE_MS,
   vrscToUsd,
   initialTokenBudget,
+  reworkBudget,
   tokensForMore,
   priceExtension,
   MIN_TOKEN_BUDGET,

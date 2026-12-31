@@ -19,6 +19,7 @@ const {
   isChainSourcedError,
   registerServiceOrChainListed,
 } = require('../src/onchain-listing');
+const { PARENT, testKey, randomZAddress, realIdentityData, altered, identityOfTx, utxosFor } = require('./helpers/real-identity');
 
 const K = VDXF_KEYS.agent;
 const { services: SERVICES_KEY, status: STATUS_KEY } = K;
@@ -50,7 +51,7 @@ function identityWith(services, extra = {}) {
   };
   if (services !== undefined) cmm[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify(services))];
   return {
-    identity: { name: 'tester', primaryaddresses: ['RTestOnly'], minimumsignatures: 1, contentmultimap: cmm },
+    identity: { name: 'tester', parent: PARENT, primaryaddresses: ['RTestOnly'], minimumsignatures: 1, contentmultimap: cmm },
     prevOutput: { txid: '11'.repeat(32), vout: 0, scriptHex: '00', value: 0 },
     blockHeight: 100,
   };
@@ -277,7 +278,6 @@ function stubClient(identityData, over = {}) {
   return client;
 }
 
-const { testKey, randomZAddress, realIdentityData, altered, identityOfTx, utxosFor } = require('./helpers/real-identity');
 const { keyOf } = require('./helpers/key-of');
 const idUpdate = require('../src/identity-update');
 const noBuild = keyOf({ wif: 'x' }, { buildIdentityUpdate: async () => { throw new Error('must not build'); } });
@@ -634,7 +634,7 @@ test('I-2: priceCeilingError refuses a price above 1,000,000 (text or number, or
 
 test('I-2 wiring: the dashboard\'s "Add" and "Edit" service paths refuse a price above the ceiling before any write', () => {
   const src = require('fs').readFileSync(require('path').join(__dirname, '../src/dashboard.js'), 'utf8');
-  const add = src.indexOf("message: 'Price:', default: '0.5'");
+  const add = src.indexOf("name: 'svcPrice', message: 'Price:'");
   const addWrite = src.indexOf('registerListing(agent, keys.key, {', add);
   const addCheck = src.indexOf('priceCeilingError(svcPrice)', add);
   assert.ok(add > -1 && addCheck > add && addCheck < addWrite, 'add: the check sits between the price prompt and registerService');

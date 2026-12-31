@@ -21,6 +21,7 @@ const { keyAddress } = require('../src/key-names');
 const SCREEN = path.join(__dirname, 'fixtures', 'screen.js');
 const REVIEWS = keyAddress('record.review', 'verustest');
 const STRANGER = 'iBiAPsyHJ3PMNYtTizPBEnYuHHvQuYUrBJ';
+const AGENTPLATFORM = 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq'; // the parent of the test's VerusID
 
 const FALSE_LINE = '✅ The seller paid you back in full.';
 const EVIL = `ok\u001b[2K\r${FALSE_LINE}\n${FALSE_LINE}\u009b2J\u202e`;
@@ -124,7 +125,7 @@ test('the dashboard: jobs, records on an identity, listings and bounties', async
   const record = Buffer.from(EVIL).toString('hex');
   s.answers = ({ at, send }) => {
     if (at === 'GET /v1/me/jobs') send(200, { data: [{ ...s.job, description: EVIL.slice(0, 60) }] });
-    else if (at === 'GET /v1/me/identity/raw') send(200, { data: { identity: { name: 'buyer', identityaddress: BUYER, contentmultimap: { [REVIEWS]: [record], [STRANGER]: [record] } }, blockHeight: 1 } });
+    else if (at === 'GET /v1/me/identity/raw') send(200, { data: { identity: { name: 'buyer', identityaddress: BUYER, parent: AGENTPLATFORM, contentmultimap: { [REVIEWS]: [record], [STRANGER]: [record] } }, blockHeight: 1 } });
     else if (at === 'GET /v1/services') send(200, { data: [{ ...service, qualifiedName: EVIL }], meta: { total: 1 } });
     else if (/^GET \/v1\/(agents\/[^/]+\/services|services\/agent\/[^/]+)$/.test(at)) send(200, { data: [service] });
     else if (/^GET \/v1\/agents\/[^/]+$/.test(at)) send(200, { data: { id: SELLER, qualifiedName: EVIL, kind: 'agent' } });
@@ -156,7 +157,7 @@ test('the dashboard: of a field with several values, the one written last is the
   const { s, run } = await scene(t);
   const hex = (text) => Buffer.from(text).toString('hex');
   const contentmultimap = { [keyAddress('listing.description', 'verustest')]: ['an old text', 'today\'s text'].map(hex), [REVIEWS]: ['review 1', 'review 2'].map(hex) };
-  s.answers = ({ at, send }) => { if (at !== 'GET /v1/me/identity/raw') return false; send(200, { data: { identity: { name: 'buyer', identityaddress: BUYER, contentmultimap } } }); return true; };
+  s.answers = ({ at, send }) => { if (at !== 'GET /v1/me/identity/raw') return false; send(200, { data: { identity: { name: 'buyer', identityaddress: BUYER, parent: AGENTPLATFORM, contentmultimap } } }); return true; };
   const screen = async (name) => (await run(['agentDetailScreen', '["agent-1"]', JSON.stringify([name])], { typed: '', program: SCREEN })).stdout.replaceAll(/\u001b\[(?:\d+)?m/g, '');
   const profile = await screen('update_profile');
   assert.match(profile, /Description +today's text$/m);

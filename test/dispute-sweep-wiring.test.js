@@ -137,7 +137,7 @@ test('sweepDisputesForRefund: a dispute signed by the buyer is left pending: no 
   assert.deepEqual([respondCalls, events, readLedger()], [[], [], {}]);
 });
 
-test('sweepDisputesForRefund: in a hire of an offer the buyer gets the share that it promises, and nobody promises more in the seller\'s name', async () => {
+test('sweepDisputesForRefund: in a hire of an offer the buyer gets the share that it promises, and nobody promises one in the seller\'s name', async () => {
   const { newBuyer, newJob, offerFacts } = require('./helpers/signed-hire');
   const { REVIEW } = require('./helpers/offers');
   const buyer = { ...newBuyer(), iAddress: BUYER_I };
@@ -153,7 +153,7 @@ test('sweepDisputesForRefund: in a hire of an offer the buyer gets the share tha
     await sweepDisputesForRefund(state);
     done[id] = [respondCalls.map((c) => [c.opts.refundPercent, /in full/.test(c.opts.message)]), readLedger()[id]?.refundPercent, readLedger()[id]?.refundAmount];
   }
-  assert.deepEqual(done, { half: [[[50, false]], 50, 1.25], silent: [[[100, true]], 100, 2.5], nothing: [[], undefined, undefined] });
+  assert.deepEqual(done, { half: [[[50, false]], 50, 1.25], silent: [[], undefined, undefined], nothing: [[], undefined, undefined] });
 });
 
 // ── Test 2: Unverified target → needs_review, respondToDispute still called ──

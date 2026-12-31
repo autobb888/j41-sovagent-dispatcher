@@ -40,6 +40,7 @@ test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of 
   assert.deepEqual([{ sealed: null, serviceType: 'dataset' }, {}, null].map((job) => readersOf(ofJob(job))[0]), [short('data'), short('hire'), short('hire')]);
   assert.deepEqual([{ kind: 'package' }, { kind: 'rows' }, { kind: null }].map((sale) => readersOf(ofJob({ serviceType: 'dataset', sale }))[0]), [short('skill'), short('data'), short('data')], 'a skill is sold as data is, and the sale says which it is');
   assert.equal(writingLine('bounty'), `Who reads it: ${short('bounty')}.`);
+  assert.equal(writingLine('chain'), 'Who reads it: Everybody can read this, for ever, also after you have changed it.', 'what stands on a VerusID');
 });
 
 test('the orders of a sovagent: never "can\'t" where Junction41 can', () => {

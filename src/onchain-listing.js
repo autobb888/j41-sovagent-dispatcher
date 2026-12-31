@@ -20,16 +20,18 @@ const { nameClashGroups } = require('./listing-names');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 // assertContentmultimapValueSizes: the chain truncates a value past 5,000 bytes; the SDK's check refuses it (fix round 1,
 // M6: never a no-op stand-in; the vendored SDK exports it).
-const { DATA_DESCRIPTOR_KEY, makeSubDD, assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
+const { DATA_DESCRIPTOR_KEY, assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
 const { verifyIdentityWrite } = require('./identity-update');
 const { keptWords } = require('./kept-coins');
-const { keyAddress, namesOf, valuesOf } = require('./key-names');
+const { keyAddress, keyValue, namesOf, valuesOf } = require('./key-names');
+const { kindByName } = require('./listing-kind');
+const newForm = require('./new-form');
 const offers = require('./offers');
 
 /** Additions of one text under one of our keys, by its name, for an identity with these names (key-names.js: namesOf). */
-function textAdditions(name, text, { network, form }) {
-  const key = keyAddress(name, network, form);
-  return { [key]: [makeSubDD(key, text)] };
+function textAdditions(name, text, names) {
+  const key = keyAddress(name, names.network, names.form);
+  return { [key]: [keyValue(key, text, names)] };
 }
 
 /** J41's price rule: 0 only for these service types. */
@@ -184,7 +186,7 @@ function findOne(all, name) {
 }
 
 /** The services value for this identity, under the name that it has. Of a seller who has moved to offers, only those that changed (offers.js). */
-const servicesAdditions = (services, identityData) => (offers.hasMoved(identityData) ? offers.offerAdditions(services, identityData)
+const servicesAdditions = (services, identityData, words) => (offers.hasMoved(identityData) ? offers.offerAdditions(services, identityData, words)
   : textAdditions('agent.services', JSON.stringify(services), namesOf(identityData.identity)));
 
 // ── the price rule ─────────────────────────────────────────────────────────
@@ -464,7 +466,7 @@ function keepTerms(out, identity, names, unasked) {
     const next = { ...chain, ...file };
     kept.push(...Object.keys(chain || {}).filter((field) => !Object.hasOwn(file, field)));
     if (canonical(next) === canonical(chain || {})) delete out[key]; // nothing new: the bytes on the chain stay
-    else out[key] = [makeSubDD(key, JSON.stringify(next))];
+    else out[key] = [keyValue(key, JSON.stringify(next), names)];
   }
   return kept;
 }
@@ -488,24 +490,35 @@ function keepTerms(out, identity, names, unasked) {
  *    With no record nothing is removed. New services are appended.
  *  - of its terms (policy, session, disputes) the file changes what it says, and the chain keeps the rest. What the seller
  *    wasn't asked (`unasked`), and hasn't changed in the file since, is only for an identity that says nothing of it yet.
+ * Below one of the five parents the file's texts go under their own keys (new-form.js: `profile`), and what it says of all its work goes into each new offer
+ * (with `disputePolicy`). Nothing else of `additions` counts there but the services.
  * Refuses an unreadable services entry, a name the chain or the file lists twice, and a changed price the rule does
  * not allow. Returns the additions, what was kept / not applied / removed, and `record` (what to record once broadcast,
  * or null for nothing).
  */
-function planPublishWrite(identityData, { additions, unasked = {}, baseline = null }) {
+function planPublishWrite(identityData, { additions, unasked = {}, baseline = null, profile = null, disputePolicy }) {
   if (!identityData || !identityData.identity) {
     return fail('IDENTITY_UNREADABLE', 'The identity could not be read, so nothing is written.');
   }
   const names = namesOf(identityData.identity);
   const servicesKey = keyAddress('agent.services', names.network, names.form);
-  const out = renameKeys(additions, names);
-  let statusCarried = null;
+  const file = renameKeys(additions, names);
   const status = valuesOf(identityData.identity, 'listing.status');
+  let out = file;
+  if (names.sells) {
+    // Its first write says too that it takes sealed hires: without that nobody can hire it, and in a write of its own it costs a second fee.
+    const first = !valuesOf(identityData.identity, 'listing.since') && require('./sealed-hires/announce').areOn({ isMainnet: names.network === 'verus' });
+    try { out = newForm.saying(identityData, { ...newForm.profileSays(profile), ...(!status && { status: 'active' }), ...(first && { sealedHires: true }) }); } catch (e) {
+      if (e.code !== 'PROFILE_REFUSED') throw e;
+      return fail(e.code, e.message);
+    }
+  }
+  let statusCarried = null;
   if (status) {
     delete out[keyAddress('listing.status', names.network, names.form)]; // the builder carries the chain's value, byte-for-byte
     statusCarried = status.length ? (valueText(status[status.length - 1]) || '(unreadable)') : '(empty)';
   }
-  const keptTerms = keepTerms(out, identityData.identity, names, unasked);
+  const keptTerms = names.sells ? [] : keepTerms(out, identityData.identity, names, unasked);
   const hasRecord = Array.isArray(baseline);
   const result = {
     ok: true, vdxfAdditions: out, statusCarried, keptTerms, hasRecord,
@@ -513,9 +526,9 @@ function planPublishWrite(identityData, { additions, unasked = {}, baseline = nu
   };
 
   let profileServices = [];
-  if (out[servicesKey]) {
+  if (file[servicesKey]) {
     try {
-      profileServices = JSON.parse(valueText(out[servicesKey][0]));
+      profileServices = JSON.parse(valueText(file[servicesKey][0]));
     } catch {
       profileServices = null;
     }
@@ -540,8 +553,10 @@ function planPublishWrite(identityData, { additions, unasked = {}, baseline = nu
     if (isServiceObject(b) && typeof b.name === 'string' && b.name.trim() && !baseByName.has(b.name)) baseByName.set(b.name, b);
   }
   const removing = [...baseByName.keys()].filter((n) => !fileNames.has(n));
+  // Only a new name's plan can be empty: what stands there like that already isn't in it.
+  const planned = () => (Object.keys(out).length ? result : { ...result, vdxfAdditions: null });
   // Nothing in the file and nothing it deliberately removed: the chain's services are carried as they are.
-  if (profileServices.length === 0 && removing.length === 0) return result;
+  if (profileServices.length === 0 && removing.length === 0) return planned();
 
   const read = readOnChainServices(identityData);
   if (!read.ok) return read;
@@ -625,9 +640,9 @@ function planPublishWrite(identityData, { additions, unasked = {}, baseline = nu
     }
     result.nameClashes.push(group);
   }
-  Object.assign(out, servicesAdditions(finalAll, identityData));
+  Object.assign(out, servicesAdditions(finalAll, identityData, names.sells && newForm.workWords(profile, disputePolicy)));
   result.record = record;
-  return result;
+  return planned();
 }
 
 /**
@@ -780,7 +795,6 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   if (!planned || !planned.ok) throw errorOf(planned || fail('PLAN_FAILED', 'The identity update could not be planned.'));
   if (!planned.vdxfAdditions) return { written: false, txid: null, planned };
   const due = require('./sealed-hires/mark').dueWith(identityData);
-  const additionsNow = () => ({ ...due, ...planned.vdxfAdditions }); // one transaction for all that is due
   // A plan that needs the operator's yes (a publish that removes services) asks here, before any UTXO is read.
   // `confirm` throws its own refusal, or returns false for the generic one.
   if (confirm && !(await confirm(planned))) {
@@ -794,6 +808,8 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
     throw errorOf(fail('NO_UTXOS', `No spendable UTXOs to pay the identity update fee. ${kept ? `${kept} Nothing was written.` : 'Fund the agent and retry; nothing was written.'}`));
   }
   const ci = await client.getChainInfo();
+  // One transaction for all that is due.
+  const additionsNow = () => ({ ...due, ...newForm.beginning(identityData, planned.vdxfAdditions, ci.blockHeight), ...planned.vdxfAdditions });
   const build = () => key.buildIdentityUpdate({
     identityData,
     utxos,
@@ -801,10 +817,11 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
     expiryHeight: expiryForIdentity(ci && ci.blockHeight),
   });
   let rawhex;
-  try { rawhex = await build(); } catch (e) {
-    if (e.code !== 'IDENTITY_TOO_LARGE' || !planned.ifTooLong) throw e;
-    planned = planned.ifTooLong;
-    rawhex = await build();
+  while (!rawhex) {
+    try { rawhex = await build(); } catch (e) {
+      if (e.code !== 'IDENTITY_TOO_LARGE' || !planned.ifTooLong) throw e;
+      planned = planned.ifTooLong;
+    }
   }
   // The guard (Task 3 review I-1): decode the identity being spent and the one just built, and refuse to broadcast
   // unless everything this write does not own (the private address, primaries, authorities, flags, timelock, every
@@ -819,10 +836,14 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
 /** After a change that is made, where Junction41 couldn't look at the identity at once: right after a write it often can't. Nothing went wrong, so it is no warning. `then`: what follows. */
 const notReadYet = (then = 'the listing follows') => `Junction41 hasn't read the change yet. It does so by itself once the change is in a block, and then ${then}.`;
 
-/** Ask J41 to re-read the identity. Never throws; the result says whether it worked. */
-async function refreshListing(client, verusId) {
+/**
+ * Ask J41 to re-read the identity. Never throws; the result says whether it worked. `say`: gets what Junction41 doesn't take of the profile. For as long as that
+ * stands there, nobody can hire this seller.
+ */
+async function refreshListing(client, verusId, say = console.error) {
   try {
-    await client.refreshAgent(verusId);
+    const answer = await client.refreshAgent(verusId);
+    newForm.refusedLines(answer).forEach((line) => say(line));
     return { refreshed: true };
   } catch (e) {
     return { refreshed: false, refreshError: (e && e.message) || String(e) };
@@ -842,6 +863,7 @@ function isChainSourcedError(e) {
  * That is "already listed" ('chain' or 'before'), not a failure.
  */
 async function registerServiceOrChainListed(agent, svc) {
+  if (kindByName(agent.identityName)) return { listed: 'offer' }; // below one of the five parents only its VerusID says what it sells
   try {
     const result = await agent.registerService(svc);
     return { listed: 'api', result };
@@ -860,7 +882,7 @@ async function registerServiceOrChainListed(agent, svc) {
 function withChainListedServices(agent, log = console.log) {
   const original = agent.registerService.bind(agent);
   agent.registerService = async (svc) => {
-    const r = await registerServiceOrChainListed({ registerService: original }, svc);
+    const r = await registerServiceOrChainListed({ registerService: original, identityName: agent.identityName }, svc);
     if (r.listed !== 'api') {
       log(`   ↳ ${listedLine(r.listed, svc)}`);
       return { alreadyListed: true };
@@ -873,6 +895,7 @@ function withChainListedServices(agent, log = console.log) {
 /** What `register`, `setup` and `finalize` say about a service, for each `listed` of registerServiceOrChainListed. */
 function listedLine(listed, svc) {
   const name = svc && svc.name;
+  if (listed === 'offer') return `Goes onto its VerusID as an offer: ${name}`;
   if (listed === 'chain') return `Service already listed from your identity's on-chain services: ${name}`;
   return listed === 'before' ? `Service already registered: ${name}` : `Service registered: ${name}`;
 }

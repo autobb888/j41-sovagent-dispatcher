@@ -5,9 +5,10 @@
  * An order names its offer by a hash. The text with that hash is kept with the note of whose order was taken (job-parties.js), so a hire stays as
  * it was ordered, whatever the seller writes later and whatever Junction41 shows by then.
  *
- * After a breakdown the buyer of an offer gets the share that it promises: all of it where it promises none, and nothing where the seller wrote
- * 0. A hire of a listing of before goes by `systemCrashRefund` of the policy that its seller had, or all of it. That policy leaves the VerusID
- * when they move to offers, so it is kept in their folder for the hires that are still open.
+ * After a breakdown the buyer of an offer gets the share that it promises, and nothing where the seller wrote 0. Where the offer names no share, no
+ * share is promised (8.1 of Junction41's rules): the seller says then how much goes back, and no number of ours stands in its place. A hire of a
+ * listing of before goes by `systemCrashRefund` of the policy that its seller had, or all of it. That policy leaves the VerusID when they move to
+ * offers, so it is kept in their folder for the hires that are still open.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -49,8 +50,8 @@ const notedOffer = (dir, jobId) => { try { return partyOf(dir, 'taken', jobId)?.
  * @param {object|null} [o.job] - as Junction41 shows it, where it does
  * @param {object|null} [o.policy] - what the seller's listings of before promise (policyOf)
  * @param {number} [o.markup] - what more time costs on top, in percent, as their VerusID says it now
- * @returns {{isOffer: boolean, refundPercent: number, promised: number|null, disputePolicy: object|null, agentMarkup: number}}
- *   `agentMarkup`: what more time costs on top, 0 where nobody said anything. `refundPercent`: what comes back after a breakdown. `promised`: the share that the offer itself names. The last two are for its worker. In a
+ * @returns {{isOffer: boolean, refundPercent: number|null, promised: number|null, disputePolicy: object|null, agentMarkup: number}}
+ *   `agentMarkup`: what more time costs on top, 0 where nobody said anything. `refundPercent`: what comes back after a breakdown, null where the seller has to say it. `promised`: the share that the offer itself names. The last two are for its worker. In a
  *   hire of an offer Junction41 counts how often the work can be sent back, and beyond that both agreed on it, so its worker has no limit
  */
 function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
@@ -61,7 +62,7 @@ function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
   if (ordered) {
     const its = ordered.text ? termsOf(readOffer(ordered.text).offer, silent) : null;
     const promised = its?.refundPercent.by === 'seller' ? its.refundPercent.value : null;
-    return { isOffer: true, refundPercent: promised ?? 100, promised, disputePolicy: null, agentMarkup: its?.extensionPercent?.value ?? agreed };
+    return { isOffer: true, refundPercent: promised, promised, disputePolicy: null, agentMarkup: its?.extensionPercent?.value ?? agreed };
   }
   const isOfToday = (job?.terms?.ruleVersion ?? FIRST_EDITION) === FIRST_EDITION;
   return { isOffer: false, refundPercent: (isOfToday ? policy?.systemCrashRefund : null) ?? 100, promised: null, disputePolicy: policy, agentMarkup: agreed };

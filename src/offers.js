@@ -7,11 +7,11 @@
  * The rest of this program knows a listing as an entry of `agent.services`. Here an offer is read as one, and what was changed in the entry
  * goes back into the offer as it stood: with everything in it that this version doesn't know.
  */
-const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { keyAddress, kindOfParent } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { NEW_WORDS, OFFER_KINDS, addUp, newWord, offerHash, offerMinutes, readOffer, sinceNow, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { canonicalize } = require('json-canonicalize');
 const { wrongSum } = require('./helpers/offer');
-const { REPLACED, hasMoved, networkOf, valuesOf } = require('./key-names');
+const { REPLACED, hasMoved, networkOf, sellsByParent, valuesOf } = require('./key-names');
 const { formatRentalPeriod, periodMinFromTurnaround } = require('./rental-period');
 const { currencies } = require('./rules/defaults.json');
 const { sessionMinutesFromTurnaround } = require('./session-length');
@@ -20,19 +20,25 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isSame = (a, b) => (a === undefined || b === undefined ? a === b : canonicalize(a) === canonicalize(b));
 /** `isUnsold`: nobody can buy it as it is, so it needn't stand on the chain. */
 const refuse = (message, code = 'OFFER_REFUSED', more = {}) => Object.assign(new Error(message), { code, ...more });
+const WHAT = { agent: 'work', compute: 'time on a computer', data: 'data', model: 'the use of a model', skill: 'skills' };
 const kindOf = (offer) => OFFER_KINDS.find((kind) => Object.hasOwn(offer, kind));
 const oldWord = (field, now) => Object.keys(NEW_WORDS[field]).find((old) => NEW_WORDS[field][old] === now);
 
 /** Why nothing of this seller counts, or null. Junction41 says `update_open` too where their block is there and they have no offer yet: that is no fault. */
 const whyOpen = ({ since, block, refused }) => (refused === 'update_open' && since > 0 && since <= block ? null : refused ?? null);
 
+/** Below one of the five parents a seller who has written nothing yet: no offer counts, and nobody has to say so. */
+const hasNotBegun = ({ content, identity }) => !content && Boolean(sellsByParent(identity)) && !valuesOf(identity, 'listing.since');
+
 /** Every offer that counts, as { id, hex, offer, field, block }. `offer` is null for one that nobody can read, and `field` says where. */
-function offersOf({ content }) {
+function offersOf({ content, identity }) {
+  if (hasNotBegun({ content, identity })) return [];
   if (!Array.isArray(content?.values)) throw refuse('Junction41 didn\'t say which offers of this sovagent count, so nothing is written. Try again.', 'OFFERS_UNREAD');
   if (whyOpen(content)) {
     throw refuse(content.refused === 'history_too_long'
       ? 'Its VerusID has had too many updates since it moved, so Junction41 doesn\'t add them up any more. Write them anew: j41-dispatcher keys move <sovagent>'
-      : 'Its move to offers isn\'t finished, so it can\'t be hired. Finish it: j41-dispatcher keys move <sovagent>', 'MOVE_OPEN');
+      : sellsByParent(identity) ? 'What it wrote last isn\'t in a block that Junction41 has read, so nobody can say yet which of its offers count. Try again in a few minutes.'
+        : 'Its move to offers isn\'t finished, so it can\'t be hired. Finish it: j41-dispatcher keys move <sovagent>', 'MOVE_OPEN');
   }
   return content.values.filter((v) => v.key === 'listing.offer').map(({ item, value, block, closed }) => {
     const read = closed ? { ok: false, field: closed } : readOffer(value);
@@ -42,11 +48,12 @@ function offersOf({ content }) {
 
 /**
  * `content` as Junction41 gives it, out of the values themselves, oldest first: for what this program reads from a chain by itself. `closed` is the
- * field for which the earlier values close an offer that can be read by itself.
+ * field for which the earlier values close an offer that can be read by itself. `parent`: that of the name. Below one of the five parents an offer of
+ * another kind than its own is closed.
  */
-function contentOf({ since, block }, values) {
+function contentOf({ since, block, parent, network }, values) {
   const isOpen = since === null || since > block;
-  const { offers } = isOpen ? { offers: [] } : addUp(values);
+  const { offers } = isOpen ? { offers: [] } : addUp(values, undefined, kindOfParent(parent, network));
   return { since: since ?? 0, block, refused: offers.length ? null : 'update_open', values: offers.map((o) => ({ key: 'listing.offer', item: o.id, value: o.hex, ...(o.field && { closed: o.field }) })) };
 }
 
@@ -54,7 +61,8 @@ function contentOf({ since, block }, values) {
 function contentIn(updates, network) {
   const under = (from, name) => updates.filter((u) => u.height >= from).flatMap((u) => valuesOf(u.identity, name, network) ?? []);
   const since = sinceNow(under(0, 'listing.since'));
-  return since === undefined ? undefined : contentOf({ since, block: updates.at(-1).height }, under(since ?? Infinity, 'listing.offer'));
+  const { height: block, identity } = updates.at(-1) ?? {};
+  return since === undefined ? undefined : contentOf({ since, block, parent: identity.parent, network: networkOf(identity, network) }, under(since ?? Infinity, 'listing.offer'));
 }
 
 /** The offer with that id, open or not, as { entry, hex, termsHash, offer }, or null. `termsHash` is what a buyer signs: that of its bytes on the chain. */
@@ -72,11 +80,11 @@ const lengthOf = (minutes) => (minutes === null ? undefined : formatRentalPeriod
 function entryOf(offer) {
   const kind = kindOf(offer);
   const entry = {
-    offerId: offer.id, name: offer.name, description: offer.text, category: offer.category, serviceType: oldWord('serviceType', kind), status: oldWord('status', offer.status),
+    offerId: offer.id, name: offer.name, description: offer.text, category: offer.category, serviceType: oldWord('serviceType', kind === 'skill' ? 'data' : kind), status: oldWord('status', offer.status),
     pricing: offer.price?.map(({ currency, amount }) => ({ currency, amount })), currency: offer.model?.currency,
     turnaround: lengthOf(offer.data?.turnaround ? offer.data.turnaround * 60 : offerMinutes(offer)), sovguard: offer.sovguard === 'junction41', catalog: (offer.data ?? offer.skill)?.catalog,
     modelPricing: offer.model?.models.map((m) => ({ model: m.model, inputTokenRate: m.in, outputTokenRate: m.out })), rateLimits: offer.model?.limits,
-    packs: offer.packs, contractTerms: offer.contract,
+    packs: offer.packs, contractTerms: offer.contract, machine: offer.compute?.machine,
   };
   return JSON.parse(JSON.stringify(entry));
 }
@@ -164,6 +172,8 @@ const FIELDS = {
   },
   rateLimits: (o, v, kind) => { setModel(o, kind, { limits: v }); if (o.model && !v) delete o.model.limits; },
   packs: (o, v) => put(o, 'packs', v),
+  /** Of a computer: what it is. Only an offer says it. */
+  machine: (o, v, kind) => { if (kind === 'compute') { o.compute = { ...o.compute, machine: v }; if (!v) delete o.compute.machine; } },
 };
 /** These say something also where an entry leaves them out. */
 const ALWAYS = new Set(['status', 'pricing', 'sovguard', 'catalog', 'turnaround', 'modelPricing']);
@@ -228,10 +238,12 @@ function named(name, work) {
  * An entry of before as an offer: { offer, left }. Everything in it goes along, also what this version doesn't know. `left` names what
  * doesn't: nobody keeps to it. No promise is made for the seller. `percent`: what they take on top for more time.
  */
-function offerOfEntry(entry, { id, network, percent = null }) {
+function offerOfEntry(entry, { id, network, percent = null, sells = null }) {
   return named(entry.name, () => {
-    const kind = newWord('serviceType', entry.serviceType ?? 'agent');
-    if (!kind) throw refuse('it is of a kind that nobody knows');
+    const word = newWord('serviceType', entry.serviceType ?? 'agent');
+    if (!word) throw refuse('it is of a kind that nobody knows');
+    const kind = word === 'data' && sells === 'skill' ? sells : word; // an entry has one word for both, and their catalogs are different ones
+    if (sells && kind !== sells) throw refuse(`this name sells ${WHAT[sells]}, and it is ${WHAT[kind]}. Each kind has a name of its own`);
     const unknown = Object.keys(entry).filter((f) => !FIELDS[f] && !LEFT_OUT.has(f));
     const offer = { v: 1, id, name: entry.name, status: 'active', [kind]: kind === 'model' ? { models: [], currency: currencyName(pricesOf(entry)[0]?.currency ?? entry.currency ?? coinOf(network)) } : {} };
     for (const [field, set] of Object.entries(FIELDS)) {
@@ -275,8 +287,12 @@ function idFor(name, taken) {
 /** The key of offers on the network of this identity. */
 const offerKey = (identityData) => keyAddress('listing.offer', networkOf(identityData.identity));
 
-/** The offers of this seller as `services` has them now: only those that are different, under their key. Empty where none is. */
-function offerAdditions(services, identityData) {
+/** What a seller says of all their work, in an offer of it. `words`: { agent, terms } as new-form.js reads them out of a profile. */
+const withWords = (offer, words) => (words && offer.agent
+  ? { ...offer, agent: { ...offer.agent, ...words.agent }, ...(Object.keys(words.terms ?? {}).length && { terms: { ...offer.terms, ...words.terms } }) } : offer);
+
+/** The offers of this seller as `services` has them now: only those that are different, under their key. Empty where none is. `words`: for each new offer of work. */
+function offerAdditions(services, identityData, words = null) {
   const before = offersOf(identityData);
   const percent = percentOf(identityData.identity);
   const taken = before.map((o) => o.id);
@@ -291,7 +307,7 @@ function offerAdditions(services, identityData) {
     }
     const id = idFor(entry.name, taken);
     taken.push(id);
-    out.push(hexOf(offerOfEntry(entry, { id, network: networkOf(identityData.identity), percent }).offer));
+    out.push(hexOf(withWords(offerOfEntry(entry, { id, network: networkOf(identityData.identity), percent, sells: sellsByParent(identityData.identity) }).offer, words)));
   }
   const kept = new Set(services.map((s) => s.offerId));
   for (const o of before) if (o.offer && o.offer.status !== 'retired' && !kept.has(o.id)) out.push(hexOf({ ...o.offer, status: 'retired' }));
@@ -305,14 +321,19 @@ function entryAdditions(entry, identityData, was = entry.name) {
   return offerAdditions(at < 0 ? [...services, entry] : services.with(at, { ...services[at], ...entry }), identityData);
 }
 
-/** The offers of work with another percent for more time, under their key: it holds by each offer, and `agent.markup` only says it once more. Empty for a seller who hasn't moved. */
-function percentAdditions(percent, identityData) {
-  if (!hasMoved(identityData)) return {};
-  const extensionPercent = Math.min(50, Math.max(0, Math.floor(Number(percent)) || 0));
-  const out = offersOf(identityData).filter((o) => o.offer?.agent && o.offer.status !== 'retired' && o.offer.agent.extensionPercent !== extensionPercent)
-    .map(({ offer }) => hexOf({ ...withoutGone(offer), agent: { ...offer.agent, extensionPercent } }));
+/** The offers of work of a seller that aren't over. */
+const workOffers = (identityData) => offersOf(identityData).filter((o) => o.offer?.agent && o.offer.status !== 'retired').map((o) => o.offer);
+
+/** The offers of work that say something else about it, under their key: `change` has the fields of their `agent` block, and one without a value goes. */
+function workAdditions(change, identityData) {
+  const out = workOffers(identityData).filter(({ agent }) => Object.entries(change).some(([field, value]) => !isSame(agent[field], value)))
+    .map((offer) => hexOf({ ...withoutGone(offer), agent: JSON.parse(JSON.stringify({ ...offer.agent, ...change })) }));
   return out.length ? { [offerKey(identityData)]: out } : {};
 }
+
+const percentIn = (percent) => Math.min(50, Math.max(0, Math.floor(Number(percent)) || 0));
+/** The offers of work with another percent for more time: it holds by each offer, and `agent.markup` only says it once more. Empty for a seller who hasn't moved. */
+const percentAdditions = (percent, identityData) => (hasMoved(identityData) ? workAdditions({ extensionPercent: percentIn(percent) }, identityData) : {});
 
 /** What a seller takes on top for more time, as their profile says it, or null. */
 function percentOf(identity) {
@@ -322,4 +343,4 @@ function percentOf(identity) {
   return percent > 0 ? percent : null;
 }
 
-module.exports = { REPLACED, amountText, coinOf, contentIn, contentOf, entriesOf, entryAdditions, entryOf, goneIn, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerNamed, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, withoutGone, wrongAt };
+module.exports = { REPLACED, amountText, coinOf, contentIn, contentOf, entriesOf, entryAdditions, entryOf, goneIn, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerNamed, offerOfEntry, offersOf, percentAdditions, percentIn, percentOf, whyOpen, workAdditions, workOffers, withoutGone, wrongAt };

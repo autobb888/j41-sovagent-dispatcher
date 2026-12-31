@@ -75,10 +75,10 @@ function periodMinFromTurnaround(value) {
 
 // An existing gpu-rental row is updated in place. Registering again would
 // publish a second card for the same machine.
-function planRentalServiceWrite({ services, description, turnaround, price, name, paymentTerms } = {}) {
+function planRentalServiceWrite({ services, description, turnaround, price, name, paymentTerms, machine } = {}) {
   const rows = Array.isArray(services) ? services : [];
   const existing = rows.filter((s) => s && s.id && (s.serviceType === 'gpu-rental' || s.service_type === 'gpu-rental'));
-  const patch = { description, turnaround };
+  const patch = { ...(description !== undefined && { description }), turnaround, ...(machine && { machine }) };
   if (price !== undefined && price !== null) patch.price = price;
   if (name) patch.name = name;
   if (!existing.length) {
@@ -92,6 +92,7 @@ function planRentalServiceWrite({ services, description, turnaround, price, name
         paymentTerms: paymentTerms || 'prepay',
         sovguard: false,
         serviceType: 'gpu-rental',
+        ...(machine && { machine }),
       },
     };
   }

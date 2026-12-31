@@ -42,7 +42,7 @@ function chainCmm({ services, status = 'active' } = {}) {
   if (services) cmm[SERVICES_KEY] = [makeSubDD(SERVICES_KEY, JSON.stringify(services))];
   return cmm;
 }
-const identityData = (opts) => ({ identity: { name: 't', contentmultimap: chainCmm(opts) } });
+const identityData = (opts) => ({ identity: { name: 't', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', contentmultimap: chainCmm(opts) } });
 const written = (plan) => JSON.parse(plan.vdxfAdditions[SERVICES_KEY][0][DATA_DESCRIPTOR_KEY].objectdata.message);
 
 test('the agent status on chain is kept: never invite or inactive -> active', () => {
@@ -201,7 +201,7 @@ test('fields only on chain are carried; services only on chain are kept in place
 });
 
 test('the publish refuses an unreadable services entry, a duplicated name, and a changed price the rule does not allow', () => {
-  const bad = { identity: { name: 't', contentmultimap: { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, 'not json')] } } };
+  const bad = { identity: { name: 't', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', contentmultimap: { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, 'not json')] } } };
   assert.equal(planPublishWrite(bad, { additions: buildAgentContentMultimap(PROFILE, [fileSvc()]) }).code, 'SERVICES_UNREADABLE');
   const dup = identityData({ services: [chainSvc(), chainSvc()] });
   assert.equal(planPublishWrite(dup, { additions: buildAgentContentMultimap(PROFILE, [fileSvc()]) }).code, 'SERVICE_NAME_AMBIGUOUS');

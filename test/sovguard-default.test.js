@@ -127,7 +127,7 @@ test('setup at a terminal asks it too, and begins with what the listing says', a
   const asked = [];
   let sovguard = 'y';
   const answer = (question) => {
-    if (!/SovGuard/.test(question)) return /ervice name/.test(question) ? 'Reviews' : /escription|What does/.test(question) ? 'Reviews of code' : '';
+    if (!/SovGuard/.test(question)) return /ervice name/.test(question) ? 'Reviews' : /escription|What does/.test(question) ? 'Reviews of code' : /price/i.test(question) ? '1' : /How long does a hire last/.test(question) ? '1h' : '';
     asked.push(question.match(/\[(.)\]/)[1]);
     return sovguard;
   };

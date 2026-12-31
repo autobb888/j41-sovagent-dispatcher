@@ -27,9 +27,9 @@ function hireOf(offer, more = {}) {
 }
 const share = (o) => termsOfHire({ policy: OLD, ...o }).refundPercent;
 
-test('after a breakdown the buyer gets what the offer says: the promised share, all where it says nothing, nothing for a 0', (t) => {
+test('after a breakdown the buyer gets what the offer says: the promised share, nothing for a 0, and what the seller says then where it says nothing', (t) => {
   const dir = folder(t);
-  for (const [terms, percent, promised] of [[{ refundPercent: 50 }, 50, 50], [{ rework: 1 }, 100, null], [null, 100, null], [{ refundPercent: 0 }, 0, 0], [{ refundPercent: 100 }, 100, 100]]) {
+  for (const [terms, percent, promised] of [[{ refundPercent: 50 }, 50, 50], [{ rework: 1 }, null, null], [null, null, null], [{ refundPercent: 0 }, 0, 0], [{ refundPercent: 100 }, 100, 100]]) {
     const job = hireOf(offerWith(terms));
     const its = termsOfHire({ dir, jobId: job.id, job, policy: OLD });
     assert.deepEqual([its.isOffer, its.refundPercent, its.promised], [true, percent, promised], JSON.stringify(terms));
@@ -54,13 +54,13 @@ test('what was ordered is kept with the note of the buyer: a new offer, and anot
   for (const later of [null, { id: job.id }, { ...job, terms: { ...job.terms, text: other } }, { ...job, terms: null }]) assert.equal(share({ dir, jobId: job.id, job: later }), 50);
 });
 
-test('a text that isn\'t the one of the order doesn\'t count: then all comes back', (t) => {
+test('a text that isn\'t the one of the order doesn\'t count: then the seller says how much comes back', (t) => {
   const dir = folder(t);
   const job = hireOf(offerWith({ refundPercent: 50 }));
   job.terms.text = writeOffer(offerWith({ refundPercent: 0 }));
-  assert.deepEqual([share({ dir, jobId: job.id, job }), termsOfHire({ dir, jobId: job.id, job }).promised], [100, null]);
+  assert.deepEqual([share({ dir, jobId: job.id, job }), termsOfHire({ dir, jobId: job.id, job }).promised], [null, null]);
   keepBuyer(dir, job);
-  assert.deepEqual([share({ dir, jobId: job.id, job: null }), termsOfHire({ dir, jobId: job.id, job: null }).isOffer], [100, true], 'and that it was an offer is kept');
+  assert.deepEqual([share({ dir, jobId: job.id, job: null }), termsOfHire({ dir, jobId: job.id, job: null }).isOffer], [null, true], 'and that it was an offer is kept');
 });
 
 test('a worker does what both agreed on in a hire of an offer, however often, and takes the offer\'s share on more tokens', (t) => {
@@ -131,15 +131,35 @@ test('a hire that can\'t go on is filed with the share of its own offer, and wit
   fs.mkdirSync(DISPATCHER, { recursive: true });
   const state = { disputePolicy: new Map([['agent-1', OLD]]) };
   const file = (id, terms) => quiet(() => cli.fileHireForRefund(state, { job: hireOf(offerWith(terms), { id }), agentId: 'agent-1', payee: paid }, 'no worker'));
-  assert.deepEqual([await file('half', { refundPercent: 50 }), await file('all', null), await file('none', { refundPercent: 0 })], [true, true, true]);
+  assert.deepEqual([await file('half', { refundPercent: 50 }), await file('unsaid', null), await file('none', { refundPercent: 0 })], [true, true, true]);
   const ledger = cli.loadPendingRefunds();
-  assert.deepEqual(Object.entries(ledger).map(([id, e]) => [id, e.refundPercent, e.refundAmount, e.status]), [['half', 50, 2, 'pending_approval'], ['all', 100, 4, 'pending_approval']]);
+  assert.deepEqual(Object.entries(ledger).map(([id, e]) => [id, e.refundPercent, e.refundAmount, e.status]), [['half', 50, 2, 'pending_approval'], ['unsaid', null, 4, 'pending_approval']]);
+  const [first] = require('../src/lists/refunds').collect({ dir: DISPATCHER }).items.filter((is) => is.key === 'unsaid');
+  assert.match(`${first.text} ${first.do}`, /promises no share.*you say how much.*approve unsaid --refund-percent <1-100>/);
 
   keepBuyer(DISPATCHER, hireOf(offerWith({ refundPercent: 25 }), { id: 'gone' }));
   await quiet(() => cli.refundAbandonedJob(state, 'gone', { ...paid, agentInfoId: 'agent-1' }));
   await quiet(() => cli.refundAbandonedJob(state, 'older', { ...paid, agentInfoId: 'agent-1' }));
   const { gone, older } = cli.loadPendingRefunds();
   assert.deepEqual([gone.refundPercent, gone.refundAmount, older.refundPercent], [25, 1, 40]);
+});
+
+test('a hire that promises no share: nothing is sent before the seller says how much, and what they say goes', async () => {
+  const { isShareOpen, sayShare, sumLine, classifyCrashOrphan } = require('../src/refund');
+  const { record } = classifyCrashOrphan({ orphan: { ...paid, agentInfoId: 'agent-1' }, refundPercent: null });
+  assert.deepEqual([isShareOpen(record), sumLine(record, 'VRSCTEST'), record.status], [true, 'up to 4 VRSCTEST', 'pending_approval']);
+  assert.deepEqual([sayShare(record, '30'), sayShare(record, '100')], [{ refundPercent: 30, refundAmount: 1.2 }, { refundPercent: 100, refundAmount: 4 }]);
+  for (const typed of [undefined, '', '0', '101', 'half', '12.5']) assert.match(sayShare(record, typed).no, /promises no share.*1 to 100/);
+  // Neither a yes to all of them nor one without a number approves it.
+  cli.updatePendingRefunds((m) => { m.open = record; });
+  const session = { agent: { client: { getJob: async () => { throw new Error('it isn\'t looked at'); } } }, authedAt: Date.now() };
+  const state = { agents: [{ id: 'agent-1' }], agentSessions: new Map([['agent-1', session]]), active: new Map() };
+  await quiet(() => cli.refundsApprove(state, 'open', { yes: true }));
+  assert.deepEqual([cli.loadPendingRefunds().open.status, cli.loadPendingRefunds().open.refundPercent], ['pending_approval', null]);
+  // Nor does one go out that says "approved" and still has no share.
+  cli.updatePendingRefunds((m) => { m.open.status = 'approved'; });
+  assert.match(cli.refundAlreadySettled('open'), /haven't said yet how much/);
+  cli.updatePendingRefunds((m) => { delete m.open; });
 });
 
 test('after a kill: a hire whose offer gives nothing back goes on like any other, and one that can\'t is let go', async () => {

@@ -130,17 +130,14 @@ async function applyProfileWebsite({ agentId, publicUrl, keys, updateProfile, ap
   if (!keys || !keys.identity || !keys.iAddress || !keys.key) {
     return { skipped: 'not-registered' };
   }
-  const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
   const agent = require('./signer/session').newAgent(keys.key, { apiUrl, identityName: keys.identity, iAddress: keys.iAddress });
   try {
     await agent.authenticate();
-    const result = await removeAndRewriteVdxfFields({
+    const isNewForm = Boolean(require('./listing-kind').kindByName(keys.identity));
+    const result = await require('./new-form').writeFields({
       agent,
       identityName: keys.identity,
-      fieldsToUpdate: {
-        profileWebsite: publicUrl,
-        networkEndpoints: JSON.stringify([publicUrl]),
-      },
+      fieldsToUpdate: require('./model-public-url').livePublicUrlFields(publicUrl, { isNewForm }),
       keyHolder: keys.key,
     });
     return { writeTxid: result && result.writeTxid };

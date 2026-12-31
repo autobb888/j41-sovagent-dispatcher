@@ -1,40 +1,33 @@
 'use strict';
 /**
- * The terms that the walkthrough writes for a seller. What nobody keeps to isn't asked for and isn't written: a judge, a trust level,
- * how data is handled, limits on messages or files, a share that is given back at most.
+ * The terms that a seller of work can say in the walkthrough. None is filled in for them: what a seller doesn't say isn't written, and they read here what holds
+ * then. What nobody keeps to isn't asked for: how long a chat lasts, a judge, a trust level, how data is handled, limits on messages or files.
  */
+const offers = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { silent } = require('./junction41-rules');
 
-/**
- * What a new listing starts with without a question. Each of these counts, and left out it would make the hires of a new seller other
- * ones: reworks without a limit, half an hour of chat after a delivery, and more tokens at a price for 10,000 (Junction41 has no other
- * number then). What more time costs on top isn't here: nothing said is nothing on top.
- */
-const START = { duration: 7200, tokenLimit: 200000, maxReworkCycles: 2 };
-
-/**
- * Asks for them if the seller wants that.
- * @returns {Promise<{markup, session, disputePolicy, unasked: object}>} `unasked`: the values that the seller didn't say. They are for a new
- *   listing: where the identity has a word on it already, a publish leaves that (planPublishWrite).
- */
-async function askTerms({ ask, yesNo, log = console.log }) {
-  const terms = { ...START };
-  let unasked = START;
-  log(`\n  A new listing starts with nothing on top of model costs, sessions of ${START.duration / 3600} hours, and ${START.maxReworkCycles} reworks for a hire.`);
-  log(`  Buyers are shown what more tokens cost as if your price were for ${START.tokenLimit}: that is no limit.`);
-  log('  What your identity says about that already stays.');
-  if (await yesNo('  Configure advanced settings? (pricing markup, sessions, reworks)', 'N')) {
-    unasked = {};
-    log('\n── Pricing ──');
-    terms.markup = Math.max(0, Math.min(50, parseInt(await ask('  Markup on LLM costs (% above base cost, 0-50)', '0'), 10) || 0)) || undefined; // 0 is what nothing says
-    log('\n── Sessions ──');
-    terms.duration = Math.round((parseFloat(await ask('  Max session duration (hours)', String(START.duration / 3600))) || START.duration / 3600) * 3600);
-    terms.tokenLimit = parseInt(await ask('  How many tokens is your price for? (sets what more of them cost, no limit)', String(START.tokenLimit)), 10) || START.tokenLimit;
-    log('\n── Reworks ──');
-    const reworks = parseInt(await ask('  How many reworks does a buyer get in one hire?', String(START.maxReworkCycles)), 10);
-    terms.maxReworkCycles = reworks >= 0 ? reworks : START.maxReworkCycles;
+/** The answer to a question for a whole number, or undefined where nobody said one. Asks again until it is one of those that count. */
+async function wholeNumber(ask, question, { least, most }, log) {
+  for (;;) {
+    const answer = String(await ask(question, '') ?? '').trim();
+    if (!answer) return undefined;
+    if (/^\d+$/.test(answer) && Number(answer) >= least && Number(answer) <= most) return Number(answer);
+    log(`    A whole number from ${least} to ${most}, or nothing.`);
   }
-  const { markup, duration, tokenLimit, maxReworkCycles } = terms;
-  return { markup, session: { duration, tokenLimit }, disputePolicy: { maxReworkCycles }, unasked };
+}
+
+/** @returns {Promise<{markup?: number, session?: {tokenLimit: number}, disputePolicy?: {maxReworkCycles: number}}>} only what the seller said */
+async function askTerms({ ask, yesNo, log = console.log }) {
+  log('\n── What You Promise ──');
+  log('  What you don\'t say isn\'t written. Then this holds, by Junction41\'s rules:');
+  for (const line of offers.termsLines(offers.termsOf('agent', silent))) log(`    ${line}`);
+  log('    Your listing doesn\'t say how many tokens a hire holds.');
+  if (!await yesNo('  Say something of it yourself? (more time, tokens, reworks)', 'N')) return {};
+  const number = (question, bounds) => wholeNumber(ask, question, bounds, log);
+  const markup = await number('  What does more time cost on top of the price of the time, in percent? (0 to 50, Enter for none)', { least: 0, most: 50 });
+  const tokenLimit = await number('  How many tokens does your price hold? (Enter: the listing doesn\'t say it)', { least: 1, most: 1_000_000_000 });
+  const maxReworkCycles = await number(`  How often does a buyer get the work done again, at your cost? (0 to 10, Enter for Junction41's ${silent.rework} times)`, { least: 0, most: 10 });
+  return { ...(markup && { markup }), ...(tokenLimit && { session: { tokenLimit } }), ...(maxReworkCycles !== undefined && { disputePolicy: { maxReworkCycles } }) };
 }
 
 module.exports = { askTerms };

@@ -109,6 +109,7 @@ module.exports = {
   KIND_BLURB,
   FIRST_PARENT,
   parentOfKind,
+  kindByName,
   parseListingKind,
   sellsCatalog,
   KINDS_IN_WORDS,

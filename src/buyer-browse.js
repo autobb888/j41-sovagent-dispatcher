@@ -7,6 +7,7 @@
  */
 const dns = require('dns').promises;
 const { blockedDataHost } = require('./listing-description');
+const { doorOf } = require('./seller-door');
 
 const MAX_BROWSE_BYTES = 1_000_000;
 const MAX_BROWSE_REDIRECTS = 4;
@@ -66,7 +67,7 @@ function firstTypedEndpoint(listing) {
 
 function resolveBrowseUrl(listing) {
   if (!listing || typeof listing !== 'object') return null;
-  return firstNetworkEndpoint(listing) || listingWebsite(listing) || firstTypedEndpoint(listing);
+  return doorOf(listing) || firstNetworkEndpoint(listing) || listingWebsite(listing) || firstTypedEndpoint(listing);
 }
 
 function parseBrowseQuery(raw) {
@@ -160,7 +161,7 @@ async function browseListing({ listing, path, query, fetchImpl, dnsLookup } = {}
     return {
       ok: false,
       code: 'BROWSE_NO_ENDPOINT',
-      message: 'Listing has no website or network endpoint to GET.',
+      message: 'The listing doesn\'t say where the seller\'s program answers.',
     };
   }
   let url;

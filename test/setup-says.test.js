@@ -28,7 +28,7 @@ async function seller(t, answers = {}) {
   const answer = (question) => {
     asked.push(question.trim());
     const own = Object.entries(words).find(([start]) => question.trim().startsWith(start));
-    return own ? own[1] : /ervice name/.test(question) ? 'Reviews' : /escri|What does/.test(question) ? 'Reviews of code' : '';
+    return own ? own[1] : /ervice name/.test(question) ? 'Reviews' : /escri|What does/.test(question) ? 'Reviews of code' : /price/i.test(question) ? '1' : /How long does a hire last/.test(question) ? '1h' : '';
   };
   const rig = await onboardingRig(t, { isQuick: true, answer });
   rig.j41.status = 'registered';
@@ -47,8 +47,7 @@ test('at a terminal with nothing but Enter: no promise is asked for or written, 
   const { j41, asked, run } = await seller(t);
   const first = await run(...SETUP, '-i');
   assert.deepEqual(first.policy, { kind: 'agent' });
-  assert.deepEqual(first.dispute, { maxReworkCycles: 2 });
-  assert.deepEqual(first.session, { duration: 7200, tokenLimit: 200000 });
+  assert.deepEqual([first.dispute, first.session], [undefined, undefined]);
   assert.equal(first.markup, undefined, 'nobody said it, so nothing comes on top');
   assert.deepEqual(Object.keys(first.services[0]).filter((k) => /refund|window|private/i.test(k)), []);
   assert.deepEqual(asked.filter((q) => PROMISES.test(q)), []);
@@ -66,16 +65,16 @@ test('at a terminal with nothing but Enter: no promise is asked for or written, 
   assert.deepEqual(after, before);
 });
 
-test('what the seller says under the advanced settings is written, and the rest of the chain\'s stays', async (t) => {
-  const { j41, asked, words, run } = await seller(t, { 'Configure advanced': 'y', Markup: '20', 'Max session duration (hours)': '3', 'How many tokens is your price for': '50000', 'How many reworks': '4' });
+test('what the seller says of the terms is written, and the rest of the chain\'s stays', async (t) => {
+  const { j41, asked, words, run } = await seller(t, { 'Say something of it yourself': 'y', 'What does more time cost': '20', 'How many tokens does your price hold': '50000', 'How often does a buyer get the work done again': '4' });
   const first = await run(...SETUP, '-i');
-  assert.deepEqual([first.policy, first.dispute, first.session, first.markup], [{ kind: 'agent' }, { maxReworkCycles: 4 }, { duration: 10800, tokenLimit: 50000 }, 20]);
+  assert.deepEqual([first.policy, first.dispute, first.session, first.markup], [{ kind: 'agent' }, { maxReworkCycles: 4 }, { tokenLimit: 50000 }, 20]);
   assert.deepEqual(asked.filter((q) => PROMISES.test(q)), []);
   put(j41.map, 'dispute', { maxReworkCycles: 4, systemCrashRefund: 0 });
-  words['How many reworks'] = 'none'; // no number: the one in brackets
-  words.Markup = '30';
+  words['How often does a buyer get the work done again'] = ''; // nothing said: what stands there stays
+  words['What does more time cost'] = '30';
   const again = await run(...SETUP, '-i');
-  assert.deepEqual([again.dispute, again.markup], [{ maxReworkCycles: 2, systemCrashRefund: 0 }, 30]);
+  assert.deepEqual([again.dispute, again.markup], [{ maxReworkCycles: 4, systemCrashRefund: 0 }, 30]);
 });
 
 test('with flags: only what they say', async (t) => {
@@ -117,5 +116,8 @@ test('--service-private-mode never did anything: it isn\'t offered, and a comman
 test('a template of your own has no limit that nobody asked for', () => {
   const dashboard = fs.readFileSync(path.join(__dirname, '..', 'src', 'dashboard.js'), 'utf8');
   const template = dashboard.slice(dashboard.indexOf('async function createCustomTemplate('), dashboard.indexOf('function signupStopsAtIdentity('));
-  assert.match(template, /session: \{\s+duration: .*\s+tokenLimit: .*\s+\}/);
+  assert.ok(template.length > 1000);
+  assert.match(template, /session: \{ tokenLimit: parseInt\(sessTokenLimit\) \|\| undefined \}/);
+  assert.doesNotMatch(template.match(/name: 'sessTokenLimit'[^\n]*/)[0], /default/);
+  assert.doesNotMatch(template, /duration/);
 });

@@ -17,7 +17,7 @@ function rowsUrl(origin, offset) {
  */
 async function openDataset({ origin, jobId, keys, key, fetchImpl } = {}) {
   if (!origin) {
-    return { ok: false, code: 'DATA_URL_MISSING', message: 'Seller listing has no website to open the dataset.', jobId };
+    return { ok: false, code: 'DATA_URL_MISSING', message: 'The listing doesn\'t say where the seller\'s program answers, so its data can\'t be opened.', jobId };
   }
   if (!keys || !key || !keys.identity) {
     return { ok: false, code: 'DATA_OPEN_DENIED', message: 'Dataset open needs the buyer key.', jobId };

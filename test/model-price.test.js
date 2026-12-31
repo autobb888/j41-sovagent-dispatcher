@@ -45,8 +45,9 @@ const SCREENS = {
 };
 for (const [name, answers] of Object.entries(SCREENS)) {
   test(`${name} asks for that price until it gets one`, async (t) => {
-    const { said } = await runWrites(homeOf(t), ['screen', name, JSON.stringify({ agentId: ['a'], ...answers, modelPrice: ['', '0', '3'], confirm: [true] })]);
-    assert.deepEqual(registered(said).map((s) => s.price), [3], said);
+    const { said } = await runWrites(homeOf(t), ['screen', name, JSON.stringify({ agentId: ['a'], ...answers, inputRate: ['', '0.5'], outputRate: ['2'], modelPrice: ['', '0', '3'], confirm: [true] })]);
+    assert.deepEqual(registered(said).map((s) => [s.price, s.modelPricing[0].inputTokenRate, s.rateLimits]), [[3, 0.5 / 1e6, undefined]], said);
+    assert.match(said, /refused "" for inputRate/, 'nothing is proposed for what a token costs');
     assert.equal(said.match(/refused "0?" for modelPrice: What a buyer pays for one hire\..*without a price nobody can hire it\./g)?.length, 2, said);
   });
 }

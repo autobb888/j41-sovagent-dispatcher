@@ -69,7 +69,7 @@ test('one key on two identities: only the one that the handle is for is written,
     for (const [lie, answers] of Object.entries(lies)) {
       const other = await write(kind, keyOf({ wif: g.goldenWif(), iAddress: idOf('my-other-one') }), undefined, answers);
       assert.deepEqual(other.sent, [], `${kind}, ${lie}: the output is of the other identity`);
-      assert.match(JSON.stringify([other.answer, String(other.answer.threw)]), new RegExp(idOf('golden')), 'and says which one it is');
+      assert.match(JSON.stringify([other.answer, String(other.answer.threw)]), new RegExp(lie.includes('no parent') ? `${idOf('golden')}|NO_PARENT` : idOf('golden')), 'and says which one it is');
       if (lie === 'names it rightly') continue;
       assert.deepEqual((await write(kind, golden(), undefined, answers)).sent, [], `${kind}, ${lie}: nobody knows whose it is`);
     }

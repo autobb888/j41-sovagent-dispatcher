@@ -5,7 +5,7 @@
  */
 
 const path = require('path');
-const { parseListingKind, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
+const { parseListingKind, kindByName, kindFromIdentityName, sellsCatalog } = require('./listing-kind');
 const { httpUrlString } = require('./buyer-browse');
 const { loadDispatcherConfig } = require('./config-loader');
 const { networkCurrency } = require('./wallet');
@@ -305,7 +305,8 @@ function planDataSetup({ keys, agentConfig, website, networkEndpoints, descripti
     kind,
     parsed,
     agentConfig: applyDataAgentConfig(agentConfig, parsed),
-    fieldsToUpdate: buildDataVdxfFields({ ...parsed, description }),
+    // Below one of the five parents the address of the program stands apart, and without it nobody can buy. A website that is given alone is it too, where none stands yet.
+    fieldsToUpdate: { ...buildDataVdxfFields({ ...parsed, description }), ...(kindByName(identity) && parsed.website && !parsed.networkEndpoints.length && { programIfNone: parsed.website }) },
     nextLines: dataSetupNextLines(identity, { kind }),
   };
 }

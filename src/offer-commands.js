@@ -10,6 +10,8 @@ const { networkOf } = require('./key-names');
 const { silent } = require('./junction41-rules');
 const { amountText, coinOf, entryAdditions, goneIn, hasMoved, hexOf, idFor, kindOf, offerKey, offersOf, withoutGone } = require('./offers');
 const { notReadYet, refreshListing, writeIdentityUpdate } = require('./onchain-listing');
+const { kindByName } = require('./listing-kind');
+const newForm = require('./new-form');
 const { sayWhoReads } = require('./who-can-read');
 
 const refuse = (message, code = 'OFFER_REFUSED') => Object.assign(new Error(message), { code, exitCode: 1 });
@@ -116,10 +118,13 @@ function additionsOf(identityData, { was, offer }) {
 
 const isOnChain = (e) => e?.statusCode === 409 && e.code === 'OFFER_ON_CHAIN';
 
-/** Writes what is different in one listing of a seller who has moved. Gives { txid }, null where nothing is. */
-async function writeEntry(client, key, entry, was) {
+/** Writes what is different in one listing of a seller who has moved. Gives { txid }, null where nothing is. `says`: what goes along of the rest (new-form.js: saying). */
+async function writeEntry(client, key, entry, was, says = {}) {
   const { expiryForIdentity } = require('./broker-executors');
-  const plan = (identityData) => { const vdxfAdditions = entryAdditions(entry, identityData, was); return { ok: true, vdxfAdditions: Object.keys(vdxfAdditions).length ? vdxfAdditions : null }; };
+  const plan = (identityData) => {
+    const vdxfAdditions = { ...(Object.keys(says).length && newForm.saying(identityData, says)), ...entryAdditions(entry, identityData, was) };
+    return { ok: true, vdxfAdditions: Object.keys(vdxfAdditions).length ? vdxfAdditions : null };
+  };
   const { txid } = await writeIdentityUpdate({ client, key, plan, expiryForIdentity });
   if (txid) await refreshListing(client, key.iAddress);
   return { txid };
@@ -127,8 +132,15 @@ async function writeEntry(client, key, entry, was) {
 /** A listing as the API takes it, as an entry. */
 const entryOfBody = ({ price, currency, ...body }) => ({ ...body, ...(price !== undefined && { pricing: [{ currency, amount: amountText(price) }] }) });
 
-/** Registers a listing at Junction41, or writes it as an offer where the seller has moved: { result } or { txid }. Junction41 says which. */
-async function registerListing(agent, key, service) {
+/**
+ * Registers a listing at Junction41, or writes it as an offer where the seller has moved: { result } or { txid }. Junction41 says which. A name below one of the
+ * five parents has offers from the start, and `program`, where it answers, goes into the same update: a model, data and a skill are closed without it. Then
+ * `isWhole` says that nothing is left to write.
+ */
+async function registerListing(agent, key, service, { program } = {}) {
+  if (kindByName(agent.identityName)) {
+    return { ...await writeEntry(agent.client || agent._client, key, { ...entryOfBody(service), status: 'active' }, undefined, program ? { program } : {}), isWhole: true };
+  }
   try { return { result: await agent.registerService(service) }; } catch (e) {
     if (!isOnChain(e)) throw e;
     return writeEntry(agent.client || agent._client, key, { ...entryOfBody(service), status: 'active' });
@@ -151,7 +163,7 @@ function priceWords(offer) {
   if (kind === 'data' || kind === 'skill') return 'priced in its catalog';
   const price = (offer.price ?? []).map((p) => `${p.amount} ${p.currency}`).join(' or ');
   if (kind === 'model') return `paid by use, in ${offer.model.currency}${price ? `, at least ${price} in advance` : ''}`;
-  const minutes = offerMinutes(offer);
+  const minutes = offerMinutes(offer) ?? (kind === 'agent' ? silent.minutes : null);
   return `${price}${minutes ? ` for ${lengthWords(minutes)}` : ''}`;
 }
 

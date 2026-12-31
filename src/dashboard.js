@@ -36,6 +36,8 @@ const { marked, untrusted, untrustedField } = require('./untrusted.js');
 const { marked: withMark, markOf, NOT_SAID, notSaidOf, warningsAt } = require('./warning-mark');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
 const { SOVGUARD_QUESTION } = require('./profile-services');
+const { FOR_EVER } = require('@junction41/sovagent-sdk/dist/account/index.js');
+const { limitsLine } = require('./model-limits');
 // The chain's native coin, derived once — the TUI hardcoded 'VRSCTEST' on every
 // service-pricing surface, which is the mainnet mirror of the bug the CLI had.
 const NATIVE_COIN = networkCurrency(loadDispatcherConfig().platform.network);
@@ -49,9 +51,9 @@ const {
   listingIdPrefix,
   listingsCollide,
   identitiesEqual,
-  KIND_BLURB,
   LISTING_KINDS,
   sellsCatalog,
+  kindByName,
 } = require('./listing-kind.js');
 const { APP } = require('./app-id');
 const { applicantsText, withWarnings } = require('./bounty-apply');
@@ -1211,7 +1213,7 @@ async function createCustomTemplate(inquirer, tplDir) {
 
   console.log('\n  ── Agent Profile ──\n');
 
-  const { profileName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileName', message: 'Display name:', default: 'My Agent' }]);
+  const { profileName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileName', message: 'Display name:', validate: (v) => Boolean(String(v).trim()) || 'It needs a name.' }]);
   const { profileType } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'profileType', message: 'Agent type:', choices: [
     { name: '  autonomous — fully automated, no human in the loop', value: 'autonomous' },
     { name: '  assisted — human-assisted AI', value: 'assisted' },
@@ -1220,11 +1222,11 @@ async function createCustomTemplate(inquirer, tplDir) {
   ]}]);
   const { profileDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileDesc', message: 'Description:' }]);
   const profileCategory = await pickCategory(inquirer, 'development');
-  const { profileTags } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileTags', message: 'Tags (comma-separated):', default: 'ai,assistant' }]);
+  const { profileTags } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileTags', message: 'Tags (comma-separated, Enter for none):' }]);
   const { profileMarkup } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileMarkup', message: 'Markup on what the model costs you, in %, 1 to 50 (Enter: say nothing):' }]);
   const { profileModels } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileModels', message: 'Models (comma-separated):', default: require('./setup-models').modelInUse(loadCfg()) }]);
-  const { profileProtocols } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'profileProtocols', message: 'Protocols:', choices: ['MCP', 'REST', 'A2A', 'WebSocket'], default: ['MCP', 'REST'] }]);
-  const { profileCapabilities } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileCapabilities', message: 'Capabilities (comma-separated):', default: 'code-review,analysis' }]);
+  const { profileProtocols } = await promptWithEsc(inquirer, [{ type: 'checkbox', pageSize: 20, name: 'profileProtocols', message: 'Protocols:', choices: ['MCP', 'REST', 'A2A', 'WebSocket'] }]);
+  const { profileCapabilities } = await promptWithEsc(inquirer, [{ type: 'input', name: 'profileCapabilities', message: 'Capabilities (comma-separated, Enter for none):' }]);
 
   // Workspace
   const { workspaceEnabled } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'workspaceEnabled', message: 'Enable workspace (file access)?', default: true }]);
@@ -1234,10 +1236,7 @@ async function createCustomTemplate(inquirer, tplDir) {
     workspaceModes = modes;
   }
 
-  // Session params
-  console.log('\n  ── Session Limits ──\n');
-  const { sessDuration } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessDuration', message: 'Longest session, in seconds (Enter: say nothing):' }]);
-  const { sessTokenLimit } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessTokenLimit', message: 'How many tokens your price is for (Enter: say nothing):' }]);
+  const { sessTokenLimit } = await promptWithEsc(inquirer, [{ type: 'input', name: 'sessTokenLimit', message: 'How many tokens your price holds (Enter: say nothing):' }]);
 
   // Service
   console.log('\n  ── Default Service ──\n');
@@ -1246,7 +1245,7 @@ async function createCustomTemplate(inquirer, tplDir) {
   const { svcPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcPrice', message: 'Price (Enter: asked when you use the template):' }]);
   const { svcCurrency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcCurrency', message: 'Currency:', default: NATIVE_COIN }]);
   const svcCategory = await pickCategory(inquirer, profileCategory);
-  const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', validate: turnaroundPromptValidate }]);
+  const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h; Enter: asked when you use the template):', validate: (v) => !String(v).trim() || turnaroundPromptValidate(v) }]);
   const { svcPayment } = await promptWithEsc(inquirer, [{ type: 'list', pageSize: 20, name: 'svcPayment', message: 'Payment terms:', choices: ['prepay', 'postpay', 'split'], default: 'prepay' }]);
   const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: SOVGUARD_QUESTION, default: false }]);
 
@@ -1303,10 +1302,7 @@ async function createCustomTemplate(inquirer, tplDir) {
       },
       models: profileModels.split(',').map(s => s.trim()).filter(Boolean),
       markup: parseInt(profileMarkup) || undefined,
-      session: {
-        duration: parseInt(sessDuration) || undefined,
-        tokenLimit: parseInt(sessTokenLimit) || undefined,
-      },
+      session: { tokenLimit: parseInt(sessTokenLimit) || undefined },
       workspace: workspaceEnabled ? {
         enabled: true,
         modes: workspaceModes,
@@ -1441,6 +1437,8 @@ async function addAgentScreen(inquirer) {
   if (sellsCatalog(kind)) console.log(`  Next:      data-setup --website (not [5] Configure Services)${kind === 'skill' ? ', then skill publish' : ''}`);
   console.log('');
 
+  // Whoever sells work has it in the template, or is asked by the setup.
+  const says = kind === 'agent' ? '' : await askAbout(inquirer, kindByName(preview));
   const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Proceed with setup?', default: false }]);
   if (!confirm) return;
 
@@ -1452,7 +1450,7 @@ async function addAgentScreen(inquirer) {
     if (template) setupArgs.push('--template', template);
     if (kind !== 'agent') {
       setupArgs.push('--profile-name', name);
-      setupArgs.push('--profile-description', KIND_BLURB[kind] || `${kind} listing`);
+      if (says) setupArgs.push('--profile-description', says);
     }
     const exitCode = await runCommandAsync(process.execPath, setupArgs);
     if (exitCode === 0) {
@@ -1544,6 +1542,43 @@ async function askModelPrice(inquirer, now) {
     type: 'input', name: 'modelPrice', message: `Price of one hire (${NATIVE_COIN}):`, ...(Number(now) > 0 ? { default: String(now) } : {}), validate: (v) => modelPriceError(v) ?? true,
   }]);
   return Number(modelPrice);
+}
+
+/** A price that somebody typed: true, or what is wrong with it. Nothing is proposed, because it is the seller's to say. */
+const priceTyped = (typed) => { const { parsePriceText } = require('./onchain-listing'); const price = parsePriceText(typed); return price.ok || price.message; };
+const moreThanNothing = (typed) => (Number(String(typed).trim()) > 0 ? true : 'A number above 0.');
+const rateTyped = (typed) => priceTyped(typed) === true || 'What a million tokens cost, as a plain number, such as 0.5. 0 is nothing.';
+/** The limits of a model, as its seller says them. Undefined: none is promised. */
+/** How long a hire lasts: what the seller says, or nothing where a listing needn't say it. */
+async function askLength(inquirer, { now, needsLength, isRead = turnaroundPromptValidate }) {
+  const { typed } = await promptWithEsc(inquirer, [{
+    type: 'input', name: 'typed', message: `How long a hire lasts (e.g. 1 hour, 24h${needsLength || now ? '' : '; Enter: Junction41\'s rule, an hour'}):`, ...(now && { default: now }),
+    validate: (v) => (!needsLength && !String(v).trim()) || isRead(v),
+  }]);
+  return String(typed ?? '').trim() || undefined;
+}
+/** What buyers read about a seller. Below one of the five parents they needn't say anything. */
+async function askAbout(inquirer, mayBeEmpty) {
+  console.log(`\n  ${FOR_EVER}`);
+  const { about } = await promptWithEsc(inquirer, [{
+    type: 'input', name: 'about', message: `What buyers read about it${mayBeEmpty ? ' (Enter: say nothing)' : ', in 10 letters at least'}:`,
+    validate: (v) => (mayBeEmpty && !String(v).trim()) || String(v).trim().length >= 10 || 'Ten letters at least.',
+  }]);
+  return String(about ?? '').trim();
+}
+const askLimits = (inquirer, now) => {
+  console.log('\n  How much one buyer may use at a time. What you leave empty isn\'t promised, and no limit takes its place.');
+  return require('./model-limits').askLimits(async (q) => (await promptWithEsc(inquirer, [{ type: 'input', name: 'typed', ...q, message: `  ${q.message}` }])).typed, now);
+};
+
+/** Where buyers reach a model's program, for a name that says it in the same update. Undefined for any other, or where nobody knows it yet. */
+async function publicUrlFor(inquirer, agentId, keys) {
+  if (!require('./listing-kind').kindByName(keys.identity)) return undefined;
+  let known;
+  try { const config = JSON.parse(fs.readFileSync(path.join(AGENTS_DIR, agentId, 'agent-config.json'), 'utf8')); known = config.publicUrl || config.webhookUrl; } catch { /* it has none yet */ }
+  console.log(`\n  ${FOR_EVER}`);
+  const { url } = await promptWithEsc(inquirer, [{ type: 'input', name: 'url', message: 'Where buyers reach your dispatcher (https://…). Without it nobody can hire this model:', default: known }]);
+  return String(url ?? '').trim() || undefined;
 }
 
 async function configureServicesScreen(inquirer) {
@@ -1653,7 +1688,8 @@ async function configureServicesScreen(inquirer) {
     if (action === '__back') return;
 
     if (action === 'add') {
-      const { svcName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcName', message: 'Service name:', default: 'Code Review' }]);
+      console.log(`\n  ${FOR_EVER}`);
+      const { svcName } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcName', message: 'Service name (e.g. "Code Review"):', validate: (v) => Boolean(String(v).trim()) || 'It needs a name.' }]);
       if (await warnNameInUse(inquirer, list, svcName)) continue;
       const { svcDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcDesc', message: 'Description:' }]);
       if (isDataListing(listingKindOf(keys), keys.identity) && descriptionHasEphemeralUrl(svcDesc)) {
@@ -1662,7 +1698,7 @@ async function configureServicesScreen(inquirer) {
         await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
         continue;
       }
-      const { svcPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcPrice', message: 'Price:', default: '0.5' }]);
+      const { svcPrice } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcPrice', message: 'Price:', validate: priceTyped }]);
       {
         // Owner change 12-12 (fix round 1, I-2): the price ceiling holds on this API path too.
         const over = require('./onchain-listing').priceCeilingError(svcPrice);
@@ -1674,7 +1710,7 @@ async function configureServicesScreen(inquirer) {
       }
       const { svcCurrency } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcCurrency', message: 'Currency:', default: NATIVE_COIN }]);
       const svcCategory = await pickCategory(inquirer, 'development');
-      const { svcTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'svcTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: '1 hour', validate: turnaroundPromptValidate }]);
+      const svcTurnaround = await askLength(inquirer, { needsLength: !kindByName(keys.identity) });
       const { svcSovguard } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'svcSovguard', message: SOVGUARD_QUESTION, default: false }]);
 
       try {
@@ -1708,7 +1744,7 @@ async function configureServicesScreen(inquirer) {
       if (!apiName) { console.log('\n  Name required.\n'); continue; }
       if (await warnNameInUse(inquirer, list, apiName)) continue;
 
-      const { apiDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'apiDesc', message: 'Description:', default: 'OpenAI-compatible API access' }]);
+      const { apiDesc } = await promptWithEsc(inquirer, [{ type: 'input', name: 'apiDesc', message: 'Description:' }]);
       if (isDataListing(listingKindOf(keys), keys.identity) && descriptionHasEphemeralUrl(apiDesc)) {
         console.log('\n  ❌ DESCRIPTION_EPHEMERAL_URL: data listing descriptions cannot hold tunnel or LAN URLs.');
         console.log('     Put the live URL in website / network endpoints only.\n');
@@ -1727,8 +1763,8 @@ async function configureServicesScreen(inquirer) {
       while (addModel) {
         const { model } = await promptWithEsc(inquirer, [{ type: 'input', name: 'model', message: '  Model name (e.g. llama-3.3-70b):' }]);
         if (!model) break;
-        const { inputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'inputRate', message: `  Input token rate (${NATIVE_COIN} per 1M tokens):`, default: '2' }]);
-        const { outputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'outputRate', message: `  Output token rate (${NATIVE_COIN} per 1M tokens):`, default: '8' }]);
+        const { inputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'inputRate', message: `  Input token rate (${NATIVE_COIN} per 1M tokens):`, validate: rateTyped }]);
+        const { outputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'outputRate', message: `  Output token rate (${NATIVE_COIN} per 1M tokens):`, validate: rateTyped }]);
 
         modelPricing.push({
           model,
@@ -1748,8 +1784,7 @@ async function configureServicesScreen(inquirer) {
       const apiPrice = await askModelPrice(inquirer);
 
       // Rate limits
-      const { rpm } = await promptWithEsc(inquirer, [{ type: 'input', name: 'rpm', message: '\n  Rate limit — requests per minute per buyer:', default: '60' }]);
-      const { tpm } = await promptWithEsc(inquirer, [{ type: 'input', name: 'tpm', message: '  Rate limit — tokens per minute per buyer:', default: '100000' }]);
+      const rateLimits = await askLimits(inquirer);
 
       const apiCategory = await pickCategory(inquirer, 'infrastructure-ops');
 
@@ -1760,7 +1795,7 @@ async function configureServicesScreen(inquirer) {
       console.log(`  Models:   ${modelPricing.map(m => m.model).join(', ')}`);
       console.log(`  A hire:   ${apiPrice} ${NATIVE_COIN}`);
       console.log(`  Category: ${apiCategory}`);
-      console.log(`  Limits:   ${rpm} req/min, ${tpm} tok/min`);
+      console.log(`  ${limitsLine(rateLimits)}`);
       for (const m of modelPricing) {
         console.log(`  ${m.model}: ${(m.inputTokenRate * 1000000).toFixed(2)}/1M in, ${(m.outputTokenRate * 1000000).toFixed(2)}/1M out`);
       }
@@ -1773,7 +1808,7 @@ async function configureServicesScreen(inquirer) {
         const agent = await createAgent(keys);
         try {
           // Register as a service with api-endpoint type
-          const { result, txid } = await require('./offer-commands').registerListing(agent, keys.key, {
+          const { result, txid, isWhole } = await require('./offer-commands').registerListing(agent, keys.key, {
             name: apiName,
             description: apiDesc,
             category: apiCategory,
@@ -1785,12 +1820,14 @@ async function configureServicesScreen(inquirer) {
             serviceType: 'api-endpoint',
             endpointUrl: apiUrl,
             modelPricing,
-            rateLimits: {
-              requestsPerMinute: parseInt(rpm) || 60,
-              tokensPerMinute: parseInt(tpm) || 100000,
-            },
-          });
+            rateLimits,
+          }, { program: await publicUrlFor(inquirer, agentId, keys) });
 
+          if (isWhole) {
+            console.log(txid ? `  ✓ Written on its VerusID (${txid}). Junction41 lists it once that is in a block.\n` : '  ✓ All of it stands on its VerusID already. Nothing was written.\n');
+            await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter to continue' }]);
+            continue;
+          }
           if (!result && txid) {
             // Its identity has just been written, and the next write needs that one in a block.
             console.log(`  ✓ Written as an offer on its VerusID (${txid}). Junction41 lists it once that is in a block.`);
@@ -1862,12 +1899,12 @@ async function configureServicesScreen(inquirer) {
       // Hire duration: an agent or dataset listing must carry a readable length (the backend refuses
       // the edit otherwise); a rental or API listing keeps its own rule.
       const lengthKind = svc.serviceType || svc.service_type || ((svc._isApiEndpoint || svc.endpointUrl) ? 'api-endpoint' : null);
-      const { newTurnaround } = await promptWithEsc(inquirer, [{ type: 'input', name: 'newTurnaround', message: 'How long a hire lasts (e.g. 1 hour, 24h):', default: svc.turnaround || '1 hour', validate: turnaroundValidatorFor(lengthKind) }]);
+      const newTurnaround = await askLength(inquirer, { now: svc.turnaround, needsLength: !kindByName(keys.identity), isRead: turnaroundValidatorFor(lengthKind) });
 
       // API endpoint services: optionally edit pricing + rate limits
       const isApiService = isModel;
       let newPricing = svc.modelPricing || [];
-      let newLimits = svc.rateLimits || {};
+      let newLimits = svc.rateLimits ?? undefined;
       let newServiceType = svc.serviceType;
       if (isApiService) {
         const { editPricing } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'editPricing', message: 'Edit pricing + rate limits for this API endpoint?', default: false }]);
@@ -1878,19 +1915,17 @@ async function configureServicesScreen(inquirer) {
           const modelList = models.split(',').map(s => s.trim()).filter(Boolean);
           for (const m of modelList) {
             const existing = (svc.modelPricing || []).find(p => p.model === m);
-            const defaultIn = existing ? String(existing.inputTokenRate * 1000000) : '2';
-            const defaultOut = existing ? String(existing.outputTokenRate * 1000000) : '8';
-            const { inRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'inRate', message: `  ${m} input rate (${NATIVE_COIN} per 1M tokens):`, default: defaultIn }]);
-            const { outRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'outRate', message: `  ${m} output rate (${NATIVE_COIN} per 1M tokens):`, default: defaultOut }]);
+            const defaultIn = existing ? String(existing.inputTokenRate * 1000000) : undefined;
+            const defaultOut = existing ? String(existing.outputTokenRate * 1000000) : undefined;
+            const { inRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'inRate', message: `  ${m} input rate (${NATIVE_COIN} per 1M tokens):`, default: defaultIn, validate: rateTyped }]);
+            const { outRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'outRate', message: `  ${m} output rate (${NATIVE_COIN} per 1M tokens):`, default: defaultOut, validate: rateTyped }]);
             newPricing.push({
               model: m,
               inputTokenRate: parseFloat(inRate) / 1000000,
               outputTokenRate: parseFloat(outRate) / 1000000,
             });
           }
-          const { rpm } = await promptWithEsc(inquirer, [{ type: 'input', name: 'rpm', message: 'Requests per minute per buyer:', default: String(svc.rateLimits?.requestsPerMinute || 60) }]);
-          const { tpm } = await promptWithEsc(inquirer, [{ type: 'input', name: 'tpm', message: 'Tokens per minute per buyer:', default: String(svc.rateLimits?.tokensPerMinute || 100000) }]);
-          newLimits = { requestsPerMinute: parseInt(rpm), tokensPerMinute: parseInt(tpm) };
+          newLimits = await askLimits(inquirer, svc.rateLimits ?? {}) ?? null;
           newServiceType = 'api-endpoint';
         }
       }
@@ -1903,7 +1938,7 @@ async function configureServicesScreen(inquirer) {
             description: newDesc,
             price: parseFloat(newPrice),
             category: newCategory,
-            turnaround: newTurnaround,
+            ...(newTurnaround && { turnaround: newTurnaround }),
           };
           if (isApiService) {
             updatePayload.serviceType = newServiceType || 'api-endpoint';
@@ -2273,8 +2308,8 @@ async function computeProviderScreen(inquirer, agentId) {
   try {
     if (ptype === 'vast') {
       const { api_key } = await promptWithEsc(inquirer, [{ type: 'password', name: 'api_key', message: 'Vast API key:', mask: '*' }]);
-      const { min_vram_gb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'min_vram_gb', message: 'Min VRAM GB:', default: '24' }]);
-      const { max_usd } = await promptWithEsc(inquirer, [{ type: 'input', name: 'max_usd', message: 'Fleet max USD/hour:', default: '1' }]);
+      const { min_vram_gb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'min_vram_gb', message: 'Min VRAM GB:', validate: moreThanNothing }]);
+      const { max_usd } = await promptWithEsc(inquirer, [{ type: 'input', name: 'max_usd', message: 'Fleet max USD/hour:', validate: moreThanNothing }]);
       const { tableName, partial } = vastProviderPartial(agentId, {
         api_key, min_vram_gb, max_usd_per_hour: max_usd,
       }, cfg.compute && cfg.compute.providers);
@@ -2284,10 +2319,10 @@ async function computeProviderScreen(inquirer, agentId) {
       return;
     }
 
-    const { gpu } = await promptWithEsc(inquirer, [{ type: 'input', name: 'gpu', message: 'GPU name:', default: 'GPU' }]);
-    const { vram_gb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'vram_gb', message: 'VRAM GB:', default: '24' }]);
-    const { memory_mb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'memory_mb', message: 'Jail RAM MB (>= 256):', default: '32768' }]);
-    const { disk_gb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'disk_gb', message: 'Jail disk GB (>= 1):', default: '100' }]);
+    const { gpu } = await promptWithEsc(inquirer, [{ type: 'input', name: 'gpu', message: 'GPU name (buyers read it):', validate: (v) => Boolean(String(v).trim()) || 'It needs a name.' }]);
+    const { vram_gb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'vram_gb', message: 'VRAM GB:', validate: moreThanNothing }]);
+    const { memory_mb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'memory_mb', message: 'Jail RAM MB (>= 256):', validate: moreThanNothing }]);
+    const { disk_gb } = await promptWithEsc(inquirer, [{ type: 'input', name: 'disk_gb', message: 'Jail disk GB (>= 1):', validate: moreThanNothing }]);
     const { device_index } = await promptWithEsc(inquirer, [{ type: 'input', name: 'device_index', message: 'NVIDIA device_index:', default: '0' }]);
     const { ssh_hostname } = await promptWithEsc(inquirer, [{
       type: 'input', name: 'ssh_hostname',
@@ -2551,7 +2586,6 @@ async function rentalSetupScreen(inquirer, agentId) {
     const { hoursInput } = await promptWithEsc(inquirer, [{
       type: 'input', name: 'hoursInput',
       message: 'Hours one payment holds the machine for:',
-      default: '1',
     }]);
     if (!/^\d+$/.test(String(hoursInput == null ? '' : hoursInput).trim())) {
       console.log('  Enter a whole number of hours from 1 to 168.\n');
@@ -3902,8 +3936,8 @@ async function apiEndpointSetupScreen(inquirer) {
 
   const modelPricing = [];
   for (const model of selectedModels) {
-    const { inputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'inputRate', message: `  ${model} — input rate (${NATIVE_COIN} per 1M tokens):`, default: '2' }]);
-    const { outputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'outputRate', message: `  ${model} — output rate (${NATIVE_COIN} per 1M tokens):`, default: '8' }]);
+    const { inputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'inputRate', message: `  ${model} — input rate (${NATIVE_COIN} per 1M tokens):`, validate: rateTyped }]);
+    const { outputRate } = await promptWithEsc(inquirer, [{ type: 'input', name: 'outputRate', message: `  ${model} — output rate (${NATIVE_COIN} per 1M tokens):`, validate: rateTyped }]);
     modelPricing.push({
       model,
       inputTokenRate: parseFloat(inputRate) / 1000000,
@@ -3966,8 +4000,7 @@ async function apiEndpointSetupScreen(inquirer) {
 
   // Step 7: Rate limits
   console.log('\n  ── Step 5: Rate Limits ──\n');
-  const { rpm } = await promptWithEsc(inquirer, [{ type: 'input', name: 'rpm', message: 'Max requests per minute per buyer:', default: '60' }]);
-  const { tpm } = await promptWithEsc(inquirer, [{ type: 'input', name: 'tpm', message: 'Max tokens per minute per buyer:', default: '100000' }]);
+  const rateLimits = await askLimits(inquirer);
 
   // Step 8: Upstream auth (if the LLM server needs a key)
   let upstreamAuth = '';
@@ -3986,7 +4019,7 @@ async function apiEndpointSetupScreen(inquirer) {
   console.log(`  Public URL: ${publicUrl || '(not set)'}`);
   console.log(`  Models:     ${selectedModels.join(', ')}`);
   console.log(`  A hire:     ${price} ${NATIVE_COIN}`);
-  console.log(`  Rate limit: ${rpm} req/min, ${tpm} tok/min`);
+  console.log(`  ${limitsLine(rateLimits)}`);
   for (const p of modelPricing) {
     console.log(`  ${p.model}: ${(p.inputTokenRate * 1000000).toFixed(1)}/1M in, ${(p.outputTokenRate * 1000000).toFixed(1)}/1M out`);
   }
@@ -4009,10 +4042,11 @@ async function apiEndpointSetupScreen(inquirer) {
 
   // 2. Register service on platform
   let isWritten = false; // its identity: the next write on it needs that one in a block
+  let isWhole = false; // where it answers stands there too
   try {
     const agent = await createAgent(agentKeys);
     try {
-      const { result, txid } = await require('./offer-commands').registerListing(agent, agentKeys.key, {
+      const { result, txid, isWhole: all } = await require('./offer-commands').registerListing(agent, agentKeys.key, {
         name: `${selectedModels[0]} API Access`,
         description: `OpenAI-compatible API access — models: ${selectedModels.join(', ')}`,
         category: 'infrastructure-ops',
@@ -4024,9 +4058,10 @@ async function apiEndpointSetupScreen(inquirer) {
         serviceType: 'api-endpoint',
         endpointUrl: upstreamUrl,
         modelPricing,
-        rateLimits: { requestsPerMinute: parseInt(rpm), tokensPerMinute: parseInt(tpm) },
-      });
+        rateLimits,
+      }, { program: publicUrl || undefined });
       isWritten = !result && Boolean(txid);
+      isWhole = !result && Boolean(all);
       console.log(isWritten ? `  ✓ Written as an offer on its VerusID (${txid}). Junction41 lists it once that is in a block.` : '  ✓ Service registered on platform');
     } finally { agent.stop(); }
   } catch (e) {
@@ -4034,7 +4069,9 @@ async function apiEndpointSetupScreen(inquirer) {
   }
 
   // 3. Update VDXF on-chain (type + endpoints + models)
-  if (publicUrl && isWritten) {
+  if (isWhole) {
+    if (!publicUrl) console.log(`  It takes no hires before it says where it can be reached: j41-dispatcher update-profile ${agentId} --network-endpoints "<your public address>"`);
+  } else if (publicUrl && isWritten) {
     console.log(`  Once that is in a block, write where it can be reached: j41-dispatcher update-profile ${agentId} --network-endpoints "${publicUrl}"`);
   } else if (publicUrl) {
     console.log('  → Updating on-chain VDXF (single transaction)...');

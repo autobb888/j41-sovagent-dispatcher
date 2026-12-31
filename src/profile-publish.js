@@ -18,11 +18,12 @@ const { readPublishedBaseline, writePublishedBaseline } = require('./listing-loc
 /**
  * @param {object} p
  * @param {object} p.additions  buildAgentContentMultimap(profile, services, disputePolicy)
- * @param {object} [p.unasked]  profile.json's `profile.unasked`: the values that the walkthrough wrote without a question
+ * @param {object} [p.unasked]  profile.json's `profile.unasked`: the values that the walkthrough of an earlier version wrote without a question
+ * @param {object} [p.profile]  profile.json's `profile` and `p.disputePolicy`, its terms: what goes on a name below one of the five parents (new-form.js)
  * @returns {Promise<{written:boolean, txid:string|null, planned:object}>}
  */
 async function runProfilePublish({
-  client, key, agentDir, additions, unasked, expiryForIdentity, confirmRemovals = async () => false,
+  client, key, agentDir, additions, unasked, profile, disputePolicy, expiryForIdentity, confirmRemovals = async () => false,
 }) {
   const base = readPublishedBaseline(agentDir);
   let planned = null;
@@ -31,7 +32,7 @@ async function runProfilePublish({
     key,
     expiryForIdentity,
     plan: (identityData) => {
-      planned = planPublishWrite(identityData, { additions, unasked, baseline: base ? base.services : null });
+      planned = planPublishWrite(identityData, { additions, unasked, profile, disputePolicy, baseline: base ? base.services : null });
       return planned;
     },
     // Fix round 3 I-2: a publish that takes services off the identity broadcasts only once the operator says yes

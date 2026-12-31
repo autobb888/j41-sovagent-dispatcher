@@ -27,10 +27,10 @@
 const utxolib = require('./verus-utxo-lib');
 const { Identity, IdentityScript, VdxfUniValue, fromBase58Check } = require('./verus-primitives');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { formOf } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { assertRemovalAlone, keyFormFor } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { isPlainCoin, coinsLeftAlone, leftInWords } = require('./plain-coins');
 const { keptWords } = require('./kept-coins');
-const { REPLACED, addressesOf, hasMoved, inNamesOf, isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
+const { REPLACED, addressesOf, hasMoved, inNamesOf, isRepeated, keyAddress, keyValue, labelOf, namesOf, newPlaceOf, valuesOf } = require('./key-names');
 
 const MULTIMAPREMOVE_KEY = 'i5Zkx5Z7tEfh42xtKfwbJ5LgEWE9rEgpFY'; // vrsc::identity.multimapremove
 // Fail loud before a value the chain would truncate (the SDK's check; the job image's older SDK may not export it).
@@ -160,7 +160,7 @@ const asHex = (value) => (typeof value === 'string' ? value : VdxfUniValue.fromJ
  * is found again: under its new name, in its place, and byte for byte but for a label that names the key. Of a key that stood under both
  * names, the new name's stays.
  */
-function changedByMove(ac, bc, network, given) {
+function changedByMove(ac, bc, network, given, parent) {
   const writes = new Set(MOVE_WRITES.map((name) => keyAddress(name, network)));
   const gone = new Set(REPLACED.flatMap((name) => addressesOf(name, network)));
   const changed = [];
@@ -171,7 +171,7 @@ function changedByMove(ac, bc, network, given) {
   // Open or closed as before, or closed until the rest is there.
   const status = keyAddress('listing.status', network);
   const [was, now] = [valuesOf({ contentmultimap: ac }, 'listing.status', network)?.at(-1), bc[status]];
-  const isClosed = now?.length === 1 && now[0] === asHex(sdkVdxf.makeSubDD(status, 'inactive'));
+  const isClosed = now?.length === 1 && now[0] === asHex(keyValue(status, 'inactive', namesOf({ parent }, network)));
   if (!isClosed && !(was === undefined ? now === undefined : now?.length === 1 && isSameValue(was, now[0], status, network))) changed.push('listing.status');
   const sources = new Map(); // where a key stands afterwards -> where its values are now
   for (const k of Object.keys(ac)) {
@@ -210,7 +210,7 @@ function assertIdentityCarried(prev, next, { ownedKeys, addsUp, movedOn, given, 
   if (!sameJson(privateAddressesOf(prev), privateAddressesOf(next))) changed.push('privateaddress');
   const ac = a.contentmultimap || {};
   const bc = b.contentmultimap || {};
-  changed.push(...(movedOn ? changedByMove(ac, bc, movedOn, given) : changedByWrite(ac, bc, new Set(ownedKeys || []), addsUp)));
+  changed.push(...(movedOn ? changedByMove(ac, bc, movedOn, given, a.parent) : changedByWrite(ac, bc, new Set(ownedKeys || []), addsUp)));
   if (changed.length > 0) {
     throw refuse(`Refusing to broadcast an identity update that would change what it does not own: ${changed.join(', ')}. `
       + 'Nothing was written.');
@@ -229,13 +229,17 @@ function verifyIdentityWrite({ identityData, iAddress, txHex, vdxfAdditions, net
     assertIdentityCarried(prev, next, { movedOn: network, given: vdxfAdditions || {} });
     return;
   }
-  const first = formOf(next.toJson().contentmultimap, network) === 'new' ? 'new' : 'before'; // counts for an identity that had none of our keys
-  const ownedKeys = Object.keys(inNamesOf(vdxfAdditions || {}, prev.toJson().contentmultimap, { network, first }));
+  const { parent } = prev.toJson();
+  const first = keyFormFor(parent, next.toJson().contentmultimap, network) === 'new' ? 'new' : 'before'; // counts for an identity that had none of our keys
+  const ownedKeys = Object.keys(inNamesOf(vdxfAdditions || {}, prev.toJson().contentmultimap, { network, parent, first }));
   assertIdentityCarried(prev, next, { ownedKeys, addsUp: isMovedSeller(identityData, prev, network), revocationauthority, recoveryauthority });
 }
 
 /** The network, if this seller has moved to offers: Junction41 says so, or the output that is spent does. Else null. */
-const isMovedSeller = (identityData, prev, network) => (hasMoved({ content: identityData.content, identity: { contentmultimap: prev.toJson().contentmultimap, systemid: prev.toJson().systemid } }) ? network : null);
+function isMovedSeller(identityData, prev, network) {
+  const { contentmultimap, parent, systemid } = prev.toJson();
+  return hasMoved({ content: identityData.content, identity: { contentmultimap, parent, systemid } }) ? network : null;
+}
 
 const inCoins = (satoshis, network) => `${satoshis / SATS_PER_COIN} ${network === 'verus' ? 'VRSC' : 'VRSCTEST'}`;
 
@@ -298,12 +302,12 @@ function planIdentityWrite(params) {
   const prevJson = prev.toJson();
 
   const held = prevJson.contentmultimap || {};
-  const vdxfAdditions = clearContentmultimap ? given : inNamesOf(given, held, { network, first: firstNames });
+  const vdxfAdditions = clearContentmultimap ? given : inNamesOf(given, held, { network, parent: prevJson.parent, first: firstNames });
   // Fail loud before an addition would be silently truncated on chain (as the SDK does).
   assertContentmultimapValueSizes(vdxfAdditions);
   const cmm = {};
   const addsUp = clearContentmultimap ? null : isMovedSeller(identityData, prev, network);
-  for (const [k, v] of Object.entries(vdxfAdditions)) cmm[k] = [...v];
+  for (const [k, v] of Object.entries(vdxfAdditions)) if (v.length) cmm[k] = [...v]; // no values: what stood there goes
   for (const [k, v] of Object.entries(held)) {
     if (k === MULTIMAPREMOVE_KEY) continue; // a removal instruction is never carried forward
     // In a move, too, what isn't ours goes along as the bytes it has. All keys of ours are in `vdxfAdditions`.
@@ -316,6 +320,7 @@ function planIdentityWrite(params) {
     return hx < hy ? -1 : hx > hy ? 1 : 0;
   })) sorted[k] = cmm[k];
 
+  assertRemovalAlone(sorted); // beside it a new value could vanish, and what is carried along is written anew too
   const nextJson = { ...prevJson, contentmultimap: sorted };
   delete nextJson.identityaddress;
   if (revocationauthority) nextJson.revocationauthority = revocationauthority;
@@ -331,7 +336,7 @@ function planIdentityWrite(params) {
   const fee = params.fee ?? sdkUpdate.identityUpdateFee(next);
   if (clearContentmultimap) {
     const planned = decodeIdentityScriptHex(idOutputScript.toString('hex')).toJson().contentmultimap || {};
-    const wrong = [...changedByMove(held, planned, network, given), ...(revocationauthority || recoveryauthority ? ['an authority'] : [])];
+    const wrong = [...changedByMove(held, planned, network, given, prevJson.parent), ...(revocationauthority || recoveryauthority ? ['an authority'] : [])];
     if (wrong.length > 0) throw refuse(`The dispatcher never clears an identity's contentmultimap, but to move its listings to offers. This would change more: ${wrong.join(', ')}. Nothing was written.`);
   }
 

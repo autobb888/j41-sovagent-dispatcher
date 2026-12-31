@@ -151,7 +151,7 @@ test('cli.js registers data-setup next to api-setup as a VDXF rind, not register
   assert.match(block, /--website/);
   assert.match(block, /--network-endpoints/);
   assert.match(block, /--no-register/);
-  assert.match(block, /removeAndRewriteVdxfFields/);
+  assert.match(block, /require\('\.\/new-form'\)\.writeFields/, 'which hands a name from before to the SDK: test/new-form.test.js');
   assert.match(block, /is not registered on-chain/);
   assert.match(block, /listings --kind data|dataSetupNextLines/);
   assert.match(block, /browse will not see this URL until/);

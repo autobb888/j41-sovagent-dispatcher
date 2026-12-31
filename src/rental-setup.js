@@ -74,7 +74,53 @@ function rentalServiceDescription({ periodMin, jobTimeoutMin, paymentTerms, vast
   return d;
 }
 
+const oneText = (typed) => String(typed).trim().replace(/\s+/g, ' ');
+/** What a listing says of the computer: the field, the option that says it, and how it is read. */
+const MACHINE = [
+  { field: 'gpu', option: 'gpu', takes: 'the name of its GPU, of at most 100 characters', read: (v) => (/^.{1,100}$/u.test(oneText(v)) ? oneText(v) : null) },
+  { field: 'count', option: 'gpus', takes: 'how many of them it has', read: (v) => whole(v, 0, 1000) },
+  { field: 'vramGb', option: 'vram', takes: 'the memory of one GPU in GB', read: size },
+  { field: 'cpu', option: 'cpu', takes: 'the name of its processor, of at most 100 characters', read: (v) => (/^.{1,100}$/u.test(oneText(v)) ? oneText(v) : null) },
+  { field: 'cores', option: 'cores', takes: 'how many cores it has', read: (v) => whole(v, 1, 100_000) },
+  { field: 'ramGb', option: 'ram', takes: 'its memory in GB', read: size },
+  { field: 'diskGb', option: 'disk', takes: 'its disk in GB', read: size },
+  { field: 'region', option: 'region', takes: 'the country it stands in, in two letters like NL', read: (v) => (/^[a-z]{2}$/i.test(String(v).trim()) ? String(v).trim().toUpperCase() : null) },
+];
+function whole(v, least, most) { const n = Number(String(v).trim() || NaN); return Number.isInteger(n) && n >= least && n <= most ? n : null; }
+function size(v) { const n = Number(String(v).trim() || NaN); return Number.isFinite(n) && n > 0 && n <= 1_000_000 ? n : null; }
+
+/**
+ * What a buyer reads of this computer: what the seller typed (`options`), and of one's own computer what its settings say (`pcfg`), because that is what the box
+ * gets. Nothing is guessed: what nobody said isn't there. Undefined where nothing is. Throws a sentence where something can't be right.
+ */
+function machineOf(options = {}, pcfg = {}) {
+  const own = pcfg.type === 'home-gpu' ? {
+    gpu: pcfg.gpu === 'GPU' ? undefined : pcfg.gpu, // what an earlier version proposed is no name
+    count: pcfg.gpu_count, vramGb: pcfg.vram_gb, ramGb: Number(pcfg.memory_mb) >= 1024 ? Math.floor(Number(pcfg.memory_mb) / 1024) : undefined, diskGb: pcfg.disk_gb,
+  } : {};
+  const machine = {};
+  for (const { field, option, takes, read } of MACHINE) {
+    if (options[option] !== undefined) {
+      const said = read(options[option]);
+      if (said === null) throw Object.assign(new Error(`--${option} is ${takes}. Nothing was written.`), { code: 'MACHINE_INVALID' });
+      machine[field] = said;
+    } else if (own[field] !== undefined && own[field] !== null && read(own[field]) !== null) machine[field] = read(own[field]);
+  }
+  return Object.keys(machine).length ? machine : undefined;
+}
+/** The same in one line for its seller, before it is written. */
+function machineLine(machine) {
+  if (!machine) return 'The listing says nothing about the computer itself. Say it with --gpu, --gpus, --vram, --cpu, --cores, --ram, --disk or --region.';
+  const { gpu, count, vramGb, cpu, cores, ramGb, diskGb, region } = machine;
+  const words = [gpu && `${count > 1 ? `${count} × ` : ''}${gpu}${vramGb ? ` with ${vramGb} GB` : ''}`, !gpu && count !== undefined && `${count} GPU${count === 1 ? '' : 's'}`, !gpu && vramGb && `${vramGb} GB of GPU memory`,
+    cpu && `${cpu}${cores ? ` with ${cores} cores` : ''}`, !cpu && cores && `${cores} cores`, ramGb && `${ramGb} GB of memory`, diskGb && `${diskGb} GB of disk`, region && `in ${region}`];
+  return `Buyers read of the computer: ${words.filter(Boolean).join(', ')}.`;
+}
+
 module.exports = {
+  MACHINE,
+  machineLine,
+  machineOf,
   assertRentalSetupAllowed,
   rentalServiceDescription,
   providerCfgForAgent,

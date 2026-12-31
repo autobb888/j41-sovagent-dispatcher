@@ -4,6 +4,7 @@
  * docs. Here stands only what this computer knows besides: a SovGuard of one's own, and whose sovagent takes which orders.
  */
 const { ALWAYS_SEEN, READERS_PAGE, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
+const { FOR_EVER } = require('@junction41/sovagent-sdk/dist/account/index.js');
 const { untrusted } = require('./untrusted');
 
 /** By the type of a listing, or the kind of a sovagent. Every other is work. */
@@ -29,15 +30,17 @@ function readersOf({ kind: type, isSealed, sovguard, runBy = null }) {
 const whoReads = (purchase) => readersOf(purchase).join('. ');
 /** The line before a person writes or agrees. */
 const readersLine = (purchase) => `Who reads it: ${whoReads(purchase)}.`;
-/** The same for what isn't a purchase: a kind of the SDK. */
-const writingLine = (kind, what = 'it') => `Who reads ${what}: ${whoCanRead(kind).short}.`;
+/** The same for what isn't a purchase: a kind of the SDK, or CHAIN. */
+const writingLine = (kind, what = 'it') => `Who reads ${what}: ${kind === CHAIN ? FOR_EVER : `${whoCanRead(kind).short}.`}`;
 /** What a job is, as Junction41 shows it. A skill is sold as data is, and only the sale says that it is one. */
 const ofJob = (job) => ({ kind: job?.sale?.kind === 'package' ? 'skill' : job?.serviceType, isSealed: Boolean(job?.sealed), sovguard: job?.sealed?.sovguard, runBy: job?.runBy });
 
 /** Of a purchase that is there: what it is says who can read the words. */
 const JOB = 'job';
+/** What a VerusID says stands on the chain, and a later word doesn't take the earlier one away. */
+const CHAIN = 'chain';
 /**
- * The commands whose words leave this computer, and what those words are: a kind of the SDK, or JOB. One for all that a command sends, or one for
+ * The commands whose words leave this computer, and what those words are: a kind of the SDK, JOB or CHAIN. One for all that a command sends, or one for
  * each option (`--reason-file` is `reason`). A new command or option of that sort belongs here: test/who-can-read-first.test.js finds it.
  */
 const WRITES = {
@@ -46,8 +49,8 @@ const WRITES = {
   review: { rating: 'review', message: 'review', privateNote: 'private-note' }, 'review-session': 'review', complete: { message: 'review' }, inspect: { message: 'review' }, 'data-open': { message: 'review' },
   chat: { message: 'model', reviewMessage: 'review' }, browse: { query: 'model' }, query: { q: 'model', where: 'model' }, // to an address of the seller's own, as a model's
   'post-bounty': 'bounty', 'apply-bounty': 'application', 'wanted post': 'wanted', 'wanted report': 'report',
-  register: 'public-words', finalize: 'public-words', setup: 'public-words', 'update-profile': 'public-words', 'api-setup': 'public-words', 'data-setup': 'public-words', 'rental-setup': 'public-words',
-  'datasets publish': 'public-words', 'skill publish': 'public-words', 'offer set': 'public-words', 'packs add': 'public-words', 'warnings answer': 'public-words',
+  register: CHAIN, finalize: CHAIN, setup: CHAIN, 'update-profile': CHAIN, 'api-setup': CHAIN, 'data-setup': CHAIN, 'rental-setup': CHAIN,
+  'datasets publish': CHAIN, 'skill publish': CHAIN, 'offer set': CHAIN, 'packs add': CHAIN, 'warnings answer': 'public-words',
 };
 /** Was a word given? An option that can be repeated has a list, also an empty one. */
 const isGiven = (value) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== '');

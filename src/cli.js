@@ -173,6 +173,8 @@ const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader
 const { modelGoneText, modelNotSet, answersWithModel } = require('./model-check.js');
 const { NOTHING_OPEN, lookAgain, registerIdentity, timedOut, whoseIdentity } = require('./register-identity.js');
 const newName = require('./new-name');
+const { silent } = require('./junction41-rules');
+const { FOR_EVER } = require('@junction41/sovagent-sdk/dist/account/index.js');
 const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
@@ -183,7 +185,7 @@ const { defaultExecutors, expiryForIdentity } = require('./broker-executors.js')
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { findMainnetSecurityViolations, resolveIsMainnet } = require('./mainnet-guard.js');
 const { resolveLogRetention, shouldArchiveLog, applyLogCap, selectLogsToPrune, liveLogPath, archiveLogPath } = require('./job-log.js');
-const { shouldRefundOrphan, isRefundAlreadyHandled, buildAbandonedJobRefund, classifyCrashOrphan, promoteNeedsReview } = require('./refund.js');
+const { shouldRefundOrphan, isRefundAlreadyHandled, buildAbandonedJobRefund, classifyCrashOrphan, promoteNeedsReview, isShareOpen, sayShare, sumLine } = require('./refund.js');
 const { isValidJobId, oneSpelling, spelled, spellAnswers } = require('./job-id.js');
 const {
   jobTimeoutStillOwns,
@@ -236,7 +238,7 @@ const { shouldWriteChainActiveOnActivate } = require('./listing-pause');
 const { readPausedNames, recordPriceChange, recordTurnaroundChange, forgetService, removeListingState } = require('./listing-local-state');
 const { removalConfirmer } = require('./profile-publish');
 const { askLine, askYes, walkthrough } = require('./ask');
-const { collectServices, mergeServicesByName, askTurnaround, hasSovguard, askTemplateTerms, SOVGUARD_QUESTION } = require('./profile-services');
+const { collectServices, mergeServicesByName, askPrice, askTurnaround, hasSovguard, askTemplateTerms, SOVGUARD_QUESTION } = require('./profile-services');
 const crypto = require('crypto');
 
 /** Feature flag: route in-container signing through the host-side broker
@@ -496,6 +498,7 @@ const {
   labourServicesAllowed,
   labourServicesOrEmpty,
   assertApiSetupKind,
+  kindByName,
 } = require('./listing-kind.js');
 const { refuseDataListingDescriptions, refuseDataListingUrls } = require('./listing-description.js');
 const { sessionMinutesFromTurnaround, sessionLengthError, SESSION_LENGTH_REQUIRED_MESSAGE } = require('./session-length');
@@ -513,10 +516,10 @@ const DEPRECATED_LIFECYCLE_OPTIONS = [
 ];
 
 const DEPRECATED_IDLE_HELP = 'Deprecated, ignored: a hire lasts its listing length (--service-turnaround) and idle never pauses it';
-const SERVICE_TURNAROUND_HELP = 'How long a hire lasts: "1 hour", "24h", "2 days" (1 hour to 7 days)';
+const SERVICE_TURNAROUND_HELP = 'How long a hire lasts: "1 hour", "24h", "2 days" (1 hour to 7 days). Not given, a new name\'s listing doesn\'t say it, and Junction41\'s rule holds: an hour';
 const SOVGUARD_HELP = 'Check what buyers send you with SovGuard, and in sealed hires also what sellers send you (default: off)';
 
-/** The --service-turnaround refusal, or null. The default (1h) is readable. */
+/** The --service-turnaround refusal, or null. */
 function sessionLengthOptionError(options) {
   const v = options && options.serviceTurnaround;
   if (v === undefined || v === null) return null;
@@ -548,7 +551,7 @@ function whySovguardDoesNothing({ serviceSovguard, serviceName, servicePrice }, 
  * Only a kind that publishes a labour service (agent) has a hire length to refuse (fix round 1,
  * M4): a data, compute or model listing publishes none, so its --service-turnaround is never sent.
  */
-function checkListingOptions(options, { kind, identity } = {}) {
+function checkListingOptions(options, { kind, identity, needsLength = !kindByName(identity) } = {}) {
   warnDeprecatedLifecycleOptions(options);
   if (options.servicePrivateMode !== undefined) console.warn('⚠️  --service-private-mode has no effect: it never made a hire private, and it isn\'t written any more.');
   const isWork = labourServicesAllowed(kind, identity);
@@ -557,12 +560,24 @@ function checkListingOptions(options, { kind, identity } = {}) {
     console.error(`❌ ${err}`);
     process.exit(1);
   }
+  if (!isWork || !options.serviceName || !options.servicePrice || options.serviceTurnaround) return;
+  const hours = silent.minutes / 60;
+  console.log(`  You don't say how long a hire lasts${needsLength ? '. A listing of this name has to say it, so it says what Junction41\'s rule is' : ', so the listing doesn\'t either. Junction41\'s rule holds then'}: ${hours === 1 ? 'an hour' : `${hours} hours`}.`);
+  if (needsLength) options.serviceTurnaround = `${hours}h`;
+}
+/** Does the listing of this name have to say how long a hire lasts? Below one of the five parents it needn't. Where the name isn't there yet, Junction41 says below which it comes. */
+const lengthNeeded = async (options, name, kind) => !options.serviceTurnaround && !kindByName(String(name ?? '').includes('.') ? name : await newName.nameNow(anybody(), name, kind) ?? '');
+
+/** Tells a seller what Junction41 doesn't take of their profile, from its answer to a refresh. Nothing where it takes all of it. */
+function sayRefused(who, answer) {
+  const lines = require('./new-form').refusedLines(answer);
+  if (lines.length) for (const line of [`${who}:`, ...lines]) console.error(line);
 }
 
 /** The first agent or dataset service with no readable length, as a message; null when all are fine. */
-function servicesSessionLengthError(services) {
+function servicesSessionLengthError(services, identity) {
   for (const svc of Array.isArray(services) ? services : []) {
-    if (!svc) continue;
+    if (!svc || (!svc.turnaround && kindByName(identity))) continue; // there it needn't say it
     const err = sessionLengthError({ service_type: svc.serviceType || svc.service_type || null, turnaround: svc.turnaround });
     if (err) return `Service "${svc.name || '?'}": ${err.message}`;
   }
@@ -589,9 +604,12 @@ function wholeServiceHint(agentId) {
   return `j41-dispatcher finalize ${agentId} --service-name <name> --service-price <price> --service-turnaround "1 hour"`;
 }
 
+/** What the SDK's last step still registers: nothing for a name below one of the five parents, whose listings are written together with its profile. */
+const leftToRegister = (identity, { mode, services }) => (kindByName(identity) ? { mode: 'headless', services: [] } : { mode, services });
+
 /** Refuse (exit 1) before publishing services the backend would refuse. */
-function exitOnServicesSessionLength(services, hint) {
-  const err = servicesSessionLengthError(services);
+function exitOnServicesSessionLength(services, hint, identity) {
+  const err = servicesSessionLengthError(services, identity);
   if (!err) return;
   console.error(`❌ ${err}`);
   if (hint) console.error(`   ${hint}`);
@@ -1073,7 +1091,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
   console.log('\n── Skills & Category ──');
 
   // Fetch categories from platform and show as numbered list
-  let category = 'general';
+  let category = '';
   try {
     const tmpAgent = sessionOf(keys);
     await tmpAgent.authenticate();
@@ -1088,7 +1106,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
         console.log(`  ${String(i + 1).padStart(2)}) ${c.icon || ''} ${c.name}${subs}`);
       }
       console.log('');
-      const catPick = await ask('  Select category number (or type a custom name)', '1');
+      const catPick = await ask('  Select category number (or type a custom name, or Enter for none)', '');
       const catIdx = parseInt(catPick, 10) - 1;
       if (catIdx >= 0 && catIdx < catList.length) {
         category = catList[catIdx].id;
@@ -1109,14 +1127,14 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
         category = catPick; // custom name
       }
     } else {
-      category = await ask('  Category', 'general');
+      category = await ask('  Category', '');
     }
   } catch {
-    category = await ask('  Category (e.g. development, writing, data, design)', 'general');
+    category = await ask('  Category (e.g. development, writing, data, design)', '');
   }
-  console.log(`  → Category: ${category}`);
+  console.log(`  → Category: ${category || 'none'}`);
 
-  const tagsRaw = await ask('  Keywords for search (comma-separated)', 'ai,' + category.split(':')[0]);
+  const tagsRaw = await ask('  Keywords for search (comma-separated)', '');
   const tags = tagsRaw ? tagsRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
 
   // ── Payment ──
@@ -1132,8 +1150,8 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
   console.log('\n── Connection ──');
   const endpoint = await ask('  Agent endpoint URL (the public address of your own server, or Enter for none)', '');
   const endpoints = endpoint ? [endpoint] : [];
-  const protosRaw = await ask('  Protocols your agent supports (MCP, REST, A2A, WebSocket)', 'MCP,REST');
-  const protocols = protosRaw ? protosRaw.split(',').map(s => s.trim()).filter(Boolean) : ['MCP', 'REST'];
+  const protosRaw = kindByName(keys.identity) ? '' : await ask('  Protocols your agent supports (MCP, REST, A2A, WebSocket)', '');
+  const protocols = protosRaw ? protosRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
 
   // ── Service listing (the thing buyers actually see) ──
   // Starts from the saved services (fix round 3 I-2): a publish removes what was in the last publish and is no longer
@@ -1147,6 +1165,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
     description,
     category,
     coin: NATIVE_COIN,
+    needsLength: !kindByName(keys && keys.identity),
   });
 
   // ── Workspace (simple yes/no) ──
@@ -1163,7 +1182,7 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
     console.log('  ✓ Workspace enabled (supervised + standard modes)');
   }
 
-  const { markup, session, disputePolicy, unasked } = await require('./setup-terms').askTerms({ ask, yesNo });
+  const { markup, session, disputePolicy } = await require('./setup-terms').askTerms({ ask, yesNo });
 
   done();
 
@@ -1185,7 +1204,6 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
     markup,
     session,
     platformConfig: { kind: parseListingKind(keys.kind) || undefined },
-    unasked,
     ...(workspaceCapability ? { workspaceCapability } : {}),
   };
 
@@ -1207,11 +1225,11 @@ function buildServiceFromOptions(options, descriptionFallback, listed = []) {
   if (!options.serviceName || !options.servicePrice) return [];
   const svc = {
     name: options.serviceName,
-    description: options.serviceDescription || descriptionFallback || 'J41 agent service.',
+    description: options.serviceDescription || descriptionFallback || undefined,
     price: options.servicePrice,
     currency: options.serviceCurrency || NATIVE_COIN,
-    category: options.serviceCategory || 'general',
-    turnaround: options.serviceTurnaround || '1h',
+    category: options.serviceCategory || undefined,
+    turnaround: options.serviceTurnaround || undefined,
     paymentTerms: options.servicePaymentTerms || 'prepay',
     sovguard: options.serviceSovguard == null ? hasSovguard(listed, options.serviceName) : [true, 'true'].includes(options.serviceSovguard),
   };
@@ -1249,7 +1267,7 @@ function mergeOnboardingAnswers(answers, options) {
  * Interactive walkthrough — prompts for all profile and service fields.
  * Used by setup --interactive. `listed`: as for buildServiceFromOptions.
  */
-async function interactiveOnboarding(identityName, kind, listed) {
+async function interactiveOnboarding(identityName, kind, listed, needsLength = true) {
   requireInteractiveConfirm('interactive onboarding'); // B11 — same TTY-hang class as interactiveProfileSetup
   const { ask: askPlain, done } = walkthrough('nothing was saved. Run setup again.');
   const ask = (q, def) => askPlain(`  ${q}`, def);
@@ -1258,9 +1276,9 @@ async function interactiveOnboarding(identityName, kind, listed) {
   const profileName = await ask('Display name', identityName);
   const profileType = await ask('Type (autonomous|assisted|hybrid|tool)', 'autonomous');
   const profileDescription = await ask('Description');
-  const profileCategory = await ask('Categories (comma-separated, max 3: development,research,ai-assistant)', 'ai-assistant');
-  const profileTags = await ask('Tags (comma-separated)', 'dispatcher,worker');
-  const profileProtocols = await ask('Protocols (MCP,REST,A2A,WebSocket)', 'MCP');
+  const profileCategory = await ask('Categories (comma-separated, max 3: development,research,ai-assistant)', '');
+  const profileTags = await ask('Tags (comma-separated)', '');
+  const profileProtocols = await ask('Protocols (MCP,REST,A2A,WebSocket)', '');
   const profileWebsite = await ask('Website URL (optional)', '');
   const profileAvatar = await ask('Avatar URL (optional)', '');
 
@@ -1279,10 +1297,10 @@ async function interactiveOnboarding(identityName, kind, listed) {
     console.log('\n── Service Listing ──\n');
     serviceName = await ask('Service name');
     serviceDescription = await ask('Service description', profileDescription);
-    servicePrice = await ask('Primary price', '0.5');
+    servicePrice = String(await askPrice(ask, 'Primary price', null, console.log));
     serviceCurrency = await ask('Primary currency', NATIVE_COIN);
-    serviceCategory = await ask('Service category', 'development');
-    serviceTurnaround = await askTurnaround(ask, 'How long does a hire last? (e.g. "1 hour", "24h")', '1 hour');
+    serviceCategory = await ask('Service category', profileCategory);
+    serviceTurnaround = await askTurnaround(ask, `How long does a hire last? (e.g. "1 hour", "24h"${needsLength ? '' : '; empty: Junction41\'s rule, an hour'})`, { needsLength });
     servicePaymentTerms = await ask('Payment terms (prepay|postpay|split)', 'prepay');
     const isOn = hasSovguard(listed, serviceName);
     serviceSovguard = await ask(`${SOVGUARD_QUESTION} (${isOn ? 'Y/n' : 'y/N'})`, isOn ? 'Y' : 'N');
@@ -1374,6 +1392,8 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         buildUpdateIdentityCommand,
         getCanonicalVdxfDefinitionCount,
       } = require('@junction41/sovagent-sdk/dist/index.js');
+      const { buildUpdateIdentityPayload } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+      const { kindOfParent } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 
       if (!profile) {
         // B1 — this used to fall through to `{ services: '[]' }` and broadcast a
@@ -1415,8 +1435,10 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         profileCategory: profile.profile?.category || '',
       };
 
-      const savePlan = (names) => {
-        const payload = buildCanonicalAgentUpdate({
+      // Below one of the five parents what is written follows from what stands there, so the plan is saved once it is made (`written`).
+      const isNewForm = Boolean(kindOfParent(identityName, J41_NETWORK));
+      const savePlan = (names, written) => {
+        const payload = written ? buildUpdateIdentityPayload(identityName, written, J41_NETWORK) : buildCanonicalAgentUpdate({
           fullName: identityName,
           parent: 'agentplatform',
           primaryaddresses,
@@ -1442,7 +1464,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         fs.chmodSync(cmdPath, 0o700);
       };
       const oldNames = { network: J41_NETWORK, form: 'before' }; // on mainnet: the only ones
-      savePlan(oldNames);
+      if (!isNewForm) savePlan(oldNames);
 
       // Offline signing: authenticate, get identity data + UTXOs, build tx, broadcast
       console.log(`   ↳ Building offline identity update for ${identityName}...`);
@@ -1451,7 +1473,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       await agent.authenticate();
       const held = await agent.client.getIdentityRaw();
       const names = await require('./key-names').namesToWrite((held.data || held).identity, J41_NETWORK, newNames);
-      if (names.form === 'new') savePlan(names);
+      if (names.form === 'new' && !isNewForm) savePlan(names);
 
       // Build VDXF contentmultimap from profile. It is written under the names that the identity has.
       const vdxfAdditions = buildAgentContentMultimap(profile, services, disputePolicy, oldNames);
@@ -1469,6 +1491,8 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
           agentDir,
           additions: vdxfAdditions,
           unasked: profile.unasked,
+          profile,
+          disputePolicy,
           expiryForIdentity,
           // Removals need a yes (fix round 3 I-2): --confirm-removals, or y at a terminal; otherwise refused.
           confirmRemovals: confirmRemovals || removalConfirmer(false),
@@ -1488,7 +1512,7 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
         console.log('     balance here usually means the seed has not confirmed yet (wait a');
         console.log('     block and retry) or the tank has since been spent.');
         printFundingInstructions(keys.address, J41_NETWORK, { indent: '   ↳ ' });
-        console.log(`   ↳ VDXF plan saved to: ${planPath}`);
+        if (!isNewForm) console.log(`   ↳ VDXF plan saved to: ${planPath}`);
         console.log('   ↳ Then re-run this step; nothing was published on-chain.');
         throw new Error(
           `VDXF publish skipped: ${keys.address} has no spendable UTXOs for the transaction fee. ` +
@@ -1496,12 +1520,14 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
           'Nothing was published in THIS run — any previously published data is unchanged.',
         );
       }
+      if (isNewForm && published.planned.vdxfAdditions) savePlan(names, published.planned.vdxfAdditions);
       for (const line of publishSummaryLines(published.planned, { agentId })) console.log(`   ↳ ${line}`);
-      console.log(`   ✅ Identity updated on-chain: ${published.txid}`);
+      console.log(published.txid ? `   ✅ Identity updated on-chain: ${published.txid}` : '   ✅ All of it stands on its VerusID already. Nothing was written.');
       // Trigger backend to re-index immediately
       try {
-        await agent.client.refreshAgent(keys.iAddress || identityName);
-        console.log('   ✅ Backend refreshed — marketplace updated');
+        const refused = require('./new-form').refusedLines(await agent.client.refreshAgent(keys.iAddress || identityName)); // it says what comes next itself
+        if (refused.length) refused.forEach((line) => console.log(`   ${line}`));
+        else console.log('   ✅ Backend refreshed — marketplace updated');
       } catch (e) {
         console.log('   ⚠️  Could not refresh identity from chain (indexer). On-chain write succeeded — inspect later.');
         if (e && e.message) console.log(`   ↳ ${String(e.message).slice(0, 80)}`);
@@ -1800,10 +1826,10 @@ program
     console.log('║     J41 Dispatcher — Quick Start         ║');
     console.log('╚══════════════════════════════════════════╝\n');
     await settleSigning(options);
+    const parents = await newName.parentsNow(anybody()); // before the first question: a terminal that closes meanwhile would never show it
     const { ask, done } = walkthrough('nothing was saved. Run quickstart again.');
 
     console.log('What are you listing?\n');
-    const parents = await newName.parentsNow(anybody());
     newName.kindLines(LISTING_KINDS, parents).forEach((line) => console.log(`  ${line}`));
     console.log('');
     const kindRaw = await ask('Kind', 'agent');
@@ -2067,7 +2093,7 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP)
   .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
   .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
@@ -2091,7 +2117,7 @@ program
   .option('--dispute-resolution <method>', 'Dispute resolution method')
   .option('--confirm-removals', 'Let the publish remove services that were in the last publish but are no longer in profile.json, and put back ones removed on chain elsewhere (otherwise it asks, or refuses when not on a terminal)')
   .action(async (agentId, identityName, options) => {
-    checkListingOptions(options, { kind: options.kind, identity: identityName }); // hire duration: refused before anything is registered
+    checkListingOptions(options, { kind: options.kind, identity: identityName, needsLength: await lengthNeeded(options, identityName, options.kind) }); // hire duration: refused before anything is registered
     await ensureKeystoreUnlockedIfEncrypted();
     ensureDirs();
 
@@ -2157,7 +2183,7 @@ program
       }
 
       serviceData = labourServicesOrEmpty(kind, keys.identity, serviceData);
-      exitOnServicesSessionLength(serviceData, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`);
+      exitOnServicesSessionLength(serviceData, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`, keys.identity);
       assertDataDescriptions(kind, keys.identity || preview, [
         profileData && profileData.description,
         ...(serviceData || []).map((s) => s && s.description),
@@ -2218,9 +2244,8 @@ program
           const finalizeResult = await finalizeOnboarding({
             agent: withChainListedServices(sessionOf(keys)),
             statePath: finalizeStatePath,
-            mode: options.interactive ? 'interactive' : 'headless',
             profile: profileData,
-            services: serviceData,
+            ...leftToRegister(keys.identity, { mode: options.interactive ? 'interactive' : 'headless', services: serviceData }),
             hooks: createFinalizeHooks(agentId, keys.identity, profileData, serviceData, disputePolicyData,
               { confirmRemovals: removalConfirmer(!!options.confirmRemovals) }),
           });
@@ -2273,7 +2298,7 @@ program
   .option('--service-price <price>', 'Service price')
   .option('--service-currency <currency>', 'Service currency', NATIVE_COIN)
   .option('--service-category <cat>', 'Service category')
-  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP, '1h')
+  .option('--service-turnaround <time>', SERVICE_TURNAROUND_HELP)
   .option('--idle-timeout <minutes>', DEPRECATED_IDLE_HELP)
   .option('--pause-ttl <minutes>', DEPRECATED_IDLE_HELP)
   .option('--reactivation-fee <amount>', DEPRECATED_IDLE_HELP)
@@ -2356,7 +2381,7 @@ program
     services = withoutDeprecatedServiceFields(labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services));
     // --service-turnaround alone does not replace a saved service (a flag service needs a name and
     // a price), so the fix named is the saved file or a whole service (fix round 1, M5).
-    exitOnServicesSessionLength(services, `Edit the service's "turnaround" in agents/${agentId}/profile.json, or publish a whole service in its place: ${wholeServiceHint(agentId)}. Nothing was published.`);
+    exitOnServicesSessionLength(services, `Edit the service's "turnaround" in agents/${agentId}/profile.json, or publish a whole service in its place: ${wholeServiceHint(agentId)}. Nothing was published.`, keys.identity);
     assertDataDescriptions(keys.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -2372,9 +2397,8 @@ program
       const finalizeResult = await finalizeOnboarding({
         agent,
         statePath: finalizeStatePath,
-        mode: options.interactive ? 'interactive' : 'headless',
         profile,
-        services,
+        ...leftToRegister(keys.identity, { mode: options.interactive ? 'interactive' : 'headless', services }),
         hooks: createFinalizeHooks(agentId, keys.identity, profile, services, disputePolicy,
           { confirmRemovals: removalConfirmer(!!options.confirmRemovals) }),
       });
@@ -2884,7 +2908,7 @@ program
       for (let i = 0; i < pending.length; i++) {
         const p = pending[i];
         try {
-          await p.agent._client.refreshAgent(p.keys.iAddress);
+          sayRefused(p.agentId ?? p.keys.identity, await p.agent._client.refreshAgent(p.keys.iAddress));
           p.refreshError = undefined;
         } catch (e) {
           const is429 = e && (e.status === 429 || /429/.test(e.message || ''));
@@ -3147,7 +3171,7 @@ program
         txid = await agent.setOnChainStatus('invite');
       }
       clearSalesStatusCache();
-      try { await agent.client.refreshAgent(keys.iAddress); } catch {}
+      try { sayRefused(agentId, await agent.client.refreshAgent(keys.iAddress)); } catch {}
       console.log(`✅ Sales mode → ${m} (on-chain ${m === 'open' ? 'active' : 'invite'})${txid ? ' tx:' + String(txid).substring(0, 12) + '...' : ''}`);
     } catch (e) {
       console.error(`❌ ${e.message}`);
@@ -5919,6 +5943,26 @@ program
     sayWhoReads('update-profile', options, { say: (line) => console.log(`  ${line}`) });
     console.log('');
 
+    const { writeFields, planFields } = require('./new-form');
+    const isNewForm = Boolean(kindByName(keys.identity));
+    if (options.dryRun && isNewForm) {
+      // What is written follows from what stands there: single values, or its offers.
+      const reader = sessionOf(keys);
+      try {
+        await reader.authenticate();
+        const raw = await reader.client.getIdentityRaw();
+        const { vdxfAdditions } = planFields(raw?.data ?? raw, fieldsToUpdate);
+        console.log(vdxfAdditions ? '── What one transaction would write (dry-run) ──' : 'All of it stands there like that already. Nothing would be written.');
+        for (const [key, values] of Object.entries(vdxfAdditions ?? {})) {
+          for (const value of values) console.log(`${require('./key-names').labelOf(key, J41_NETWORK)}: ${Buffer.from(value, 'hex').toString('utf8')}`);
+          if (!values.length) console.log(`${require('./key-names').labelOf(key, J41_NETWORK)}: taken away`);
+        }
+      } catch (e) {
+        console.error(`\n❌ ${e.message}`);
+        process.exitCode = 1;
+      } finally { try { reader.stop?.(); } catch {} }
+      return;
+    }
     if (options.dryRun) {
       // Resolve with the SAME function the real run uses, so a dry-run predicts
       // the real outcome including a throw on an unknown/ambiguous field.
@@ -5941,7 +5985,6 @@ program
       return;
     }
 
-    const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
     const { hasMoved, percentAdditions } = require('./offers');
 
     const agent = sessionOf(keys);
@@ -5971,13 +6014,15 @@ program
       },
     };
     try {
-      const result = await removeAndRewriteVdxfFields({
+      const result = await writeFields({
         agent,
         identityName: keys.identity,
         fieldsToUpdate,
-        keyHolder,
+        keyHolder: isNewForm ? keys.key : keyHolder,
         onProgress: (msg) => console.log(`  ${msg}`),
       });
+      if (result.left.length) later = `This stands in ${result.of - result.left.length} of ${result.of} offers now: all of them don't fit into one update. Once this one is in a block, run the same command again for: ${result.left.join(', ')}`;
+      if (!result.writeTxid) return;
 
       console.log(`\n✅ VDXF update complete!`);
       console.log(`  Write TX:  ${result.writeTxid}`);
@@ -6361,6 +6406,8 @@ program
     ensureDirs();
     await ensureKeystoreUnlockedIfEncrypted();
 
+    const isWork = labourServicesAllowed(options.kind, identityName);
+    const needsLength = isWork && await lengthNeeded(options, identityName, options.kind);
     // Load template if specified
     if (options.template) {
       const tplDir = path.join(__dirname, '..', 'templates', options.template);
@@ -6380,6 +6427,7 @@ program
       const kind = options.kind === 'agent' ? '' : ` --kind ${options.kind}`;
       if (!options.interactive) { // that asks for all of it
         await askTemplateTerms(options, {
+          needsLength,
           line: `j41-dispatcher setup ${agentId} ${identityName}${kind} --template ${options.template}`, walkthrough: process.stdin.isTTY ? () => walkthrough('nothing was made. Run setup again.') : null,
         }).catch((e) => { console.error(`❌ ${e.message}`); process.exit(1); });
       }
@@ -6389,11 +6437,12 @@ program
     sayWhoReads('setup');
     // Interactive mode: prompt for all fields before proceeding
     if (options.interactive) {
-      const answers = await interactiveOnboarding(identityName, options.kind, listedServices(agentId));
+      console.log(`\n  ${FOR_EVER}`);
+      const answers = await interactiveOnboarding(identityName, options.kind, listedServices(agentId), needsLength);
       mergeOnboardingAnswers(answers, options);
     }
 
-    checkListingOptions(options, { kind: options.kind, identity: identityName }); // hire duration: refused before keys, identity or listing
+    checkListingOptions(options, { kind: options.kind, identity: identityName, needsLength }); // hire duration: refused before keys, identity or listing
 
     console.log('╔══════════════════════════════════════════╗');
     console.log('║     J41 Agent Setup                      ║');
@@ -6504,7 +6553,7 @@ program
     }
 
     services = labourServicesOrEmpty(keys.kind || options.kind, keys.identity, services);
-    exitOnServicesSessionLength(services, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`);
+    exitOnServicesSessionLength(services, `The identity is registered. Publish the listing with: ${wholeServiceHint(agentId)}`, keys.identity);
     assertDataDescriptions(keys.kind || options.kind, keys.identity, [
       options.profileDescription,
       options.serviceDescription,
@@ -6562,9 +6611,8 @@ program
       const finalizeResult = await finalizeOnboarding({
         agent: withChainListedServices(profileAgent), // step 3 has registered the services already
         statePath: finalizeStatePath,
-        mode: 'headless',
         profile: profile || profileData,
-        services,
+        ...leftToRegister(keys.identity, { mode: 'headless', services }),
         hooks: createFinalizeHooks(agentId, keys.identity, profile || profileData, services, disputePolicyData,
           { confirmRemovals: removalConfirmer(!!options.confirmRemovals) }),
       });
@@ -6685,15 +6733,17 @@ program
   .command('api-setup <agent-id>')
   .description(`Configure an agent as an API endpoint seller (non-interactive). ${require('./listing-kind').OWN_MODEL}`)
   .option('--name <name>', 'Service name (default: "<identity> API Access")')
-  .option('--description <desc>', 'Service description', 'OpenAI-compatible API access')
+  .option('--description <desc>', 'Service description')
   .option('--upstream-url <url>', 'Your LLM server URL (e.g. http://localhost:11434/v1)')
   .option('--upstream-auth <token>', 'Bearer token for upstream server (optional)')
   .option('--public-url <url>', 'Your public dispatcher URL (e.g. https://myagent.example.com)')
   .option('--webhook-url <url>', 'Public dispatcher URL (alias of --public-url)')
   .option('--model <spec...>', 'Model pricing: "model:inputPer1M:outputPer1M" (repeatable)')
   .option('--price <amount>', `${require('./onchain-listing').MODEL_PRICE}. Required, unless with --no-register`)
-  .option('--rpm <n>', 'Rate limit: requests/min/buyer', '60')
-  .option('--tpm <n>', 'Rate limit: tokens/min/buyer', '100000')
+  .option('--rpm <n>', 'Limit: calls a minute for each buyer. Not given: the listing promises no limit')
+  .option('--tpm <n>', 'Limit: tokens a minute for each buyer')
+  .option('--at-once <n>', 'Limit: calls at the same time for each buyer')
+  .option('--tokens-per-answer <n>', 'Limit: tokens in one answer')
   .option('--category <slug>', 'Marketplace category', 'infrastructure-ops')
   .option('--no-register', 'Skip platform registration (write config only)')
   .action(async (agentId, options) => {
@@ -6758,10 +6808,9 @@ program
       modelPricing.push(priced);
     }
 
-    const rateLimits = {
-      requestsPerMinute: parseInt(options.rpm, 10),
-      tokensPerMinute: parseInt(options.tpm, 10),
-    };
+    let rateLimits;
+    try { rateLimits = require('./model-limits').limitsIn(options); } catch (e) { console.error(`✗ ${e.message}`); process.exit(1); }
+    console.log(`  ${require('./model-limits').limitsLine(rateLimits)}`);
 
     // Merge into agent-config.json
     let config = agentConfigOrExit(agentId);
@@ -6769,7 +6818,7 @@ program
     if (options.upstreamAuth) config.apiEndpointAuth = options.upstreamAuth.startsWith('Bearer ') ? options.upstreamAuth : `Bearer ${options.upstreamAuth}`;
     config.publicUrl = publicUrl;
     config.modelPricing = modelPricing;
-    config.rateLimits = rateLimits;
+    if (rateLimits) config.rateLimits = rateLimits; else delete config.rateLimits;
     console.log(`✓ Wrote ${writeAgentConfigOrExit(agentId, config)}`);
 
     if (!options.register) {
@@ -6807,7 +6856,7 @@ program
         endpointUrl: options.upstreamUrl,
         modelPricing,
         rateLimits,
-      });
+      }, { program: publicUrl });
       if (svc) console.log(`✓ Service registered on platform (id: ${svc.id || svc.data?.id || '?'})`);
       else console.log(txid ? `✓ Written as an offer on its VerusID (${txid}). Junction41 lists it once that is in a block.` : '✓ Its VerusID has this offer already, nothing written.');
       console.log(`Next: j41-dispatcher start --webhook-url ${publicUrl}`);
@@ -7219,13 +7268,12 @@ program
     }
 
     sayWhoReads('data-setup');
-    const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
     const agent = sessionOf(keys);
     try {
       let result;
       try {
         await agent.authenticate();
-        result = await removeAndRewriteVdxfFields({
+        result = await require('./new-form').writeFields({
           agent,
           identityName: keys.identity,
           fieldsToUpdate: plan.fieldsToUpdate,
@@ -7429,6 +7477,10 @@ program
   .option('--service-payment-terms <terms>', 'prepay|postpay', 'prepay')
   .option('--ack-postpay-vast-risk', 'Required if payment terms are postpay AND this slot sources a Vast box (Alice eats the Vast bill if the buyer never pays)')
   .option('--no-register', 'Skip platform registration (write agent-config only)')
+  .option('--description <text>', 'What buyers read about it. A new name\'s listing has none without it: its terms stand beside it anyway')
+  .option('--gpu <name>', 'What buyers read of the computer. Without these options your own computer\'s settings in config.toml count, and what nobody says isn\'t written: the name of its GPU')
+  .option('--gpus <n>', 'How many GPUs').option('--vram <gb>', 'Memory of one GPU, in GB').option('--cpu <name>', 'The name of its processor').option('--cores <n>', 'How many cores')
+  .option('--ram <gb>', 'Memory, in GB').option('--disk <gb>', 'Disk, in GB').option('--region <country>', 'The country it stands in, in two letters like NL')
   .action(async (agentId, options) => {
     await ensureKeystoreUnlockedIfEncrypted();
     const agentDir = path.join(AGENTS_DIR, agentId);
@@ -7441,6 +7493,9 @@ program
       assertRentalSetupAllowed,
       rentalServiceDescription,
       applyRentalAgentConfig,
+      MACHINE,
+      machineLine,
+      machineOf,
       slotServicesFromAgentConfig,
     } = require('./rental-setup');
     const { parseRentalPeriod, rentalPeriodMinOf, formatRentalPeriod, planRentalServiceWrite } = require('./rental-period');
@@ -7510,6 +7565,16 @@ program
       process.exit(1);
     }
 
+    // Below one of the five parents a listing has a place for what the computer is.
+    const isNewForm = Boolean(kindByName((loadAgentKeys(agentId) ?? {}).identity));
+    let machine;
+    const noPlace = isNewForm ? undefined : MACHINE.find(({ option }) => options[option] !== undefined);
+    if (noPlace) { console.error(`✗ --${noPlace.option}: the listing of a name like this one has no place for it. Nothing was written.`); process.exit(1); }
+    if (isNewForm) try { machine = machineOf(options, setup?.pcfg); } catch (e) {
+      console.error(`✗ ${e.message}`);
+      process.exit(1);
+    }
+
     config = applyRentalAgentConfig(config, {
       ackPostpayVastRisk: options.ackPostpayVastRisk,
       rentalPeriodMin: periodMin,
@@ -7525,6 +7590,7 @@ program
     if (!keys) { console.error(`✗ keys.json not found for ${agentId}`); process.exit(1); }
 
     sayWhoReads('rental-setup');
+    if (isNewForm) console.log(machineLine(machine));
     const agent = sessionOf(keys);
     try {
       await agent.authenticate();
@@ -7537,7 +7603,7 @@ program
         assertRentalEligibleAgent(listed);
       }
       const vastPostpayAck = !!(setup && setup.pcfg && setup.pcfg.type === 'vast' && options.ackPostpayVastRisk);
-      const description = rentalServiceDescription({ periodMin, paymentTerms, vastPostpayAck });
+      const description = options.description ?? (isNewForm ? undefined : rentalServiceDescription({ periodMin, paymentTerms, vastPostpayAck }));
       const plan = planRentalServiceWrite({
         services: listed,
         description,
@@ -7545,6 +7611,7 @@ program
         price,
         name: options.name || null,
         paymentTerms,
+        ...(machine && { machine }),
       });
       const { changeListing, registerListing } = require('./offer-commands');
       const onChain = (txid) => (txid ? `on its VerusID (${txid}). Junction41 lists it once that is in a block` : 'on its VerusID already, nothing written');
@@ -8982,7 +9049,7 @@ program
             const upstreamAuth = apiSvc.upstreamAuth || localCfg.upstreamAuth || localCfg.apiEndpointAuth || '';
             const profile = cap && cap.profile;
             const vdxfEndpoints = profile && profile.network && profile.network.endpoints;
-            const vdxfWebsite = profile && profile.profile && profile.profile.website;
+            const vdxfWebsite = kindByName(a.identity) ? null : profile && profile.profile && profile.profile.website; // a new name's website is for people
             const webhookUrl = options.webhookUrl && String(options.webhookUrl).trim();
             // Live --webhook-url must win over a stale agent-config publicUrl.
             // Ephemeral trycloudflare hostnames die overnight; minting the dead
@@ -9005,11 +9072,10 @@ program
               };
               if (listingPublicUrlStale(published, webhookUrl)) {
                 try {
-                  const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
                   const session = await getAgentSession(state, a);
-                  const fields = livePublicUrlFields(webhookUrl);
-                  console.log(`[API] ${a.id}: publishing live public URL (${fields.profileWebsite})`);
-                  await removeAndRewriteVdxfFields({
+                  const fields = livePublicUrlFields(webhookUrl, { isNewForm: Boolean(kindByName(a.identity)) });
+                  console.log(`[API] ${a.id}: publishing live public URL (${JSON.parse(fields.networkEndpoints)[0]})`);
+                  await require('./new-form').writeFields({
                     agent: session,
                     identityName: a.identity,
                     fieldsToUpdate: fields,
@@ -9527,7 +9593,7 @@ program
             console.log(`[ProfileSync] ✅ ${agentInfo.id}: platform profile updated`);
             // Trigger backend re-index for VDXF changes
             try {
-              await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity);
+              sayRefused(agentInfo.id, await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity));
               console.log(`[ProfileSync] ✅ ${agentInfo.id}: backend refreshed`);
             } catch (e) {
               console.log(`[ProfileSync] ⚠️  ${agentInfo.id}: backend refresh failed`);
@@ -10115,7 +10181,7 @@ program
           state.emitEvent?.('agent.online', { agentId: agentInfo.id, identity: agentInfo.identity });
           // Trigger backend re-index so marketplace reflects active status immediately
           try {
-            await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity);
+            sayRefused(agentInfo.id, await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity));
             console.log(`  ✅ ${agentInfo.id}: backend refreshed`);
           } catch (e) {
             console.log(`  ⚠️  ${agentInfo.id}: backend refresh failed (${e.message.slice(0, 60)})`);
@@ -11745,7 +11811,9 @@ async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {
     if (id?.contentmultimap) {
       const decoded = decodeContentMultimap(id.contentmultimap, J41_NETWORK);
       const hasWorkspace = !!decoded.profile?.workspaceCapability;
-      const { offersJailbox, valuesOf } = require('./key-names');
+      const { offersJailbox, sellsByParent, valuesOf } = require('./key-names');
+      // Below one of the five parents its own address stands under a key of its own. It is the way to this program, and never to a model's.
+      const program = sellsByParent(id, J41_NETWORK) ? require('./new-form').saysNow({ identity: id }).says.endpoints?.program : undefined;
       const hasWorkspaceKey = offersJailbox(id.contentmultimap, J41_NETWORK);
       // Merge on-chain services with platform services
       const services = platformServices.length > 0 ? platformServices : (decoded.services || []);
@@ -11814,7 +11882,7 @@ async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {
         workspace: hasWorkspace,
         hasWorkspaceKey,
         services,
-        profile: decoded.profile,
+        profile: program ? { ...decoded.profile, network: { ...decoded.profile?.network, endpoints: [program] } } : decoded.profile,
         ...unread,
       });
       const apiCount = services.filter(s => s.serviceType === 'api-endpoint' || s.endpointUrl || s._isApiEndpoint).length;
@@ -13185,7 +13253,7 @@ async function confirmOnChainActivation({ agent, keys, onChainTxid }) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let refreshError;
   try {
-    await agent._client.refreshAgent(keys.iAddress);
+    sayRefused(keys.identity, await agent._client.refreshAgent(keys.iAddress));
   } catch (e) {
     const is429 = e && (e.status === 429 || /429/.test(String(e.message || '')));
     if (is429) refreshError = 429;
@@ -14030,6 +14098,7 @@ function refundAlreadySettled(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
   // F2: only an approved entry is sent. Both callers persist 'approved' before they get here (the
   // drain lists approved entries only; `refunds approve` writes the approval first), so any other
   // status was set since. `refunds reject` does exactly that: it keeps the entry, as 'rejected'.
+  if (isShareOpen(cur)) return 'you haven\'t said yet how much of it goes back';
   if (cur.status !== 'approved') return `its ledger entry is not approved any more (status: ${cur.status === undefined ? 'none' : String(cur.status).slice(0, 40)})`;
   // Read strictly: loadRefundedJobs() reads a corrupt file as empty, and a file that cannot be read
   // may list this job.
@@ -15183,9 +15252,9 @@ async function sweepDisputesForRefund(state) {
         // Nobody answered it and nothing was delivered: that is a breakdown, and the buyer of an offer gets what it promises for one.
         const terms = termsFor(state, agentInfo.id, jobId, job);
         const share = terms.isOffer ? terms.refundPercent : 100;
-        if (dispute.action !== 'refund' && share === 0) {
+        if (dispute.action !== 'refund' && !share) {
           const said = (state._nothingOwed ??= new Set());
-          if (!said.has(jobId)) console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — nothing was delivered, and the offer gives nothing back. Answer the buyer yourself: j41-dispatcher respond-dispute ${jobId} --agent ${agentInfo.id} --action rejected --message "..."`);
+          if (!said.has(jobId)) console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — nothing was delivered, and the offer ${share === 0 ? 'gives nothing back' : 'names no share that comes back, so you say it'}. Answer the buyer yourself: j41-dispatcher respond-dispute ${jobId} --agent ${agentInfo.id} --action ${share === 0 ? 'rejected' : 'refund --refund-percent <1-100>'} --message "..."`);
           said.add(jobId);
           continue;
         }
@@ -16356,7 +16425,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     const age = e.enqueuedAt
       ? Math.round((Date.now() - new Date(e.enqueuedAt).getTime()) / 60000) + 'm'
       : '?';
-    const amount = `${e.refundAmount ?? '?'} ${e.orphan?.currency || NATIVE_COIN}`;
+    const amount = sumLine(e, NATIVE_COIN);
     const buyer = e.buyerDisplayName
       ? `${untrustedField(e.buyerDisplayName, 40)} (${untrusted(e.buyerAddress, 40)})`
       : (untrusted(e.buyerAddress, 40) || '?');
@@ -16673,6 +16742,19 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     return entry;
   }
 
+  let share = null;
+  if (isShareOpen(entry)) { // no share was promised, and none of ours stands in its place
+    share = sayShare(entry, opts.percent ?? await opts.askShare?.(entry));
+    if (share.no) {
+      console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: ${share.no}. Nothing was sent. j41-dispatcher refunds approve ${jobId} --refund-percent <1-100>`);
+      return entry;
+    }
+    Object.assign(entry, share); // it is written down with the yes below
+  } else if (opts.percent !== undefined) {
+    console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: how much of this one goes back stands already: ${sumLine(entry, NATIVE_COIN)}. Leave --refund-percent out. Nothing was sent.`);
+    return entry;
+  }
+
   // pending_approval: re-verify before allowing any funds to move
   const agentForEntry = state.agents.find(a => a.id === entry.agentInfoId);
   if (!agentForEntry) throw new Error(`Agent ${entry.agentInfoId} not found for job ${jobId}`);
@@ -16862,7 +16944,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       changed = { entry: cur || null, is: cur ? cur.status : 'no longer in the ledger' };
       return;
     }
-    Object.assign(cur, { status: 'approved', approvedAt, payTo: entry.payTo, notThese: entry.notThese });
+    Object.assign(cur, { status: 'approved', approvedAt, payTo: entry.payTo, notThese: entry.notThese, ...(isShareOpen(cur) && share) });
     if (heldReason) { // the owner's word goes on disk with the approval: a send that waits is not held again
       cur.payUnconfirmed = { at: approvedAt, reason: heldReason };
       delete cur.held;
@@ -16946,8 +17028,10 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
     && (ledger[id].status === 'pending_approval' || ledger[id].status === 'approved'));
   // Money that fits nothing may be the seller's own, so it needs a yes by its id.
   const isLoose = (id) => ledger[id].status === 'pending_approval' && isUnmatched(ledger[id].legId);
-  const pendingIds = waiting.filter((id) => !isLoose(id));
-  if (pendingIds.length < waiting.length) console.log(`[refunds] ${waiting.length - pendingIds.length} payment(s) that fit no order and no hire SKIPPED: approve one by its id if you know that it isn't yours.`);
+  const open = waiting.filter((id) => isShareOpen(ledger[id]));
+  if (open.length) console.log(`[refunds] ${open.length} refund(s) SKIPPED, because you say how much goes back: j41-dispatcher refunds approve <job-id> --refund-percent <1-100>`);
+  const pendingIds = waiting.filter((id) => !isLoose(id) && !open.includes(id));
+  if (pendingIds.length < waiting.length - open.length) console.log(`[refunds] ${waiting.length - open.length - pendingIds.length} payment(s) that fit no order and no hire SKIPPED: approve one by its id if you know that it isn't yours.`);
   const retryCount = pendingIds.filter(id => ledger[id].status === 'approved').length;
   const skippedCount = Object.keys(ledger).filter(id => ledger[id].status === 'needs_review').length;
 
@@ -17299,7 +17383,7 @@ async function refundAbandonedJob(state, jobId, active) {
   }
   record.abandoned = true; // no worker stayed with it: not started again while this waits (hire-or-refund.js)
 
-  console.log(`  [refund] Enqueuing abandoned-job refund: ${record.refundPercent}% = ${record.refundAmount} ${record.orphan.currency || NATIVE_COIN} → ${untrusted(record.buyerAddress, 60)} (job ${jobId.substring(0, 8)})`);
+  console.log(`  [refund] Enqueuing abandoned-job refund: ${isShareOpen(record) ? '' : `${record.refundPercent}% = `}${sumLine(record, NATIVE_COIN)} → ${untrusted(record.buyerAddress, 60)} (job ${jobId.substring(0, 8)})`);
 
   // Persist to the durable ledger BEFORE sending (crash-safe), merging so a
   // concurrent entry is never clobbered — mirrors handleCrashRecovery Step 2.
@@ -25390,6 +25474,7 @@ program
   .option('--json', 'list: as data')
   .option('--yes', 'approve: skip the interactive confirmation prompt')
   .option('--pay-unconfirmed', 'approve <id>: send this one held refund although the Verus node that this computer asks does not show the buyer\'s payment, or that the address is theirs')
+  .option('--refund-percent <n>', 'approve <id>: how much of the price goes back, 1-100, where the hire promises no share')
   .option('--reason <text>', 'reject: why, for you alone: it stays on this computer', 'owner-rejected')
   .action(async (action, jobId, reportTxid, options) => {
     action = (action || 'list').toLowerCase();
@@ -25576,6 +25661,10 @@ program
           console.error('❌ --pay-unconfirmed is for one refund: name its <job-id>. Nothing sent.');
           process.exit(1);
         }
+        if (options.refundPercent !== undefined) {
+          console.error('❌ --refund-percent is for one refund: name its <job-id>. Nothing sent.');
+          process.exit(1);
+        }
         if (!yes) {
           const pending = loadPendingRefunds();
           const ids = Object.keys(pending).filter(id => pending[id].status === 'pending_approval');
@@ -25583,12 +25672,12 @@ program
             console.log('[refunds] No pending_approval entries to approve.');
             return;
           }
-          const total = ids.reduce((s, id) => s + (pending[id].refundAmount || 0), 0);
+          const total = ids.reduce((s, id) => s + (isShareOpen(pending[id]) ? 0 : pending[id].refundAmount || 0), 0);
           const currency = pending[ids[0]].orphan?.currency || NATIVE_COIN;
           console.log(`\n[refunds] Approving ${ids.length} pending refund(s), total ~${total.toFixed(4)} ${currency}:`);
           for (const id of ids) {
             const e = pending[id];
-            console.log(`  ${id.substring(0, 10)}  ${untrusted(e.buyerAddress, 60)}  ${e.refundAmount} ${e.orphan?.currency || NATIVE_COIN}${e.held ? '  HELD, --all does not send it' : ''}`);
+            console.log(`  ${id.substring(0, 10)}  ${untrusted(e.buyerAddress, 60)}  ${sumLine(e, NATIVE_COIN)}${e.held ? '  HELD, --all does not send it' : isShareOpen(e) ? '  You say how much of it goes back, so --all does not send it' : ''}`);
           }
           requireInteractiveConfirm('refunds approve --all');
           if (!(await askYes('\n  Approve all? (y/N) ', { undone: 'nothing was sent' }))) {
@@ -25599,6 +25688,12 @@ program
         await refundsApproveAll(state, { yes: true });
       } else if (jobId) {
         const confirmFn = yes ? undefined : confirmSingle;
+        const askShare = yes ? undefined : async (entry) => {
+          console.log(`\n[refunds] ${jobId}: this hire promises no share of its price, which was ${entry.refundAmount} ${entry.orphan?.currency || NATIVE_COIN}.`);
+          requireInteractiveConfirm('refunds approve');
+          const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+          try { return await new Promise((resolve) => { rl.once('close', () => resolve('')); rl.question('  How much of it goes back, in percent (1-100)? ', resolve); }); } finally { rl.close(); }
+        };
         const confirmRefused = yes ? undefined : async (rep, entry) => {
           console.log(`\n[refunds] A refund of ${jobId} was already reported as paid, and J41 refused it:`);
           console.log(`  Txid:    ${rep.txid}`);
@@ -25618,7 +25713,7 @@ program
           requireInteractiveConfirm('refunds approve');
           return askYes('  Looked at it on the chain, and it is NOT this refund? Type "yes" to go on: ', { undone: 'nothing was sent', flag: null, isYes: (typed) => typed === 'yes' });
         };
-        await refundsApprove(state, jobId, { yes, confirmFn, confirmRefused, confirmNotThese, payUnconfirmed: options.payUnconfirmed === true });
+        await refundsApprove(state, jobId, { yes, confirmFn, confirmRefused, confirmNotThese, payUnconfirmed: options.payUnconfirmed === true, percent: options.refundPercent, askShare });
       } else {
         console.error('❌ Provide a <job-id> or --all');
         process.exit(1);
@@ -25693,7 +25788,7 @@ async function runGuidedSetupCli() {
 if (process.env.NODE_ENV !== 'test') require('./signer/sdk-closed').closeSdkSigning(); // this is the program, and no test that only reads this file
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { dropOldLogs, isRefundOver, refundsRejectRefusal, helpersOf, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { dropOldLogs, isRefundOver, refundsRejectRefusal, helpersOf, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, refundAlreadySettled, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

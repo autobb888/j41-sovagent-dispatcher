@@ -254,7 +254,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       const { datasetDoorOrigin, fetchDatasetQuote } = require('../dataset-quote');
       const { assertDatasetHireAmount } = require('../dataset-price');
       const origin = datasetDoorOrigin(listing);
-      if (!origin) fail('DATA_URL_MISSING', 'Seller listing has no website to price the question.');
+      if (!origin) fail('DATA_URL_MISSING', 'The listing doesn\'t say where the seller\'s program answers, so nobody can say what the question costs.');
       const fetched = await fetchDatasetQuote({ origin, seller: datasetPlan.record.seller, terms: datasetPlan.terms });
       if (!fetched.ok) fail(fetched.code, fetched.message, fetched.retryAfter != null ? { retryAfter: fetched.retryAfter } : {});
       const priced = assertDatasetHireAmount({ amount: String(options.amount), quote: fetched.quote });

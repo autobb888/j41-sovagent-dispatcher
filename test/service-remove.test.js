@@ -125,7 +125,7 @@ test('m3-d: service-remove without --yes reads the chain: what stays, or why the
   const K = VDXF_KEYS.agent.services;
   const calls = [];
   const clientFor = (services) => ({
-    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: { identity: { name: 't', contentmultimap: services === null ? {} : { [K]: [makeSubDD(K, JSON.stringify(services))] } } } }; },
+    getIdentityRaw: async () => { calls.push('getIdentityRaw'); return { data: { identity: { name: 't', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', contentmultimap: services === null ? {} : { [K]: [makeSubDD(K, JSON.stringify(services))] } } } }; },
     getUtxos: async () => { calls.push('getUtxos'); return []; },
     broadcast: async () => { calls.push('broadcast'); return {}; },
   });

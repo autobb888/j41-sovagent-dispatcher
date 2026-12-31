@@ -20,11 +20,11 @@ const path = require('node:path');
 const { Transaction, networks } = require('./verus-utxo-lib');
 const { formOf, fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { addUp, readSince } = require('@junction41/sovagent-sdk/dist/offers/index.js');
-const { MAX_IDENTITY_BYTES, makeSubDD, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { MAX_IDENTITY_BYTES, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { summarizeUtxos } = require('./fee-tank');
 const { keepPolicyBefore } = require('./hire-terms');
 const { decodeIdentityScriptHex, identityInTx, openValue, sizeWith, verifyIdentityWrite, MULTIMAPREMOVE_KEY } = require('./identity-update');
-const { isRepeated, keyAddress, labelOf, newPlaceOf, valuesOf } = require('./key-names');
+const { isRepeated, keyAddress, keyValue, labelOf, namesOf, newPlaceOf, valuesOf } = require('./key-names');
 const { myServices } = require('./my-services');
 const { printableText } = require('./hire');
 const offers = require('./offers');
@@ -208,12 +208,14 @@ async function cutOff(client, agent, { data, held }, network, deps) {
     missing, isClosed,
     goal: {
       kind: kind ? valueText(kind) : await deps.kindOf(client, agent), offers: [...counts.filter((o) => o.offer?.status !== 'retired'), ...missing].map(({ id, hex }) => ({ id, hex })),
-      status: isClosed ? [makeSubDD(keyAddress('listing.status', network), stood ?? 'active')] : statusOf(held, network),
+      status: isClosed ? [statusAs(stood ?? 'active', held, network)] : statusOf(held, network),
     },
   };
 }
 
-const CLOSED = (network) => makeSubDD(keyAddress('listing.status', network), 'inactive');
+/** The status as this identity has its values. */
+const statusAs = (word, held, network) => keyValue(keyAddress('listing.status', network), word, namesOf(held, network));
+const CLOSED = (held, network) => statusAs('inactive', held, network);
 
 /** How the offers are spread over updates, so that each fits: [{ offers, bytes, fee }]. Throws where one has no room. `stays`: what each of them writes again. */
 function spread(held, network, { stays, goal, tip }) {
@@ -228,12 +230,12 @@ function spread(held, network, { stays, goal, tip }) {
   const rest = [...goal.offers];
   while (rest.length || !updates.length) {
     const take = [];
-    while (rest.length && size([...take, rest[0]], [CLOSED(network)]).bytes <= MAX_IDENTITY_BYTES) take.push(rest.shift());
+    while (rest.length && size([...take, rest[0]], [CLOSED(held, network)]).bytes <= MAX_IDENTITY_BYTES) take.push(rest.shift());
     if (!take.length) {
-      const { bytes } = size(rest.slice(0, 1), [CLOSED(network)]);
+      const { bytes } = size(rest.slice(0, 1), [CLOSED(held, network)]);
       throw new Error(`${rest.length ? `its listing ${rest[0].id} has no room beside the rest: its identity` : 'its identity'} would take ${bytes} bytes, and it holds ${MAX_IDENTITY_BYTES}. Make its texts shorter, or take something else off the identity. Nothing was changed.`);
     }
-    updates.push({ offers: take, ...size(take, [CLOSED(network)]) });
+    updates.push({ offers: take, ...size(take, [CLOSED(held, network)]) });
   }
   return updates;
 }
@@ -245,14 +247,14 @@ const repeatedIn = (held, network) => Object.fromEntries(Object.entries(held.con
 function nextUpdate({ data, held }, note, network, tip) {
   const key = (name) => keyAddress(name, network);
   const { goal } = note;
-  const status = goal.status ?? [makeSubDD(key('listing.status'), 'active')];
+  const status = goal.status ?? [statusAs('active', held, network)];
   const offered = (list) => (list.length ? { [key('listing.offer')]: list.map((o) => o.hex) } : {});
   if (note.since === null) {
     const stays = whatStays(held, network).content;
     const [first, ...more] = spread(held, network, { stays, goal, tip });
     const stood = statusOf(held, network);
     const isLast = !more.length && valueText(stood?.[0]) === valueText(goal.status?.[0]); // one that was closed on the way opens last
-    const now = isLast ? stood : [CLOSED(network)];
+    const now = isLast ? stood : [CLOSED(held, network)];
     return {
       clears: true, since: tip + 1, isLast,
       additions: { ...stays, [key('listing.since')]: [hexOfText(String(tip + 1))], [key('listing.kind')]: [hexOfText(goal.kind)], ...offered(first.offers), ...(now && { [key('listing.status')]: now }) },

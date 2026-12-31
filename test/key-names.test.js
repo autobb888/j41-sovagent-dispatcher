@@ -16,7 +16,7 @@ const { readOnChainServices, planPauseWrite, planPublishWrite } = require('../sr
 const { planReputationTallyAdditions, writeReputationTallyAdditions } = require('../src/reputation-tally-inbox');
 const { lightKey } = require('../src/signer/light');
 const { keyOf } = require('./helpers/key-of');
-const { realIdentityData, utxosFor } = require('./helpers/real-identity');
+const { PARENT, realIdentityData, utxosFor } = require('./helpers/real-identity');
 const g = require('./helpers/signing-goldens');
 const { WRITES, write, HELD } = require('./helpers/write-scenes');
 
@@ -107,7 +107,7 @@ test('no answer from Junction41, or one without the feature, is a no', async (t)
   body = null;
   assert.equal(await hasNewNames(url('c')), false);
   assert.equal(await hasNewNames('http://127.0.0.1:9'), false);
-  assert.deepEqual(await namesToWrite({}, 'verustest', () => hasNewNames(url('c'))), { network: 'verustest', form: 'before' });
+  assert.deepEqual(await namesToWrite({ parent: PARENT }, 'verustest', () => hasNewNames(url('c'))), { network: 'verustest', form: 'before' });
 });
 
 test('the sales status is found under either name, on either network, and what can\'t be read is never "none"', () => {
@@ -129,7 +129,7 @@ test('services: found under either name, planned in the names that are there, an
   const services = JSON.stringify([{ name: 'Code review', status: 'active' }]);
   for (const form of ['before', 'new']) {
     const [listed, status] = [at('agent.services', form), at('listing.status', form)];
-    const identityData = { identity: { contentmultimap: { [listed]: [makeSubDD(listed, services)] } } };
+    const identityData = { identity: { parent: PARENT, contentmultimap: { [listed]: [makeSubDD(listed, services)] } } };
     assert.equal(readOnChainServices(identityData).services[0].name, 'Code review');
     const pause = planPauseWrite(identityData, { paused: true });
     assert.deepEqual(Object.keys(pause.vdxfAdditions), [listed, status]);

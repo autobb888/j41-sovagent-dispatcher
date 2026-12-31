@@ -41,10 +41,11 @@ function listingPublicUrlStale(listing, liveUrl) {
   return hosts.some((h) => h !== live);
 }
 
-function livePublicUrlFields(liveUrl) {
+/** What says where a model answers. A name below one of the five parents (`isNewForm`) has an address for that, and its website is for people. */
+function livePublicUrlFields(liveUrl, { isNewForm = false } = {}) {
   const url = String(liveUrl || '').trim().replace(/\/+$/, '');
   return {
-    profileWebsite: url,
+    ...(!isNewForm && { profileWebsite: url }),
     networkEndpoints: JSON.stringify([url]),
   };
 }

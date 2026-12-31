@@ -12,8 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { ifThere, ownTmp, replace } = require('../disk-files');
-const { keyAddress, namesOf, networkOf } = require('../key-names');
-const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { keyAddress, keyValue, namesOf, networkOf } = require('../key-names');
 const { isMarked, MARK } = require('./published');
 
 const FILE = 'sealed-announced.json';
@@ -38,11 +37,11 @@ function noteAnnounced(iAddress, is, { dir = DISPATCHER_DIR } = {}) {
 /** What the mark adds to this identity: null where it is there already, or where the identity has the old names. */
 function markFor(identityData) {
   const { identity } = identityData;
-  const { network, form } = namesOf(identity);
-  if (form === 'before' && network === 'verustest') return { why: 'KEY_NAMES_OLD', additions: null };
   if (isMarked(identity, networkOf(identity))) return { why: null, additions: null };
-  const key = keyAddress('listing.sealkeys', network, form);
-  return { why: null, additions: { [key]: [makeSubDD(key, MARK)] } };
+  const names = namesOf(identity);
+  if (names.form === 'before' && names.network === 'verustest') return { why: 'KEY_NAMES_OLD', additions: null };
+  const key = keyAddress('listing.sealkeys', names.network, names.form);
+  return { why: null, additions: { [key]: [keyValue(key, MARK, names)] } };
 }
 
 /** What goes along with another write on this identity, or null. */

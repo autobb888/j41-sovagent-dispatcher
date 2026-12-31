@@ -32,7 +32,7 @@ function isRefundAlreadyHandled(jobId, refundedJobs, pendingRefunds) {
  *                               persistActiveJobs stores: jobAmount, buyerPayAddress,
  *                               currency, agentInfoId.
  * @param {string} jobId
- * @param {number} refundPercent policy.systemCrashRefund (defaults to 100).
+ * @param {number|null} refundPercent what the hire's terms give back (hire-terms.js); null where its seller has to say it.
  * @param {Set}    refundedJobs  set of already-paid jobIds.
  * @param {object} pendingLedger current pending-refunds ledger (keyed by jobId).
  */
@@ -47,8 +47,7 @@ function buildAbandonedJobRefund(job, jobId, refundPercent, refundedJobs, pendin
   // generate one.
   if (!(jobAmount > 0) || !buyerAddress) return null;
 
-  const pct = Number.isFinite(refundPercent) ? refundPercent : 100;
-  const refundAmount = jobAmount * (pct / 100);
+  const { pct, refundAmount } = shareOf(jobAmount, refundPercent);
   if (!(refundAmount > 0)) return null;
 
   return {
@@ -68,6 +67,26 @@ function buildAbandonedJobRefund(job, jobId, refundPercent, refundedJobs, pendin
     reason: 'crash-recovery: paid job abandoned after docker launch retries',
   };
 }
+
+/** The share of a price and its amount. No share is said yet (`null`): the entry has the whole price, as the most that can go back, and waits for its seller's word (`sayShare`). */
+function shareOf(price, refundPercent) {
+  if (refundPercent === null) return { pct: null, refundAmount: price };
+  const pct = Number.isFinite(Number(refundPercent)) ? Number(refundPercent) : 100;
+  return { pct, refundAmount: price * (pct / 100) };
+}
+
+/** Is it still open how much of this refund's price goes back? Then nothing of it is sent. */
+const isShareOpen = (entry) => entry?.refundPercent === null;
+
+/** The seller's word for such an entry: { refundPercent, refundAmount } or { no }. */
+function sayShare(entry, typed) {
+  const percent = /^\d{1,3}$/.test(String(typed ?? '').trim()) ? Number(typed) : 0;
+  if (percent < 1 || percent > 100) return { no: `This hire promises no share of its price, so you say how much goes back: a whole number of percent from 1 to 100${typed === undefined || typed === '' ? '' : ` (got "${String(typed).slice(0, 20)}")`}` };
+  return { refundPercent: percent, refundAmount: Math.round(entry.refundAmount * percent * 1e6) / 1e8 };
+}
+
+/** The amount of an entry in words. */
+const sumLine = (entry, coin) => `${isShareOpen(entry) ? 'up to ' : ''}${entry.refundAmount ?? '?'} ${entry.orphan?.currency || coin}`;
 
 /**
  * What crash recovery should do with one active-jobs row.
@@ -100,9 +119,8 @@ function classifyCrashOrphan({ orphan, currentJob, fetchFailed = false, refundPe
     return { action: 'clear' };
   }
 
-  const pct = Number.isFinite(Number(refundPercent)) ? Number(refundPercent) : 100;
+  const { pct, refundAmount } = shareOf(jobAmount, refundPercent);
   if (pct === 0) return { action: 'nothing' };
-  const refundAmount = jobAmount * (pct / 100);
   if (!(refundAmount > 0)) return { action: 'keep' };
 
   const record = {
@@ -150,5 +168,8 @@ module.exports = {
   buildAbandonedJobRefund,
   classifyCrashOrphan,
   promoteNeedsReview,
+  isShareOpen,
+  sayShare,
+  sumLine,
   FINISHED_STATUSES,
 };

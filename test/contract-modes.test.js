@@ -77,7 +77,7 @@ const MIXED = {
 };
 const PASS_TERMS = { modes: ['pass'], termOptions: [{ days: 30, passPrice: '20' }], fairUse: { dailyUnits: 100000 }, capacity: { maxContracts: 10, maxConcurrent: 8 } };
 const MODEL = { name: 'duskseek', description: 'A model', serviceType: 'api-endpoint', pricing: [{ currency: 'VRSCTEST', price: '0.1' }], status: 'active' };
-const identityWith = (services) => ({ identity: { name: 'seller', primaryaddresses: ['RTestOnly'], minimumsignatures: 1,
+const identityWith = (services) => ({ identity: { name: 'seller', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', primaryaddresses: ['RTestOnly'], minimumsignatures: 1,
   contentmultimap: { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(services))] } } });
 
 test('listing terms: a mode that is not sold is refused from the flags, naming it and what to use instead', async () => {

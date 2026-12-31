@@ -63,7 +63,7 @@ function cmmWith(services) {
 
 /** identityWith for the pure planner (no script needed). */
 function identityWith(services, extra = {}) {
-  return { identity: { name: 'tester', contentmultimap: { ...cmmWith(services), ...extra } } };
+  return { identity: { name: 'tester', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', contentmultimap: { ...cmmWith(services), ...extra } } };
 }
 
 function writtenServices(additions) {

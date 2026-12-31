@@ -29,7 +29,7 @@ test('start publishes a model listing when the chain host is not the live tunnel
   const src = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   assert.match(src, /a\.kind === 'model'/);
   assert.match(src, /listingPublicUrlStale\(published, webhookUrl\)/);
-  assert.match(src, /livePublicUrlFields\(webhookUrl\)/);
+  assert.match(src, /livePublicUrlFields\(webhookUrl, \{ isNewForm: Boolean\(kindByName\(a\.identity\)\) \}\)/);
 });
 
 test('labour NVIDIA abort waits past Kimi time-to-first-byte', () => {

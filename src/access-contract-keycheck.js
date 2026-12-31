@@ -170,11 +170,11 @@ function rpcChainSource(opts) {
         const r = await rpc.call('getidentitycontent', [iaddr, from, 0, false, 0, key]);
         if (r?.identity?.identityaddress !== iaddr || !Number.isInteger(r.blockheight)) throw bad('the content of another identity');
         const values = r.identity.contentmultimap?.[key] ?? [];
-        return { block: r.blockheight, values: Array.isArray(values) ? values : [values] };
+        return { block: r.blockheight, parent: r.identity.parent, values: Array.isArray(values) ? values : [values] };
       };
-      const { block, values } = await written('listing.since', 0);
+      const { block, parent, values } = await written('listing.since', 0);
       const since = sinceNow(values);
-      return since === undefined ? null : contentOf({ since, block }, since !== null && since <= block ? (await written('listing.offer', since)).values : []);
+      return since === undefined ? null : contentOf({ since, block, parent, network: opts.network }, since !== null && since <= block ? (await written('listing.offer', since)).values : []);
     },
     /** Is this output unspent, by what the blocks have? A transaction that waits for one doesn't count. The node says the same of a spent one and of one that it doesn't know. */
     isUnspent: async (txid, n) => await rpc.call('gettxout', [txid, n, false]) !== null,

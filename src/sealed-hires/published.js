@@ -167,7 +167,7 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
 /** The text of the mark under `listing.sealkeys`. */
 function isMarked(identity, network) {
   const values = valuesOf(identity, 'listing.sealkeys', network) ?? [];
-  return values.length > 0 && valueText(values.at(-1)) === MARK;
+  return values.length > 0 && (valueText(values.at(-1)) ?? '').split(' ').includes(MARK); // a later mark can stand beside it
 }
 
 module.exports = { createPublished, isMarked, says, MARK };

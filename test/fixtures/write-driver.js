@@ -35,6 +35,7 @@ class J41Agent {
 
   async authenticate() {}
   async login() {}
+  async setOnChainStatus() { return 'ab'.repeat(32); }
   async registerService(service) {
     if ((await this.client.getIdentityRaw()).data.content) throw Object.assign(new Error('What you sell stands on your VerusID'), { statusCode: 409, code: 'OFFER_ON_CHAIN' });
     globalThis.tellSent?.(JSON.stringify(service));

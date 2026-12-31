@@ -39,7 +39,7 @@ async function dispatcher(t, { features = ['orders.v1'], offer = null } = {}) {
   const agentInfo = { id: 'agent-1', identity: 'pippin.agentplatform@', iAddress: SELLER, address: w.key.address, key: keyOf({ wif: w.key.wif, iAddress: SELLER, identity: 'pippin.agentplatform@' }) };
   const moved = offer && movedData([offer], { key: w.key });
   const identity = offer ? { ...moved.identity, identityaddress: SELLER } : {
-    identityaddress: SELLER, name: 'pippin', flags: 0, minimumsignatures: 1, primaryaddresses: [w.key.address], contentmultimap: textAdditions('agent.services', JSON.stringify([ENTRY]), { network: 'verustest', form: 'new' }),
+    identityaddress: SELLER, name: 'pippin', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', flags: 0, minimumsignatures: 1, primaryaddresses: [w.key.address], contentmultimap: textAdditions('agent.services', JSON.stringify([ENTRY]), { network: 'verustest', form: 'new' }),
   };
   const content = moved?.content;
   const node = { ...w.node, getIdentityNow: async () => ({ identity }), getContentNow: async () => content ?? null };
@@ -117,7 +117,7 @@ test('the chat takes listings that couldn\'t be read for no answer, and none tha
   client.getAgentServices = async () => { throw new Error('away'); };
   await loadAgentCapabilities(state, agentInfo);
   assert.equal(known(), null);
-  client.getIdentityRaw = async () => ({ data: { identity: { identityaddress: SELLER, name: 'pippin', flags: 0, contentmultimap: textAdditions('agent.services', '[]', { network: 'verustest', form: 'new' }) } } });
+  client.getIdentityRaw = async () => ({ data: { identity: { identityaddress: SELLER, name: 'pippin', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', flags: 0, contentmultimap: textAdditions('agent.services', '[]', { network: 'verustest', form: 'new' }) } } });
   await loadAgentCapabilities(state, agentInfo);
   assert.equal(known(), null, 'the half that names them is missing');
   client.getAgentServices = async () => ({ data: [] });

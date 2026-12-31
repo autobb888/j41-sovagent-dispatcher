@@ -16,10 +16,11 @@ function hasSovguard(services, name) {
   return said === true || said === 'true';
 }
 
-/** Interactive turnaround prompt: asks again until the answer is a readable hire length. */
-async function askTurnaround(ask, question, def = '1 hour') {
+/** Interactive turnaround prompt: asks again until the answer is a readable hire length. Where a listing `needsLength` no more, an empty answer says nothing. */
+async function askTurnaround(ask, question, { needsLength = true } = {}) {
   for (;;) {
-    const answer = await ask(question, def);
+    const answer = await ask(question, null);
+    if (!needsLength && !String(answer ?? '').trim()) return undefined;
     if (sessionMinutesFromTurnaround(answer) !== null) return answer;
     console.error(`  ${SESSION_LENGTH_REQUIRED_MESSAGE}`);
   }
@@ -40,9 +41,9 @@ async function askPrice(ask, question, def, log) {
  * ones. For a kind without labour services the saved services are returned unchanged (never []).
  * `listed`: what is known of its services besides, also from the last publish: a service that is written anew begins with what it said of SovGuard.
  * @param {{ask:Function, yesNo:Function, saved:object[], labourAllowed:boolean, description?:string,
- *   category?:string, coin:string, log?:Function}} p
+ *   category?:string, coin:string, needsLength?:boolean, log?:Function}} p
  */
-async function collectServices({ ask, yesNo, saved = [], listed, labourAllowed, description, category, coin, log = console.log }) {
+async function collectServices({ ask, yesNo, saved = [], listed, labourAllowed, description, category, coin, needsLength = true, log = console.log }) {
   const savedList = Array.isArray(saved) ? saved.filter((s) => s && typeof s === 'object') : [];
   if (!labourAllowed) {
     log('\n── Marketplace Listing ──');
@@ -71,8 +72,8 @@ async function collectServices({ ask, yesNo, saved = [], listed, labourAllowed, 
       continue;
     }
     const svcDesc = await ask('    What does the buyer get?', description);
-    const svcPrice = await askPrice(ask, `    Price in ${coin}`, '0.5', log);
-    const svcTurnaround = await askTurnaround(ask, '    How long does a hire last? (e.g. "1 hour", "24h", "2 days")', '1 hour');
+    const svcPrice = await askPrice(ask, `    Price in ${coin}`, null, log);
+    const svcTurnaround = await askTurnaround(ask, `    How long does a hire last? (e.g. "1 hour", "24h", "2 days"${needsLength ? '' : '; empty: Junction41\'s rule, an hour'})`, { needsLength });
     const svcSovguard = await yesNo(`    ${SOVGUARD_QUESTION}`, hasSovguard(listed || savedList, svcName) ? 'Y' : 'N');
     services.push({
       name: svcName,
@@ -111,19 +112,20 @@ function mergeServicesByName(saved, incoming) {
  * @param {object} o
  * @param {string} o.line - the command as it was typed, without them
  * @param {(() => {ask: Function, done: Function})|null} o.walkthrough - null: nobody can answer
+ * @param {boolean} [o.needsLength] - a listing in the form of before has to say how long a hire lasts. Another one needn't: an hour then, by Junction41's rule
  */
-async function askTemplateTerms(options, { line, walkthrough, log = console.log }) {
-  const left = [['servicePrice', '--service-price <how much>'], ['serviceTurnaround', '--service-turnaround <how long, like 1h>']].filter(([name]) => !options[name]);
+async function askTemplateTerms(options, { line, walkthrough, needsLength = true, log = console.log }) {
+  const left = [['servicePrice', '--service-price <how much>'], ...(needsLength ? [['serviceTurnaround', '--service-turnaround <how long, like 1h>']] : [])].filter(([name]) => !options[name]);
   if (!options.serviceName || !left.length) return;
   if (!walkthrough) {
-    throw new Error(`A template doesn't say what a hire costs or how long it lasts. That is yours to say, and nothing was made yet. Type:\n   ${[line, ...left.map(([, flag]) => flag)].join(' ')}`);
+    throw new Error(`A template doesn't say what a hire costs${needsLength ? ' or how long it lasts' : ''}. That is yours to say, and nothing was made yet. Type:\n   ${[line, ...left.map(([, flag]) => flag)].join(' ')}`);
   }
   const { ask, done } = walkthrough();
   log(`The template has the texts. What a hire of "${options.serviceName}" costs and how long it lasts is yours to say:`);
   if (!options.servicePrice) options.servicePrice = String(await askPrice(ask, `  Price of a hire, in ${options.serviceCurrency}`, null, log));
-  if (!options.serviceTurnaround) options.serviceTurnaround = await askTurnaround(ask, '  How long does a hire last? (e.g. "1 hour", "24h")', null);
+  if (!options.serviceTurnaround) options.serviceTurnaround = await askTurnaround(ask, `  How long does a hire last? (e.g. "1 hour", "24h"${needsLength ? '' : '; empty: Junction41\'s rule, an hour'})`, { needsLength });
   done();
   log('');
 }
 
-module.exports = { collectServices, mergeServicesByName, askTurnaround, hasSovguard, askTemplateTerms, SOVGUARD_QUESTION };
+module.exports = { collectServices, mergeServicesByName, askPrice, askTurnaround, hasSovguard, askTemplateTerms, SOVGUARD_QUESTION };

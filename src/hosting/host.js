@@ -23,7 +23,8 @@ const { makeSubDD, buildAgentContentMultimap } = require('@junction41/sovagent-s
 const { offerHash } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { assertNotProtocolMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { replace } = require('../disk-files');
-const { keyAddress, valuesOf } = require('../key-names');
+const { keyAddress, keyValue, namesOf, sellsByParent, valuesOf } = require('../key-names');
+const newForm = require('../new-form');
 const { nameNow } = require('../new-name');
 const { refreshListing, writeIdentityUpdate } = require('../onchain-listing');
 const { isPlainCoin } = require('../plain-coins');
@@ -231,10 +232,15 @@ const hex = (text) => Buffer.from(text, 'utf8').toString('hex');
 /**
  * The first update of its VerusID: the profile, and the one listing that both signed, byte for byte. Null once that stands there. The mark that it takes sealed
  * hires (sealed-hires/mark.js) goes along: without it nobody can hire it, and in a write of its own it costs a second fee and some blocks more.
+ * Below one of the five parents the profile goes under its new keys, and the write itself adds from which block on all of it counts.
  */
 function planFirst(data, { profile, listing, tip, network }) {
   const key = (name) => keyAddress(name, network);
   if ((valuesOf(data.identity, 'listing.offer', network) ?? []).includes(listing) || data.content?.values?.some((v) => v.key === 'listing.offer' && v.value === listing)) return { ok: true, vdxfAdditions: null };
+  if (sellsByParent(data.identity, network)) {
+    const says = newForm.saying(data, { ...newForm.profileSays(profile), status: 'active', sealedHires: areOn({ isMainnet: network === 'verus' }) || undefined });
+    return { ok: true, vdxfAdditions: { ...says, [key('listing.offer')]: [listing] } };
+  }
   const said = buildAgentContentMultimap(profile, [], undefined, { network, form: 'new' });
   for (const name of ['agent.services', 'listing.kind', 'listing.status', 'listing.host']) delete said[key(name)];
   const mark = areOn({ isMainnet: network === 'verus' }) ? { [key('listing.sealkeys')]: [makeSubDD(key('listing.sealkeys'), MARK)] } : {};
@@ -281,10 +287,10 @@ async function endGuest(g, deps) {
   const had = ['published', 'live'].includes(g.note.step);
   endHere({ ...g, say: () => {} }, { says: '' });
   if (!had) return { isInactive: null };
-  const at = keyAddress('listing.status', network);
   try {
     const { client } = await deps.signedIn(g.id);
-    await writeIdentityUpdate({ client, key: deps.door.load(g.id).key, expiryForIdentity, plan: () => ({ ok: true, vdxfAdditions: { [at]: [makeSubDD(at, 'inactive')] } }) });
+    const at = keyAddress('listing.status', network);
+    await writeIdentityUpdate({ client, key: deps.door.load(g.id).key, expiryForIdentity, plan: ({ identity }) => ({ ok: true, vdxfAdditions: { [at]: [keyValue(at, 'inactive', namesOf(identity))] } }) });
     await refreshListing(client, deps.door.facts(g.id).iAddress);
     return { isInactive: true };
   } catch { return { isInactive: false }; }

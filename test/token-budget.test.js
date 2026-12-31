@@ -333,3 +333,12 @@ test('rateContainerEnv: testnet parity stays usable for a long job', () => {
 test('rateContainerEnv: no rate at all forwards only the limit (container falls back)', () => {
   assert.deepEqual(rateContainerEnv({ vrsc_usd_rate: 0, rate_max_age_ms: 1800000 }, null), { J41_VRSC_RATE_MAX_AGE_MS: '1800000' });
 });
+
+test('a rework has the room that the work had; a listing of before that names a share of the price has that', () => {
+  const { reworkBudget, initialTokenBudget } = require('../src/token-budget.js');
+  const env = { J41_VRSC_USD_RATE: '1', J41_VRSC_USD_RATE_AT: String(Date.now()) };
+  const hire = { model: 'claude-sonnet-4.6', amountVrsc: 2 };
+  assert.deepEqual(reworkBudget(hire, env), initialTokenBudget(hire, env));
+  assert.equal(reworkBudget({ ...hire, percent: 30 }, env).tokens, initialTokenBudget({ ...hire, amountVrsc: 0.6, spendFraction: 1 }, env).tokens);
+  assert.ok(reworkBudget({ ...hire, percent: 0 }, env).tokens < 1001, 'a 0 is a word too');
+});

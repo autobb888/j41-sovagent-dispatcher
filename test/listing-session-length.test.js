@@ -127,12 +127,11 @@ test('service-price: an unreadable --turnaround is refused before anything is se
 
 const cli = require('../src/cli.js');
 
-test('buildServiceFromOptions: no idle, pause or reactivation fields on a new listing; turnaround defaults to 1h', () => {
+test('buildServiceFromOptions: no idle, pause or reactivation fields on a new listing, and no length that nobody said', () => {
   const [svc] = cli.buildServiceFromOptions({
     serviceName: 'Review', servicePrice: '1', idleTimeout: '10', pauseTtl: '60', reactivationFee: '0',
   });
-  assert.equal(svc.turnaround, '1h');
-  assert.equal(sessionMinutesFromTurnaround(svc.turnaround), 60);
+  assert.equal(svc.turnaround, undefined);
   for (const k of ['idleTimeout', 'pauseTTL', 'reactivationFee']) assert.ok(!(k in svc), `${k} is not written`);
 });
 
@@ -146,7 +145,7 @@ test('servicesSessionLengthError: names the first agent service with no readable
   assert.equal(cli.servicesSessionLengthError(null), null);
 });
 
-test('askTurnaround: asks again until the answer is readable', async () => {
+test('askTurnaround: asks again until the answer is readable, and proposes none', async () => {
   const answers = ['15 min', 'instant', '2 hours'];
   const asked = [];
   const lines = [];
@@ -154,11 +153,12 @@ test('askTurnaround: asks again until the answer is readable', async () => {
   console.error = (...a) => lines.push(a.join(' '));
   let got;
   try {
-    got = await cli.askTurnaround(async (q, def) => { asked.push([q, def]); return answers.shift(); }, 'How long does a hire last?', '1 hour');
+    got = await cli.askTurnaround(async (q, def) => { asked.push([q, def]); return answers.shift(); }, 'How long does a hire last?');
   } finally { console.error = err; }
   assert.equal(got, '2 hours');
   assert.equal(asked.length, 3);
-  assert.equal(asked[0][1], '1 hour', 'the default is readable');
+  assert.equal(asked[0][1], null);
+  assert.equal(await cli.askTurnaround(async () => '', 'How long?', { needsLength: false }), undefined, 'where a listing needs none, Enter says nothing');
   assert.equal(lines.filter((l) => l.includes(SESSION_LENGTH_REQUIRED_MESSAGE)).length, 2);
 });
 
@@ -183,8 +183,10 @@ test('wiring: both interactive CLI prompts ask through askTurnaround; the dashbo
   const onboarding = CLI_SRC.slice(onboardingAt, CLI_SRC.indexOf('\n}\n', onboardingAt));
   assert.match(onboarding, /serviceTurnaround = await askTurnaround\(ask, /);
   const prompts = DASH_SRC.match(/name: '(svcTurnaround|newTurnaround)'[^\n]*/g) || [];
-  assert.equal(prompts.length, 3, 'three dashboard turnaround prompts');
-  for (const p of prompts) assert.match(p, /validate: (turnaroundPromptValidate|turnaroundValidatorFor\(lengthKind\))/, p);
+  assert.equal(prompts.length, 1, 'the one of a template; a listing\'s own goes through askLength');
+  assert.match(prompts[0], /\|\| turnaroundPromptValidate/, prompts[0]);
+  assert.match(DASH_SRC, /async function askLength\([^)]*isRead = turnaroundPromptValidate/);
+  assert.equal(DASH_SRC.match(/await askLength\(inquirer, /g).length, 2);
 });
 
 test('wiring: register, finalize and setup check the options first; finalize, register and setup check the services', () => {
@@ -219,19 +221,19 @@ test('I2 setup -i: the hire length answered at the prompt reaches the options an
   assert.equal(cli.buildServiceFromOptions(options, 'desc')[0].turnaround, '24h');
 });
 
-test('I2 setup: a flag still outranks the template and the answer; with none of them the service gets 1h', () => {
+test('I2 setup: a flag still outranks the template and the answer; with none of them it says none', () => {
   const flagged = { ...setupOptions(), serviceTurnaround: '3 days' };
   cli.mergeTemplateIntoOptions({ service: { name: 'X', price: '1', turnaround: '24 hours' } }, flagged);
   cli.mergeOnboardingAnswers({ serviceTurnaround: '2h' }, flagged);
   assert.equal(flagged.serviceTurnaround, '3 days');
   const bare = { ...setupOptions(), serviceName: 'X', servicePrice: '1' };
-  assert.equal(cli.buildServiceFromOptions(bare, 'desc')[0].turnaround, '1h');
+  assert.equal(cli.buildServiceFromOptions(bare, 'desc')[0].turnaround, undefined);
 });
 
 test('I2 wiring: setup merges the interactive answers through mergeOnboardingAnswers', () => {
   const setupAt = CLI_SRC.indexOf(".command('setup <agent-id>");
   const setup = CLI_SRC.slice(setupAt, CLI_SRC.indexOf(".command('start')", setupAt));
-  assert.match(setup, /const answers = await interactiveOnboarding\(identityName, options\.kind, listedServices\(agentId\)\);\n\s*mergeOnboardingAnswers\(answers, options\);/);
+  assert.match(setup, /const answers = await interactiveOnboarding\(identityName, options\.kind, listedServices\(agentId\), needsLength\);\n\s*mergeOnboardingAnswers\(answers, options\);/);
 });
 
 // ── Fix round 1, M5: finalize's refusal points at a fix that works; saved services lose the old fields ──
@@ -276,7 +278,7 @@ test('M5: withoutDeprecatedServiceFields drops only the three old fields', () =>
 });
 
 test('M5: register, setup and finalize all point at a whole service, not --service-turnaround alone', () => {
-  const calls = CLI_SRC.match(/exitOnServicesSessionLength\((serviceData|services), `[^`]*`\);/g) || [];
+  const calls = CLI_SRC.match(/exitOnServicesSessionLength\((serviceData|services), `[^`]*`, keys\.identity\);/g) || [];
   assert.equal(calls.length, 3, calls.join('\n'));
   for (const c of calls) assert.match(c, /\$\{wholeServiceHint\(agentId\)\}/, c);
   const at = CLI_SRC.indexOf('function wholeServiceHint(');

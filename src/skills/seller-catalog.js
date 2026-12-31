@@ -6,7 +6,9 @@
  */
 const { CATALOG_MAX_BYTES } = require('@junction41/sovagent-sdk/sovdata');
 const { validateCatalog } = require('../dataset-catalog');
+const { saysNow } = require('../new-form');
 const { readOnChainServices } = require('../onchain-listing');
+const { baseOf } = require('../seller-door');
 const { untrusted } = require('../untrusted');
 const { factsHash, hexOf } = require('./package');
 
@@ -18,7 +20,7 @@ const notTheirs = (why) => ({
 });
 const reasonOf = (e) => untrusted(e.cause?.message ?? e.message ?? e.code, 300);
 
-/** The fingerprints of the catalogs that this VerusID names now: one, or none. Throws where it can't be read. */
+/** What this VerusID says now: `named`, the fingerprints of its catalogs (one, or none), and `at`, where the catalog is, if it says that. Throws where it can't be read. */
 async function namedBy(chain, seller) {
   if (typeof chain.getIdentityNow !== 'function') throw new Error(chain.describe().reason);
   const is = await chain.getIdentityNow(seller);
@@ -27,7 +29,9 @@ async function namedBy(chain, seller) {
   const read = readOnChainServices({ identity: is.identity, content: await chain.getContentNow(seller) ?? undefined });
   // Not its own words: they tell a seller what to do.
   if (!read.ok) throw new Error('its listings can\'t be read');
-  return read.services.filter((s) => String(s.status ?? 'active').trim().toLowerCase() === 'active').map((s) => s.catalog).filter((hash) => typeof hash === 'string');
+  const { endpoints } = is.identity.parent ? saysNow({ identity: is.identity }).says : {};
+  const named = read.services.filter((s) => String(s.status ?? 'active').trim().toLowerCase() === 'active').map((s) => s.catalog).filter((hash) => typeof hash === 'string');
+  return { named, at: endpoints ? baseOf(endpoints.catalog ?? endpoints.program) : null };
 }
 
 /**
@@ -40,10 +44,11 @@ async function namedBy(chain, seller) {
 async function checkSellers({ page, chain, fetchBytes }) {
   const { seller, datasetId, edition, filesSha256, freeAt } = page;
   let named;
-  try { named = await namedBy(chain, seller); } catch (e) { return unsure(`The seller's VerusID couldn't be read: ${reasonOf(e)}.`); }
+  let at;
+  try { ({ named, at } = await namedBy(chain, seller)); } catch (e) { return unsure(`The seller's VerusID couldn't be read: ${reasonOf(e)}.`); }
   if (named.length === 0) return notTheirs('The seller\'s VerusID names no catalog, so by their own word they have no skills.');
   let bytes;
-  try { bytes = await fetchBytes(new URL(`/j41/datasets/${seller}/catalog.json`, freeAt).href, CATALOG_MAX_BYTES); } catch (e) {
+  try { bytes = await fetchBytes(`${at ?? new URL(freeAt).origin}/j41/datasets/${seller}/catalog.json`, CATALOG_MAX_BYTES); } catch (e) {
     return unsure(`The seller's catalog couldn't be fetched: ${reasonOf(e)}.`);
   }
   if (!named.includes(hexOf(bytes))) return unsure('The catalog on the seller\'s computer isn\'t the one that their VerusID names.');

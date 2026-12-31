@@ -23,7 +23,7 @@ const MODEL = { name: 'duskseek', description: 'DeepSeek V4 Pro', serviceType: '
 const OTHER = { name: 'helper', description: 'Another listing', serviceType: 'agent', pricing: [{ currency: 'VRSCTEST', price: '1' }], status: 'active', sovguard: true };
 
 function identityWith(services) {
-  return { identity: { name: 'seller', primaryaddresses: ['RTestOnly'], minimumsignatures: 1,
+  return { identity: { name: 'seller', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', primaryaddresses: ['RTestOnly'], minimumsignatures: 1,
     contentmultimap: { [SERVICES_KEY]: [makeSubDD(SERVICES_KEY, JSON.stringify(services))] } } };
 }
 function readDD(dd) {

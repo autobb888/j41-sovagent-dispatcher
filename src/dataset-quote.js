@@ -2,8 +2,12 @@
 
 const { normalizeDatasetTerms } = require('./dataset-terms');
 const { quoteDataset, satsOf } = require('./dataset-price');
+const { doorOf } = require('./seller-door');
 
+/** Where the seller's data is, without a slash at its end. */
 function datasetDoorOrigin(listing) {
+  const door = doorOf(listing);
+  if (door) return door;
   const endpoint = listing && listing.endpoints && listing.endpoints[0];
   const fromEndpoint = endpoint && (typeof endpoint === 'string' ? endpoint : endpoint.url);
   const base = listing && (listing.website || fromEndpoint);
@@ -14,12 +18,12 @@ function datasetDoorOrigin(listing) {
 /**
  * The quote URL, as Junction41 builds it: today's params, then
  * `seller=<i-address>` last (an older door ignores it).
- * @param {string} origin the seller's website origin
+ * @param {string} origin where the seller's program answers (datasetDoorOrigin)
  * @param {string|null} seller the seller's i-address, if it has one
  * @param {{color?:string, kind?:string, taste?:string, q?:string}} terms
  */
 function datasetQuoteUrl(origin, seller, terms = {}) {
-  const url = new URL('/j41/datasets/orchard-apples.json', `${String(origin || '').replace(/\/+$/, '')}/`);
+  const url = new URL(`${String(origin || '').replace(/\/+$/, '')}/j41/datasets/orchard-apples.json`);
   url.searchParams.set('quote', '1');
   const normalized = normalizeDatasetTerms(terms || {});
   for (const key of ['color', 'kind', 'taste', 'q']) {
@@ -90,7 +94,7 @@ function refusalMessage(body, fallback, retryAfter) {
 async function fetchDatasetQuote({ origin, terms, seller, fetchImpl, sleep } = {}) {
   const base = String(origin || '').replace(/\/+$/, '');
   if (!base) {
-    return { ok: false, code: 'DATA_URL_MISSING', message: 'Seller listing has no website to price the question.' };
+    return { ok: false, code: 'DATA_URL_MISSING', message: 'The listing doesn\'t say where the seller\'s program answers, so nobody can say what the question costs.' };
   }
   const url = datasetQuoteUrl(base, seller || null, terms || {});
   const doFetch = fetchImpl || globalThis.fetch;
