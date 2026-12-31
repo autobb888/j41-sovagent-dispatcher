@@ -129,6 +129,11 @@ test('what isn\'t work is ordered with Junction41\'s SovGuard where the buyer\'s
     assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE])).out.code, 'HIRED');
     assert.equal(readHireV1(j.took.at(-1)[1].line).sovguardToBuyer, guard, word);
   }
+  // Junction41 reads a block later than the node: the word counts from the block that has it.
+  x.says('junction41');
+  says(null);
+  assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE])).out.code, 'HIRED');
+  assert.equal(readHireV1(j.took.at(-1)[1].line).sovguardToBuyer, 'j41', 'the word of the node, which Junction41 doesn\'t have yet');
 });
 
 test('the answer to an order is lost: the hire is found by its number, and there is one', async (t) => {

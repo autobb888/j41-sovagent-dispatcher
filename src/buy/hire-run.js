@@ -320,7 +320,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (!isWork && !isReadableAgain && !options.sovguard) {
       const at = { iAddress: keys.iAddress, network: keys.key.network, client: agent.client, node: ownChain() };
       if (datasetHire && service?.sovguard !== true) await assertKept(at, 'data');
-      else if (await accountWord(at) === 'unreadable') throw new HireError('ACCOUNT_SOVGUARD_UNREADABLE');
+      else {
+        const word = await accountWord(at);
+        if (word === 'unreadable') throw new HireError('ACCOUNT_SOVGUARD_UNREADABLE');
+        if (word === 'junction41') wish.sovguardEnabled = true; // the SDK asks Junction41 alone, which can be a block behind the node
+      }
     }
     const isSealed = Boolean(sealedPlan);
     const waits = sealedPlan?.isListedOnly ? { sovguardWaiting: true } : {}; // their listing says yes for what they sell, and nobody checks what they buy: a person reads it below
