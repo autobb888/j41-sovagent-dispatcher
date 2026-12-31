@@ -1534,7 +1534,7 @@ test('F6b: a self-test that passes clears the remembered failure', async () => {
 // ── F7: every Docker call of a rental start is bounded (a rental starts inside the poll loop) ──
 // [the call, which one of them (true = every one), what it is]
 for (const [call, nth, what] of [
-  ['netInspect', true, 'the network read'], ['create', true, 'the create'], ['putArchive', 1, 'the key copy'], ['putArchive', 2, 'the NVIDIA userspace copy'],
+  ['netInspect', true, 'the network read'], ['create', true, 'the create'], ['putArchive', 1, 'the key copy'], ['putArchive', 2, 'the copy of the host key'], ['putArchive', 3, 'the NVIDIA userspace copy'],
   ['start', true, 'the start'], ['pause', true, 'the self-test pause'], ['inspect', 3, 'the port read after the self-test'], ['remove', true, 'the cleanup remove'],
 ]) {
   test(`F7: a rental start whose Docker "${call}" (${what}) never answers is cut off by the call bound, and the pending lease does not stay live`, async () => {
@@ -1570,11 +1570,11 @@ test('F7: with a network that does not exist yet, a create that never answers is
 });
 test('F7: the resolv.conf copy and the readiness inspect are bounded too (a hung resolv.conf copy does not fail the start); so is the second remove of a paused jail', async () => {
   // resolv.conf is best-effort: cut off, then the start goes on
-  const r = startingRental({ hang: { putArchive: 3 } });
+  const r = startingRental({ hang: { putArchive: 4 } });
   let out = null;
   await captureLogs(async () => { out = await within(GUARD_MS, r.start()); });
   assert.equal(out.lease.state, 'ready');
-  assert.equal(r.calls.filter((c) => c === 'putArchive').length, 3, 'the resolv.conf copy was made (and hung)');
+  assert.equal(r.calls.filter((c) => c === 'putArchive').length, 4, 'the resolv.conf copy was made (and hung)');
   // the readiness loop's inspect (a host with no SSH probe configured)
   const q = startingRental({ hang: { inspect: 4 } });
   q.provider.__probeSsh = null;
@@ -1927,7 +1927,7 @@ test('M1: the NVIDIA copy bound is the time its bytes take at 10 MB/s, at least 
 
 test('M1: a copy slower than the 10 s call bound but inside its own bound does not fail the start', async () => {
   // call bound 80 ms, copy bound 800 ms, the copy takes 250 ms
-  const r = jailHost({ delay: { putArchive: [2, 250] } });
+  const r = jailHost({ delay: { putArchive: [3, 250] } });
   r.provider.cfg.nvidia_copy_timeout_ms = 800;
   let out = null;
   await captureLogs(async () => { out = await r.start(); });

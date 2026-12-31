@@ -21,6 +21,7 @@ RUN apt-get update \
       curl \
       build-essential \
  && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/ssh/ssh_host_* \
  && chmod 755 /usr/local/sbin/gpu-jail-init \
  && useradd --create-home --shell /bin/bash renter \
  && usermod -p '*' renter \
@@ -45,6 +46,6 @@ RUN apt-get update \
 
 EXPOSE 22
 
-# authorized_keys is injected onto the overlay via putArchive (no host bind).
+# authorized_keys and the host key of the hire are injected onto the overlay via putArchive (no host bind).
 # Init umounts Docker's hosts/hostname/resolv binds, then drops SYS_ADMIN.
 CMD ["/usr/local/sbin/gpu-jail-init"]

@@ -17,6 +17,7 @@ for f in /etc/resolv.conf /etc/hosts /etc/hostname; do
   fi
 done
 command -v capsh >/dev/null || { echo 'gpu-jail-init: capsh missing' >&2; exit 1; }
+# Only those that are missing: the ed25519 one was put in for this hire, and the buyer was told it.
 ssh-keygen -A
 # capsh `-- cmd` runs $SHELL cmd (sshd as a script → ENOEXEC). Use -c exec.
 # SETPCAP is required to change the bounding set, then dropped too.

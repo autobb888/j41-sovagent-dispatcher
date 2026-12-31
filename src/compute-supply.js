@@ -624,6 +624,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
       const lease = await provider.acquire(candidate, {
         jobId: opts.jobId,
         interruptible: opts.interruptible,
+        renterKey: opts.renterKey,
       });
       return recordLease(lease, provider, opts.agentId || null, { providerName: opts.providerName, jobId: opts.jobId });
     } finally {
@@ -1018,6 +1019,9 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     }
   }
 
+  /** The key by which this computer answers now, for its buyer (providers/ssh-keys.js). Throws where it can't be told. */
+  const hostKeyOf = (lease) => reconstructProvider(lease).hostKeyOf(leases.get(lease.id) ?? lease);
+
   function getLeases() { return [...leases.values()]; }
   // Round 4 (I-1a): why the lease file could not be read at boot, or null.
   function leaseFileProblem() { return leaseFileUnreadable; }
@@ -1037,7 +1041,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
   return {
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases, leaseFileProblem, bootInputProblem,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease, recordLeaseChecked,
-    releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
+    hostKeyOf, releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
     expiryVerdict, // item 24b: the cleanup's local-expiry teardown asks through it too
   };
 }

@@ -1,50 +1,27 @@
 'use strict';
-const crypto = require('crypto');
 const { ComputeProvider } = require('./base');
+const { HOST_KEY, askHostKey, lineOf, newSshKey, noHostKey } = require('./ssh-keys');
 const { scoreOffers } = require('./vast-offers');
 
-function u32be(n) {
-  const b = Buffer.alloc(4);
-  b.writeUInt32BE(n >>> 0);
-  return b;
-}
-function sshBuf(buf) {
-  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-  return Buffer.concat([u32be(b.length), b]);
+/** A pair for the buyer of a hire from before all of them were sealed. The buyer of a sealed one has their own. */
+function generateRenterSshKeyPair() {
+  const { line, privateKey } = newSshKey('j41-renter');
+  return { publicKey: `${line} j41-renter`, privateKey };
 }
 
-// OpenSSH-format ed25519 pair so Bob can `ssh -i` the sealed privateKey.
-function generateRenterSshKeyPair() {
-  const pair = crypto.generateKeyPairSync('ed25519');
-  const rawPub = pair.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
-  const rawSeed = pair.privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32);
-  const keyType = Buffer.from('ssh-ed25519');
-  const pubBlob = Buffer.concat([sshBuf(keyType), sshBuf(rawPub)]);
-  const publicKey = `ssh-ed25519 ${pubBlob.toString('base64')} j41-renter`;
-  const check = crypto.randomBytes(4);
-  const comment = Buffer.from('j41-renter');
-  const privInner = Buffer.concat([
-    check, check,
-    sshBuf(keyType),
-    sshBuf(rawPub),
-    sshBuf(Buffer.concat([rawSeed, rawPub])),
-    sshBuf(comment),
-  ]);
-  const padLen = (8 - (privInner.length % 8)) % 8;
-  const pad = Buffer.alloc(padLen);
-  for (let i = 0; i < padLen; i++) pad[i] = i + 1;
-  const body = Buffer.concat([
-    Buffer.from('openssh-key-v1\0'),
-    sshBuf(Buffer.from('none')),
-    sshBuf(Buffer.from('none')),
-    sshBuf(Buffer.alloc(0)),
-    u32be(1),
-    sshBuf(pubBlob),
-    sshBuf(Buffer.concat([privInner, pad])),
-  ]);
-  const wrapped = body.toString('base64').match(/.{1,70}/g).join('\n');
-  const privateKey = `-----BEGIN OPENSSH PRIVATE KEY-----\n${wrapped}\n-----END OPENSSH PRIVATE KEY-----\n`;
-  return { publicKey, privateKey };
+/**
+ * What a machine does first when it starts for a sealed hire: the buyer's key is the only one that opens it, and it answers with the host key of this hire. A
+ * second start of the same machine writes the same two. Both lines are made from the bytes of a key, so there is nothing in them that a shell reads.
+ */
+function sealedOnstart({ renterKey, host, existing }) {
+  const own = [
+    `mkdir -p /root/.ssh && echo '${renterKey}' > /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys`,
+    `mkdir -p /etc/ssh && rm -f /etc/ssh/ssh_host_*`,
+    `(umask 077 && printf '%s\\n' ${host.privateKey.trim().split('\n').map((l) => `'${l}'`).join(' ')} > ${HOST_KEY})`,
+    `echo '${host.line} j41-host' > ${HOST_KEY}.pub`,
+    'pkill -HUP -x sshd',
+  ].join('; ');
+  return existing ? `${own}; ${existing}` : own;
 }
 
 function authorizedKeysOnstart(publicKey, existing) {
@@ -136,7 +113,11 @@ class VastProvider extends ComputeProvider {
     // instance interruptible and reclaimable — never for a Cat-1 rental.
     if (interruptible) body.price = candidate.usdPerHour;
     let renterKey = null;
-    if (isRental) {
+    let host = null;
+    if (spec?.renterKey) {
+      host = newSshKey('j41-host');
+      body.onstart = sealedOnstart({ renterKey: lineOf(spec.renterKey), host, existing: body.onstart });
+    } else if (isRental) {
       renterKey = generateRenterSshKeyPair();
       // PUT /asks OpenAPI has no ssh_key field; inject via onstart (existing body)
       // so Bob's pubkey lands in authorized_keys without a new HTTP surface.
@@ -156,6 +137,7 @@ class VastProvider extends ComputeProvider {
       meta: {
         instanceId, askId, interruptible,
         ...(renterKey ? { sshPublicKey: renterKey.publicKey, sshPrivateKey: renterKey.privateKey } : {}),
+        ...(host ? { publicKey: spec.renterKey, hostKey: host.line } : {}),
       },
     };
   }
@@ -179,6 +161,15 @@ class VastProvider extends ComputeProvider {
       if (inst && inst.actual_status === 'running' && inst.ssh_host) {
         const baseUrl = this._baseUrlFor(inst, lease);
         const ssh = { host: inst.ssh_host, port: inst.ssh_port, user: 'root' };
+        if (lease.meta.hostKey) {
+          // The buyer has the key, and no password of the machine goes to anybody. It is ready once it answers with the host key of this hire.
+          const hostKey = await this._hostKeyAt(ssh);
+          if (hostKey === lease.meta.hostKey) return { ...lease, state: 'ready', baseUrl, ssh: { ...ssh, hostKey } };
+          const left = deadline - Date.now();
+          if (left <= 0) return { ...lease, state: 'degraded', ssh: null };
+          await new Promise((r) => setTimeout(r, Math.min(this.cfg.__hostKeyEveryMs ?? 5000, left)));
+          continue;
+        }
         const password = instSshPassword(inst) || (lease.ssh && lease.ssh.password) || (lease.meta && lease.meta.password) || null;
         const privateKey = (lease.meta && lease.meta.sshPrivateKey)
           || (lease.ssh && lease.ssh.privateKey)
@@ -203,6 +194,19 @@ class VastProvider extends ComputeProvider {
       if (remaining <= 0) return { ...lease, state: 'degraded' };
       await new Promise((r) => setTimeout(r, Math.min(5000, remaining)));
     }
+  }
+
+  _hostKeyAt({ host, port }) {
+    return (this.cfg.__askHostKey ?? askHostKey)({ host, port });
+  }
+
+  /** The host key by which the machine of a sealed hire answers now. */
+  async hostKeyOf(lease) {
+    const inst = await this._instance(lease.meta.instanceId);
+    const hostKey = inst?.ssh_host ? await this._hostKeyAt({ host: inst.ssh_host, port: inst.ssh_port }) : null;
+    if (!hostKey) throw noHostKey('the machine doesn\'t answer');
+    if (hostKey !== lease.meta.hostKey) throw noHostKey('it answers with another one than the one of this hire');
+    return hostKey;
   }
 
   async _serviceUp(baseUrl) {

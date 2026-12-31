@@ -27,6 +27,13 @@ test('gpu-jail renter is not a locked shadow account (pubkey must work with UseP
   assert.doesNotMatch(df, /bind-mounted from the host jail dir/);
 });
 
+test('the image has no host key of its own, and a start makes only those that are missing', () => {
+  const df = fs.readFileSync(path.join(__dirname, '../Dockerfile.gpu-jail'), 'utf8');
+  const run = df.slice(df.indexOf('RUN apt-get update'), df.indexOf('EXPOSE'));
+  assert.ok(run.indexOf('rm -f /etc/ssh/ssh_host_*') > run.indexOf('openssh-server'), 'in the same step as the package that makes them: a later one leaves them in the image');
+  assert.match(fs.readFileSync(path.join(__dirname, '../docker/gpu-jail-init.sh'), 'utf8'), /^ssh-keygen -A$/m);
+});
+
 test('gpu-jail-init umounts docker hosts/resolv binds and drops SYS_ADMIN before sshd', () => {
   const init = fs.readFileSync(path.join(__dirname, '../docker/gpu-jail-init.sh'), 'utf8');
   assert.match(init, /umount/);

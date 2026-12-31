@@ -4,6 +4,7 @@ const path = require('path');
 const os = require('os');
 const net = require('net');
 const { ComputeProvider } = require('./base');
+const { HOST_KEY, lineIn, lineOf, newSshKey, noHostKey } = require('./ssh-keys');
 
 function assertTunnelHostname(host) {
   const h = String(host || '').trim().toLowerCase();
@@ -88,13 +89,14 @@ function tarAuthorizedKeysFile(content) {
 
 const RENTER_AUTHORIZED_KEYS = '/home/renter/.ssh/authorized_keys';
 const MAX_SAVED_AUTHORIZED_KEYS_BYTES = 64 * 1024;
+const MAX_HOST_KEY_BYTES = 1024;
 
 // Fix round 3 (C1): the read happens BEFORE the revoke and the file is the renter's, so it is
 // bounded: a hard timeout, and a tar header over the cap (or not a regular file) drops it at once.
 const AUTHORIZED_KEYS_READ_TIMEOUT_MS = 3000;
 
 /**
- * Follow-up 5 / fix round 3 (C1): read the renter's authorized_keys out of the jail (Docker
+ * Follow-up 5 / fix round 3 (C1): read one file out of the jail (Docker
  * archive API: a tar holding the one file). Best-effort and bounded — it never throws and never
  * waits past `timeoutMs`:
  *  - a header whose size is over the cap, or that is not a regular file (a symlink is never
@@ -103,7 +105,8 @@ const AUTHORIZED_KEYS_READ_TIMEOUT_MS = 3000;
  *    destroyed, nothing saved.
  * Returns {content, reason}: the text, or null with why. The content is never logged.
  */
-function readRenterAuthorizedKeys(container, { timeoutMs = AUTHORIZED_KEYS_READ_TIMEOUT_MS } = {}) {
+function readJailFile(container, file, { timeoutMs = AUTHORIZED_KEYS_READ_TIMEOUT_MS, maxBytes } = {}) {
+  const its = path.posix.basename(file);
   if (!container || typeof container.getArchive !== 'function') return Promise.resolve({ content: null, reason: 'container cannot read files' });
   const tar = require('tar-stream');
   const noop = () => {};
@@ -127,26 +130,26 @@ function readRenterAuthorizedKeys(container, { timeoutMs = AUTHORIZED_KEYS_READ_
     };
     const timer = setTimeout(() => finish({ content: null, reason: `read timed out after ${timeoutMs} ms` }), timeoutMs);
     Promise.resolve()
-      .then(() => container.getArchive({ path: RENTER_AUTHORIZED_KEYS }))
+      .then(() => container.getArchive({ path: file }))
       .then((st) => {
         if (settled) { drop(st); return; }
         stream = st;
         extract = tar.extract();
         extract.on('error', (e) => finish({ content: null, reason: `unreadable archive (${e && e.message})` }));
-        extract.on('finish', () => finish({ content: null, reason: 'no authorized_keys entry' }));
+        extract.on('finish', () => finish({ content: null, reason: `no ${its} entry` }));
         extract.on('entry', (hdr, body, next) => {
           body.on('error', noop);
           const name = String(hdr.name || '').replace(/^\.\//, '');
-          if (name !== 'authorized_keys') return finish({ content: null, reason: 'unexpected archive entry' });
-          if (hdr.type !== 'file') return finish({ content: null, reason: `authorized_keys is a ${hdr.type}, not a file` });
-          if (!(Number(hdr.size) <= MAX_SAVED_AUTHORIZED_KEYS_BYTES)) {
-            return finish({ content: null, reason: `authorized_keys is ${hdr.size} bytes, over the ${MAX_SAVED_AUTHORIZED_KEYS_BYTES}-byte cap` });
+          if (name !== its) return finish({ content: null, reason: 'unexpected archive entry' });
+          if (hdr.type !== 'file') return finish({ content: null, reason: `${its} is a ${hdr.type}, not a file` });
+          if (!(Number(hdr.size) <= maxBytes)) {
+            return finish({ content: null, reason: `${its} is ${hdr.size} bytes, over the ${maxBytes}-byte cap` });
           }
           const chunks = [];
           let size = 0;
           body.on('data', (c) => {
             size += c.length;
-            if (size > MAX_SAVED_AUTHORIZED_KEYS_BYTES) finish({ content: null, reason: `authorized_keys is over the ${MAX_SAVED_AUTHORIZED_KEYS_BYTES}-byte cap` });
+            if (size > maxBytes) finish({ content: null, reason: `${its} is over the ${maxBytes}-byte cap` });
             else chunks.push(c);
           });
           body.on('end', () => { finish({ content: Buffer.concat(chunks).toString('utf8'), reason: null }); next(); });
@@ -161,9 +164,21 @@ function readRenterAuthorizedKeys(container, { timeoutMs = AUTHORIZED_KEYS_READ_
       })
       .catch((e) => {
         const status = e && (e.statusCode || e.status);
-        finish({ content: null, reason: status === 404 ? 'no authorized_keys file' : ((e && e.message) || String(e)) });
+        finish({ content: null, reason: status === 404 ? `no ${its} file` : ((e && e.message) || String(e)) });
       });
   });
+}
+
+const readRenterAuthorizedKeys = (container, { timeoutMs } = {}) => readJailFile(container, RENTER_AUTHORIZED_KEYS, { timeoutMs, maxBytes: MAX_SAVED_AUTHORIZED_KEYS_BYTES });
+
+/** The host key of this hire, over the one that the image brought. Before the first start, so sshd never answers with another. */
+function tarHostKey({ line, privateKey }) {
+  const pack = require('tar-stream').pack();
+  const its = path.posix.basename(HOST_KEY);
+  pack.entry({ name: its, mode: 0o600, uid: 0, gid: 0, type: 'file' }, privateKey);
+  pack.entry({ name: `${its}.pub`, mode: 0o644, uid: 0, gid: 0, type: 'file' }, `${line} j41-host\n`);
+  pack.finalize();
+  return pack;
 }
 
 // Task 4c: every Docker call on the payment-hold path (pause, unpause, inspect, the
@@ -363,6 +378,10 @@ async function injectRenterAuthorizedKeys(container, publicKey, bounded = unboun
     throw new Error('HOME_GPU_KEYGEN: container.putArchive required to inject authorized_keys');
   }
   await bounded('injecting authorized_keys', (abortSignal) => container.putArchive(tarAuthorizedKeys(publicKey), { path: '/home/renter/.ssh', abortSignal }));
+}
+
+async function injectHostKey(container, bounded = unbounded) {
+  await bounded('injecting the host key', (abortSignal) => container.putArchive(tarHostKey(newSshKey('j41-host')), { path: path.posix.dirname(HOST_KEY), abortSignal }));
 }
 
 async function injectNvidiaUserspace(container, files, bounded = unbounded) { // bounded: the caller's own (longer) bound
@@ -733,7 +752,9 @@ class HomeGpuProvider extends ComputeProvider {
     }];
   }
 
-  async acquire(candidate) {
+  /** `spec.renterKey`: the line of the buyer's own key, in a sealed hire. Without it a pair is made for them when the computer starts. */
+  async acquire(candidate, spec = {}) {
+    const theirs = spec.renterKey && { publicKey: lineOf(spec.renterKey), isTheirKey: true };
     if (this._busy) {
       throw new Error(`HOME_GPU_BUSY: device_index ${this._deviceIndex()} already leased`);
     }
@@ -759,7 +780,7 @@ class HomeGpuProvider extends ComputeProvider {
       acquiredAt: Date.now(),
       expiresAt: null,
       private: true,
-      meta: { device_index: this.cfg.device_index },
+      meta: { device_index: this.cfg.device_index, ...theirs },
     };
   }
 
@@ -799,9 +820,10 @@ class HomeGpuProvider extends ComputeProvider {
       // Round 4 (I-2): refused here, before anything is made, when this install has no id.
       const labels = jailLabels(lease.id);
       const deviceId = String(this._deviceIndex());
+      const isTheirs = lease.meta?.isTheirKey === true;
       const gen = this.cfg.__generateKeypair || generateRenterKeypair;
-      const pair = gen();
-      if (!pair || !pair.privateKey || !pair.publicKey) {
+      const pair = isTheirs ? { publicKey: lease.meta.publicKey } : gen();
+      if (!pair || !(isTheirs || pair.privateKey) || !pair.publicKey) {
         throw new Error('HOME_GPU_KEYGEN: renter keypair required');
       }
       if (lease.meta) lease.meta.publicKey = pair.publicKey;
@@ -886,6 +908,7 @@ class HomeGpuProvider extends ComputeProvider {
       }
 
       await injectRenterAuthorizedKeys(container, pair.publicKey, bounded);
+      await injectHostKey(container, bounded);
       if (nvidiaFiles.length) {
         const copyMs = this._nvidiaCopyTimeoutMs(nvidiaFiles); // M1: by size, not the 10 s bound
         await injectNvidiaUserspace(container, nvidiaFiles, (what, fn) => boundedDockerCall(what, copyMs, fn));
@@ -912,7 +935,7 @@ class HomeGpuProvider extends ComputeProvider {
         host: hostname,
         port: tunnelPort,
         user: 'renter',
-        privateKey: pair.privateKey,
+        ...(isTheirs ? { hostKey: await this.hostKeyOf(lease) } : { privateKey: pair.privateKey }),
       };
 
       const deadline = Date.now() + timeoutMs;
@@ -936,6 +959,16 @@ class HomeGpuProvider extends ComputeProvider {
       this._unlock(lease);
       throw err;
     }
+  }
+
+  /** The host key that lies in the computer now, as the buyer is told it. */
+  async hostKeyOf(lease) {
+    const id = (lease && lease.meta && lease.meta.containerId) || this._containerId;
+    if (!id) throw noHostKey('there is no computer');
+    const { content, reason } = await readJailFile(this.docker.getContainer(id), `${HOST_KEY}.pub`, { timeoutMs: this._authorizedKeysReadTimeoutMs(), maxBytes: MAX_HOST_KEY_BYTES });
+    const line = lineIn(content);
+    if (!line) throw noHostKey(reason ?? 'what lies there isn\'t one');
+    return line;
   }
 
   // Payment integrity 3.6: a payment hold on a rental reached directly (no edge). Empty the

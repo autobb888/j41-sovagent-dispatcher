@@ -232,9 +232,7 @@ test('waitReady publishes 22/tcp on 127.0.0.1:ssh_tunnel_port, never 0.0.0.0, ne
   const sshDir = path.join(jailDir, 'ssh');
   assert.equal(spec.HostConfig.Binds.some((b) => b.includes(':/workspace')), false);
   assert.deepEqual(spec.HostConfig.Binds, []);
-  assert.equal(docker.archives.length, 2);
-  assert.equal(docker.archives[0].opts.path, '/home/renter/.ssh');
-  assert.equal(docker.archives[1].opts.path, '/etc');
+  assert.deepEqual(docker.archives.map((a) => a.opts.path), ['/home/renter/.ssh', '/etc/ssh', '/etc']);
   assert.ok(spec.HostConfig.MaskedPaths.includes('/proc/cpuinfo'));
   assert.ok(spec.HostConfig.MaskedPaths.includes('/proc/meminfo'));
   assert.ok(spec.HostConfig.MaskedPaths.includes('/proc/mounts'));
@@ -348,10 +346,7 @@ test('waitReady copies nvidia userspace onto the overlay and does not ask the nv
   assert.notEqual(spec.HostConfig.NetworkMode, 'host');
   assert.equal(spec.HostConfig.DeviceRequests, undefined);
   assert.ok(spec.HostConfig.Devices.length >= 1);
-  assert.equal(docker.archives.length, 3);
-  assert.equal(docker.archives[0].opts.path, '/home/renter/.ssh');
-  assert.equal(docker.archives[1].opts.path, '/');
-  assert.equal(docker.archives[2].opts.path, '/etc');
+  assert.deepEqual(docker.archives.map((a) => a.opts.path), ['/home/renter/.ssh', '/etc/ssh', '/', '/etc']);
 });
 
 test('waitReady uses j41-gpu-jail when docker can create the network', async () => {
