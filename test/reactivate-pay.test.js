@@ -1,0 +1,204 @@
+'use strict';
+/**
+ * A hire that stands still, from both sides. The seller's `pause`: only as its own terms allow it. The buyer's `reactivate`: for nothing where going on is
+ * free, else it pays what the hire's terms say, as every payment here is made (hire-payment.js). The commands run against test/helpers/pay-scene.js.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { scene, pays, lies, JOB, BUYER, SELLER, THIEF } = require('./helpers/pay-scene');
+const { paused, TERMS } = require('./helpers/paused-scene');
+const { newBuyer, newJob, offerFacts } = require('./helpers/signed-hire');
+const { REVIEW } = require('./helpers/offers');
+
+const GO_ON = ['reactivate', 'agent-1', JOB];
+
+// ── the buyer goes on ──
+
+test('going on that costs nothing is one word to Junction41, and no payment', async (t) => {
+  for (const terms of [{ ...TERMS, pauseFee: 0 }, { ...TERMS, pauseFee: null }, null]) {
+    const { s, run } = await paused(t, { terms, invoice: null });
+    const { out } = await run(GO_ON);
+    assert.deepEqual([out.ok, out.code, out.status, s.goneOn, s.broadcasts], [true, 'REACTIVATED', 'in_progress', [{}], []], JSON.stringify(out));
+    assert.ok(!s.hits.some((at) => at.endsWith('/reactivation-invoice')));
+  }
+  const cheaper = await paused(t, { invoice: null }); // Junction41 wants nothing for it any more
+  assert.deepEqual([(await cheaper.run(GO_ON)).out.code, cheaper.s.goneOn, cheaper.s.broadcasts], ['REACTIVATED', [{}], []]);
+});
+
+test('going on that costs something is paid once, seller and fee in one transaction, and the spend limits count it', async (t) => {
+  const { s, run, ledger, seller, fee } = await paused(t);
+  const { out } = await run(GO_ON);
+  assert.deepEqual([out.ok, out.code, out.status, out.txid, out.total], [true, 'REACTIVATED', 'in_progress', s.txid, 1.05], JSON.stringify(out));
+  assert.deepEqual(out.outputs, [{ address: seller, amount: 1 }, { address: fee, amount: 0.05 }]);
+  assert.deepEqual(s.goneOn, [{ agentTxid: s.txid, feeTxid: s.txid, reactivationId: 're-1' }]);
+  assert.deepEqual([s.broadcasts.length, ledger().map((l) => l.amount)], [1, [1.05]]);
+  const again = await run(GO_ON);
+  assert.deepEqual([again.out.code, s.broadcasts.length], ['INVALID_STATE', 1], JSON.stringify(again.out));
+});
+
+test('a person is told the sum before anything leaves, and a no leaves it as it is', async (t) => {
+  const { s, run } = await paused(t);
+  const no = await run(GO_ON, { typed: 'n\n' });
+  assert.deepEqual([no.status, s.goneOn, s.broadcasts], [0, [], []]);
+  assert.match(no.stdout, /1\.05/);
+  const yes = await run(GO_ON, { typed: 'y\n' });
+  assert.deepEqual([yes.status, s.broadcasts.length, s.goneOn.length], [0, 1, 1], yes.stdout + yes.stderr);
+});
+
+test('only what the terms of the hire say is paid, whatever Junction41 asks for', async (t) => {
+  const { value: text, ...order } = offerFacts({ ...REVIEW, terms: { pause: { minutes: 45, times: 2, fee: '0.5' } } });
+  const { hire } = newJob({ buyer: newBuyer(), order });
+  const offer = { form: 'offer', ruleVersion: '0', sha256: order.termsHash, text, pauseTimes: 2, pauseMinutes: 45, pauseFee: 1 };
+  for (const w of [await paused(t, { invoice: { amount: 1.5, fee: 0.075 } }), await paused(t, { terms: offer, job: { hire } })]) {
+    for (const more of [[], ['--amount', '9'], ['--force']]) {
+      const { out } = await w.run([...GO_ON, ...more]);
+      assert.deepEqual([out.code, w.s.broadcasts, w.s.goneOn], ['PAY_AMOUNT_DIFFERS', [], []], JSON.stringify(out));
+    }
+    const asked = await w.run(GO_ON, { typed: 'y\n' });
+    assert.deepEqual([asked.status, w.s.broadcasts], [1, []], 'and no person is asked for it either');
+  }
+  // Nothing says what was agreed: a program has to say it, a person sees it.
+  const unread = await paused(t, { terms: { ...offer, text: null }, job: { hire } });
+  assert.equal((await unread.run(GO_ON)).out.code, 'PAY_AMOUNT_UNKNOWN');
+  assert.equal((await unread.run([...GO_ON, '--amount', '0.9'])).out.code, 'PAY_AMOUNT_DIFFERS');
+  assert.deepEqual(unread.s.broadcasts, []);
+  assert.equal((await unread.run([...GO_ON, '--amount', '1'])).out.ok, true);
+
+  // By its terms going on is free, and Junction41 wants money for it.
+  const free = await paused(t, { terms: { ...TERMS, pauseFee: 0 } });
+  const { out } = await free.run(GO_ON);
+  assert.deepEqual([out.code, free.s.broadcasts], ['PAY_AMOUNT_DIFFERS', []], JSON.stringify(out));
+
+  const fee = await paused(t, { invoice: { fee: 0.9 } });
+  assert.deepEqual([(await fee.run(GO_ON)).out.code, fee.s.broadcasts], ['REACTIVATION_BAD_INVOICE', []]);
+});
+
+test('it is paid to the seller that the hire was ordered from, and to nobody else', async (t) => {
+  const other = await paused(t);
+  const address = lies(other.s);
+  const { out } = await other.run(GO_ON);
+  assert.deepEqual([out.ok, ...[SELLER, address].map((to) => pays(other.s.broadcasts[0], to))], [true, true, false], JSON.stringify(out));
+  const thief = await paused(t);
+  lies(thief.s, { asSeller: true });
+  for (const more of [[], ['--seller', THIEF]]) assert.deepEqual([(await thief.run([...GO_ON, ...more])).out.code, thief.s.broadcasts], ['PAY_SELLER_DIFFERS', []]);
+  const fee = await paused(t);
+  assert.deepEqual([(await fee.run(GO_ON, { env: { J41_PLATFORM_FEE_ADDRESS: SELLER } })).out.code, fee.s.broadcasts], ['PAY_FEE_ADDRESS', []]);
+});
+
+test('one part that is paid already isn\'t paid again, and where both are, nothing is', async (t) => {
+  const half = await paused(t, { invoice: { legsRecorded: { agent: true, fee: false } } });
+  const { out } = await half.run(GO_ON);
+  assert.deepEqual([out.ok, out.outputs, half.s.goneOn], [true, [{ address: half.fee, amount: 0.05 }], [{ feeTxid: half.s.txid, reactivationId: 're-1' }]], JSON.stringify(out));
+  const both = await paused(t, { invoice: { legsRecorded: { agent: true, fee: true } } });
+  const r = await both.run(GO_ON);
+  assert.deepEqual([r.out.code, r.out.retryable, both.s.broadcasts], ['REACTIVATION_AWAITING_CONFIRMATION', true, []], JSON.stringify(r.out));
+});
+
+test('a payment that waits for its block is said as that: paid, and the hire goes on by itself', async (t) => {
+  const { s, run } = await paused(t, { isLate: true });
+  const { out } = await run(GO_ON);
+  assert.deepEqual([out.ok, out.code, out.status, s.broadcasts.length], [true, 'REACTIVATION_PAID', 'paused', 1], JSON.stringify(out));
+  assert.equal((await run(GO_ON)).out.code, 'REACTIVATION_AWAITING_CONFIRMATION');
+  const w = await paused(t, { isLate: true });
+  const { stdout } = await w.run(GO_ON, { typed: 'y\n' });
+  assert.match(stdout, /paid/);
+  assert.match(stdout, /goes on by itself/);
+});
+
+test('a run that was cut off in its payment: the next one finishes that one, and pays nothing twice', async (t) => {
+  const cut = await paused(t);
+  await cut.run(GO_ON, { kill: true });
+  assert.deepEqual([cut.s.broadcasts.length, cut.s.goneOn], [1, []]);
+  cut.s.network.add(cut.s.txid);
+  const { out } = await cut.run(GO_ON);
+  assert.deepEqual([out.ok, out.resumed, new Set(cut.s.broadcasts).size, cut.s.goneOn.length], [true, true, 1, 1], JSON.stringify(out));
+
+  const told = await paused(t); // it was reported, and nobody heard that
+  await told.run(GO_ON, { deaf: true });
+  const next = await told.run(GO_ON);
+  assert.deepEqual([next.out.ok, next.out.resumed, told.s.broadcasts.length], [true, true, 1], JSON.stringify(next.out));
+
+  const lost = await paused(t, { onBroadcast: 'lost' }); // nobody knows whether it left
+  const first = await lost.run(GO_ON);
+  assert.deepEqual([first.out.ok, first.out.code], [false, 'PAY_UNKNOWN'], JSON.stringify(first.out));
+  for (const more of [[], ['--force'], ['--pay-again']]) assert.notEqual((await lost.run([...GO_ON, ...more])).out.ok, true);
+  assert.equal(new Set(lost.s.broadcasts).size, 1, 'the same one at most, which cannot pay twice');
+});
+
+test('the spend limits hold for it where nobody watches', async (t) => {
+  const { s, run, home } = await paused(t);
+  const dir = path.join(home, '.j41', 'dispatcher');
+  fs.writeFileSync(path.join(dir, 'send-history.json'), JSON.stringify({ perJob: { [`payment:${JOB}`]: [{ timestamp: Date.now(), amount: 2 }] }, global: [] })); // this hire was paid just now
+  const { out } = await run(GO_ON);
+  assert.deepEqual([out.code, out.retryable, s.broadcasts, s.goneOn], ['SPEND_DENIED', true, [], []], JSON.stringify(out));
+});
+
+test('a hire that isn\'t paused, one that waits for its own payment, and one of somebody else', async (t) => {
+  const w = await paused(t, { job: { status: 'delivered' } });
+  const { out } = await w.run(GO_ON);
+  assert.equal(out.code, 'INVALID_STATE');
+  assert.match(out.message, /isn't paused/);
+  const held = await paused(t, { job: { pauseReason: 'PAYMENT_NOT_MINED' } });
+  assert.deepEqual([(await held.run(GO_ON)).out.code, held.s.broadcasts], ['PAYMENT_HOLD', []]);
+  const other = await paused(t, { job: { buyerVerusId: SELLER } });
+  assert.deepEqual([(await other.run(GO_ON)).out.code, other.s.broadcasts], ['PAY_NOT_BUYER', []]);
+});
+
+// ── the seller pauses ──
+
+const PAUSE = ['pause', 'agent-1', JOB];
+/** A hire that this computer's sovagent works on. `no`: how Junction41 refuses to pause it. */
+async function working(t, { terms = TERMS, no = null, job = {} } = {}) {
+  const w = await scene(t);
+  Object.assign(w.s.job, { status: 'in_progress', sellerVerusId: BUYER, buyerVerusId: SELLER, pauseCount: 0, terms, ...job });
+  w.s.answers = ({ at, send }) => {
+    if (at !== `POST /v1/jobs/${JOB}/pause`) return false;
+    if (no) send(no[0], { error: { code: no[1], message: no[2] } });
+    else { w.s.job = { ...w.s.job, status: 'paused' }; send(200, { data: { status: 'paused' } }); }
+    return true;
+  };
+  const isAsked = () => w.s.hits.includes(`POST /v1/jobs/${JOB}/pause`);
+  return { ...w, isAsked, says: async (typed, ...more) => { const r = await w.run([...PAUSE, ...more], { typed }); return { ...r, all: r.stdout + r.stderr }; } };
+}
+
+test('a seller pauses a hire as its terms allow it: they see how often, how long, and what it costs the buyer to go on', async (t) => {
+  const w = await working(t, { job: { pauseCount: 1 } });
+  const no = await w.says('n\n');
+  assert.deepEqual([no.status, w.isAsked()], [0, false], no.all);
+  assert.match(no.all, /2 times, for at most 45 minutes each\. It was paused once so far\./);
+  assert.match(no.all, /costs them 1 VRSCTEST/);
+  assert.match(no.all, /ends in a dispute/);
+  const yes = await w.says('y\n');
+  assert.deepEqual([yes.status, w.s.job.status], [0, 'paused'], yes.all);
+  assert.match(yes.all, /✅ Job .* is paused/);
+
+  const free = await working(t, { terms: { ...TERMS, pauseTimes: 1, pauseFee: 0 } });
+  const all = (await free.says('', '--yes')).all;
+  assert.match(all, /once, for at most 45 minutes\./);
+  assert.match(all, /costs them nothing/);
+  assert.equal(free.s.job.status, 'paused');
+});
+
+test('a hire that can\'t be paused by its terms, or not any more, isn\'t asked for, and says why', async (t) => {
+  for (const [is, why] of [
+    [{ terms: { ...TERMS, pauseTimes: 0 } }, /can't be paused: its listing didn't say so when it was hired/],
+    [{ job: { pauseCount: 2 } }, /used up/],
+    [{ job: { status: 'delivered' } }, /it is delivered/],
+    [{ job: { sellerVerusId: THIEF } }, /isn't a hire of/],
+    [{ job: { serviceType: 'gpu-rental' } }, /computer can't be paused/],
+  ]) {
+    const w = await working(t, is);
+    const r = await w.says('y\n');
+    assert.deepEqual([r.status, w.isAsked()], [1, false], r.all);
+    assert.match(r.all, why);
+    assert.match(r.all, /Nothing was changed/);
+  }
+});
+
+test('what Junction41 says against a pause is said in its own words', async (t) => {
+  const w = await working(t, { no: [400, 'TOO_EARLY', 'Job must be in progress for at least 60 seconds before pausing'] });
+  const r = await w.says('', '--yes');
+  assert.deepEqual([r.status, /at least 60 seconds/.test(r.all), /✅ Job/.test(r.all)], [1, true, false], r.all);
+});

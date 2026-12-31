@@ -200,8 +200,9 @@ test('set: a pause is only what the seller says of it, and it needs how long and
   assert.deepEqual(chain.offers()['code-review'].terms.pause, { minutes: 60, times: 2, fee: '0.1' });
   await run(chain, 'set', 'code-review', { pauseTimes: '3', pauseFee: 'rule' });
   assert.deepEqual(chain.offers()['code-review'].terms.pause, { minutes: 60, times: 3 }, 'one alone changes that one, and no fee is said any more');
-  await run(chain, 'set', 'small-box', { pause: '10080', pauseTimes: '10' });
-  assert.deepEqual(chain.offers()['small-box'].terms.pause, { minutes: 10080, times: 10 });
+  await run(chain, 'set', 'code-review', { pause: '10080', pauseTimes: '10' });
+  assert.deepEqual(chain.offers()['code-review'].terms.pause, { minutes: 10080, times: 10 });
+  assert.match(await wrong('small-box', { pause: '60', pauseTimes: '2' }), /^A computer can't be paused from this program/, 'nobody could keep that promise from here');
   await run(chain, 'set', 'code-review', { pause: 'rule' });
   assert.equal(chain.offers()['code-review'].terms?.pause, undefined);
 });

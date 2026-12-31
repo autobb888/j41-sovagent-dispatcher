@@ -44,6 +44,12 @@ const isItsText = (hex, hash) => typeof hex === 'string' && /^(?:[0-9a-f]{2})+$/
 /** What is noted of the offer, if anything is: a job with an id that no note can have has none. */
 const notedOffer = (dir, jobId) => { try { return partyOf(dir, 'taken', jobId)?.offer; } catch { return undefined; } };
 
+/** The offer that a hire was ordered on, as notedOffer gives it, {} where its text isn't to be had, and null for a hire of a listing of before. */
+function orderedOffer(dir, jobId, job) {
+  const noted = notedOffer(dir, jobId);
+  return noted?.text ? noted : offerOrdered(orderTextOf(job), job?.terms?.text) ?? noted ?? (job?.terms?.form === 'offer' ? {} : null); // a list shows no order
+}
+
 /** For how many tokens of work this hire's payment is, as its offer says it for its price, or null. Who pays more than the price gets as many more. */
 function tokensFor(offer, job) {
   const said = (offer ? offer.agent?.tokens : job?.terms?.tokens) || null;
@@ -66,8 +72,7 @@ function tokensFor(offer, job) {
 function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
   // What Junction41 told the buyer at the hire. What the listing says by now counts only where it says nothing of the hire at all.
   const agreed = (job?.terms ? job.terms.extensionPercent : markup) ?? 0;
-  const noted = notedOffer(dir, jobId);
-  const ordered = noted?.text ? noted : offerOrdered(orderTextOf(job), job?.terms?.text) ?? noted ?? (job?.terms?.form === 'offer' ? {} : null); // a list shows no order
+  const ordered = orderedOffer(dir, jobId, job);
   if (ordered) {
     const offer = ordered.text ? readOffer(ordered.text).offer : null;
     const its = offer && termsOf(offer, silent);
@@ -76,6 +81,21 @@ function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
   }
   const isOfToday = (job?.terms?.ruleVersion ?? FIRST_EDITION) === FIRST_EDITION;
   return { isOffer: false, refundPercent: (isOfToday ? policy?.systemCrashRefund : null) ?? 100, promised: null, disputePolicy: policy, agentMarkup: agreed, tokens: null };
+}
+
+/**
+ * How often this hire can stand still, for how many minutes at most, and what going on costs its buyer: as the offer says that was ordered, else as
+ * Junction41 noted it at the hire. A null is a number that nobody noted. `isAsOrdered` is false where the numbers aren't sure: the text of the offer that was
+ * ordered isn't to be had, or nobody noted anything.
+ */
+function pauseOfHire({ dir, jobId, job }) {
+  const ordered = orderedOffer(dir, jobId, job);
+  if (ordered?.text) {
+    const its = termsOf(readOffer(ordered.text).offer, silent).pause?.value;
+    return { times: its?.times ?? 0, minutes: its?.minutes ?? null, fee: Number(its?.fee ?? 0), isAsOrdered: true };
+  }
+  const { pauseTimes: times = null, pauseMinutes: minutes = null, pauseFee: fee = null } = job?.terms ?? {};
+  return { times, minutes, fee, isAsOrdered: !ordered && fee !== null };
 }
 
 /** What one buyer may use of a model at a time, in this hire: as the offer says that was ordered, whatever it says by now. Undefined where no offer is noted. */
@@ -134,4 +154,4 @@ function policyOf(identityData, agentDir, network) {
   return kept ? JSON.parse(kept).disputePolicy : null;
 }
 
-module.exports = { keepPolicyBefore, leastForOwn, limitsOfHire, offerOrdered, policyOf, shareToGive, termsOfHire };
+module.exports = { keepPolicyBefore, leastForOwn, limitsOfHire, offerOrdered, pauseOfHire, policyOf, shareToGive, termsOfHire };

@@ -137,16 +137,16 @@ async function readReworkExtension(client, jobId, extensionId) {
 
 /**
  * The outputs for these parts of the invoice {amount, fee}, or { ok: false, … } when it can't be right: the fee must be what
- * the platform checks (amount × its rate, 1% tolerance) and never above the amount.
+ * the platform checks (amount × its rate, 1% tolerance) and never above the amount. `what`, `code`: how a refusal names it.
  */
-function invoiceOutputs(job, invoice, legs) {
-  const bad = (message) => fail('REWORK_BAD_INVOICE', `${message} Nothing was sent.`);
+function invoiceOutputs(job, invoice, legs, { what = 'The rework\'s invoice', code = 'REWORK_BAD_INVOICE' } = {}) {
+  const bad = (message) => fail(code, `${message} Nothing was sent.`);
   const amount = Number(invoice.amount);
   const fee = Number(invoice.fee);
-  if (!Number.isFinite(amount) || amount <= 0) return bad(`The rework's invoice names an amount that can't be read (${invoice.amount}).`);
+  if (!Number.isFinite(amount) || amount <= 0) return bad(`${what} names an amount that can't be read (${invoice.amount}).`);
   const expectedFee = round8(amount * feeRateOf(job));
   if (!Number.isFinite(fee) || fee <= 0 || isFeeTooHigh(fee, amount) || fee < expectedFee * 0.99) {
-    return bad(`The rework's invoice names a fee that can't be right (${invoice.fee} for ${amount}; it should be ${expectedFee}).`);
+    return bad(`${what} names a fee that can't be right (${invoice.fee} for ${amount}; it should be ${expectedFee}).`);
   }
   const { address, platformFeeAddress } = job.payment || {};
   if (legs.agent && !isVerusAddr(address)) return bad(`The job names no valid address of the seller (${address}).`);
@@ -272,4 +272,4 @@ async function runBuyerPayRework({
   } catch (e) { return thrown(e, id, 'Nothing was sent: '); }
 }
 
-module.exports = { reworkQuote, gateRework, runBuyerPayRework, readReworkExtension, DEFAULT_FEE_RATE, REWORK_PAYMENT_HOURS };
+module.exports = { reworkQuote, gateRework, invoiceOutputs, runBuyerPayRework, readReworkExtension, DEFAULT_FEE_RATE, REWORK_PAYMENT_HOURS };

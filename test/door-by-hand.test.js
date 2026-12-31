@@ -9,7 +9,7 @@ const path = require('node:path');
 const { createDoor } = require('../src/door');
 const { createWork } = require('../src/door/work');
 const { createRuleSpend } = require('../src/harness-buylist');
-const { extensionNotes, paidOnTop, reworkNotes } = require('../src/hire-payment');
+const { extensionNotes, paidOnTop, reactivationNotes, reworkNotes } = require('../src/hire-payment');
 const { answerDispute } = require('../src/sealed-hires/disputes');
 const { createDoorScene, once } = require('./helpers/door-scene');
 
@@ -87,8 +87,10 @@ test('of the notes only those of a payment that went out count, each with what i
   note(reworks, 'r6.json', '{');
   note(reworks, 'r1.before-1.json.1.tmp', { txid: tx('e'), reportedAt: 1 });
   note(times, 'e1.json', { txid: tx('f'), reportedAt: 1, amount: 0.525 });
+  note(reactivationNotes(dir, JOB), 'p1.json', { txid: tx('7'), reportedAt: 1, amount: 1.05 });
   note(dir, `${JOB}.json`, { txid: tx('9'), reportedAt: 1, amount: 1.05 }); // the price itself
-  assert.deepEqual(paidOnTop({ dir, jobId: JOB }).map((is) => [is.what, is.txid[0], is.amount, is.at]), [['more', 'f', 0.525, 1_766_000_000_000], ['rework', 'a', 0.2625, 1_766_000_000_000], ['rework', 'b', 0.2625, 1_766_000_000_000]]);
+  assert.deepEqual(paidOnTop({ dir, jobId: JOB }).map((is) => [is.what, is.txid[0], is.amount, is.at]), [['more', 'f', 0.525, 1_766_000_000_000], ['rework', 'a', 0.2625, 1_766_000_000_000], ['rework', 'b', 0.2625, 1_766_000_000_000],
+    ['reactivation', '7', 1.05, 1_766_000_000_000]]);
 });
 
 /** One look at a hire in progress, with these payments on this computer. */

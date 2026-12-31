@@ -13,8 +13,8 @@
  * after all, that one is the payment. Only the owner's word (`mayPayTwice`) sends one that spends none of them.
  *
  * A note of an older program has no transaction: that one waits for the owner (--pay-again after two hours, or --txid). One
- * process pays a job at a time, and one payment leaves a wallet at a time. Extensions and reworks use it too (buyer-extend.js,
- * buyer-rework.js). The contract buyer does the same in its own store.
+ * process pays a job at a time, and one payment leaves a wallet at a time. Extensions, reworks and going on after a pause use it
+ * too (buyer-extend.js, buyer-rework.js, buyer-reactivate.js). The contract buyer does the same in its own store.
  *
  * What 2.38.0 had on file for a job is taken over into a note first, whichever function is asked (older-payments.js).
  *
@@ -55,10 +55,12 @@ const noteFile = (dir, id) => path.join(dir, `${asId(id)}.json`);
 const extensionNotes = (dir, jobId) => path.join(dir, `extensions-${asId(jobId)}`);
 /** And for those of its reworks. Both are named after the extension that Junction41 made for it. */
 const reworkNotes = (dir, jobId) => path.join(dir, `rework-${asId(jobId)}`);
-const OF_ONE_JOB = /^(?:extensions|rework)-/;
+/** And for what going on after a pause cost, each named after its invoice. */
+const reactivationNotes = (dir, jobId) => path.join(dir, `reactivation-${asId(jobId)}`);
+const OF_ONE_JOB = /^(?:extensions|rework|reactivation)-/;
 /** The payments folder that this one is in, or is. */
 const rootOf = (dir) => (OF_ONE_JOB.test(path.basename(dir)) ? path.dirname(dir) : dir);
-const kindOf = (dir) => ({ extensions: 'extension', rework: 'rework' })[(OF_ONE_JOB.exec(path.basename(dir)) || [''])[0].slice(0, -1)] || 'job';
+const kindOf = (dir) => ({ extensions: 'extension', rework: 'rework', reactivation: 'reactivation' })[(OF_ONE_JOB.exec(path.basename(dir)) || [''])[0].slice(0, -1)] || 'job';
 /** The job that a payment is for. */
 const jobOf = ({ dir, jobId }) => (OF_ONE_JOB.test(path.basename(dir)) ? path.basename(dir).replace(OF_ONE_JOB, '') : jobId);
 
@@ -292,7 +294,8 @@ async function takeOlder(p) {
 /** Junction41's answers that say: this transaction is a payment of something else. */
 const NOT_THIS = new Set(['SENDER_MISMATCH', 'TXID_ALREADY_USED', 'TX_PREDATES_JOB']);
 /** And every other answer that stays the same when it is asked again: too little, or nothing to pay any more. */
-const REFUSED = new Set([...NOT_THIS, 'INVALID_PAYMENT', 'INSUFFICIENT_PAYMENT', 'INSUFFICIENT_FEE', 'JOB_NOT_PAYABLE', 'EXTENSION_NOT_PAYABLE', 'LEG_ALREADY_RECORDED']);
+const REFUSED = new Set([...NOT_THIS, 'INVALID_PAYMENT', 'INSUFFICIENT_PAYMENT', 'INSUFFICIENT_FEE', 'JOB_NOT_PAYABLE', 'EXTENSION_NOT_PAYABLE', 'LEG_ALREADY_RECORDED',
+  'REACTIVATION_NOT_PAYABLE', 'REACTIVATION_INVOICE_NOT_OPEN']);
 
 /** Between two reports of the same transaction: this long, and then twice this long. */
 const REPORT_AGAIN_MS = process.env.NODE_ENV === 'test' ? 0 : 2000;
@@ -596,11 +599,11 @@ async function paymentOnFile(p) {
 }
 
 /**
- * What this computer paid for a job on top of its price, for more time and for reworks, whichever command or program did it: [{what, txid, amount, at}].
+ * What this computer paid for a job on top of its price, for more time, for reworks and for going on after a pause, whichever command or program did it: [{what, txid, amount, at}].
  * Only payments that went out for certain: Junction41 has them, or refused them.
  */
 function paidOnTop({ dir, jobId }) {
-  return [['more', extensionNotes(dir, jobId)], ['rework', reworkNotes(dir, jobId)]].flatMap(([what, folder]) => namesIn(folder).filter((f) => NOTE.test(f))
+  return [['more', extensionNotes(dir, jobId)], ['rework', reworkNotes(dir, jobId)], ['reactivation', reactivationNotes(dir, jobId)]].flatMap(([what, folder]) => namesIn(folder).filter((f) => NOTE.test(f))
     .map((f) => readNote(path.join(folder, f)))
     .filter((note) => note.txid && (note.reportedAt || note.refused) && !isDead(note))
     .map(({ txid, amount, at }) => ({ what, txid, amount, at })));
@@ -848,4 +851,4 @@ async function send(p, file, replaces) {
   return { unsaved, note: after };
 }
 
-module.exports = { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, paidOnTop, noteOfPayment, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, isTracked, besides, othersOf };
+module.exports = { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, paidOnTop, noteOfPayment, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, reactivationNotes, isTracked, besides, othersOf };

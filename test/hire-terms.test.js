@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { silent } = require('../src/junction41-rules');
-const { keepPolicyBefore, leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire } = require('../src/hire-terms');
+const { keepPolicyBefore, leastForOwn, limitsOfHire, pauseOfHire, policyOf, shareToGive, termsOfHire } = require('../src/hire-terms');
 const { keepBuyer } = require('../src/refund-payee');
 const { partyOf } = require('../src/job-parties');
 const { textAdditions } = require('../src/onchain-listing');
@@ -269,4 +269,24 @@ test('the limits of a model: a hire has the ones of the offer that was ordered, 
     assert.deepEqual(limitsOfHire(dir, id), limits ?? {}, id);
   }
   assert.deepEqual([limitsOfHire(dir, 'm-3'), limitsOfHire(dir, undefined), limitsOfHire(dir, '../x')], [undefined, undefined, undefined], 'then the listing says it');
+});
+
+test('how often a hire can stand still, for how long and what going on costs: by the offer that was ordered, else as Junction41 noted it at the hire', (t) => {
+  const dir = folder(t);
+  const said = hireOf(offerWith({ pause: { minutes: 90, times: 2, fee: '0.5' } }));
+  said.terms = { ...said.terms, pauseTimes: 9, pauseMinutes: 9, pauseFee: 9 };
+  assert.deepEqual(pauseOfHire({ dir, jobId: said.id, job: said }), { times: 2, minutes: 90, fee: 0.5, isAsOrdered: true });
+  const free = hireOf(offerWith({ pause: { minutes: 90, times: 2 } }));
+  assert.equal(pauseOfHire({ dir, jobId: free.id, job: free }).fee, 0);
+  const none = hireOf(offerWith(null));
+  assert.deepEqual(pauseOfHire({ dir, jobId: none.id, job: none }), { times: 0, minutes: null, fee: 0, isAsOrdered: true }, 'not said: it can\'t be paused');
+
+  const other = { ...said, terms: { ...said.terms, text: writeOffer(offerWith(null)) } };
+  assert.deepEqual(pauseOfHire({ dir, jobId: other.id, job: other }), { times: 9, minutes: 9, fee: 9, isAsOrdered: false }, 'its text isn\'t the one of the order');
+  keepBuyer(dir, said);
+  assert.equal(pauseOfHire({ dir, jobId: other.id, job: other }).fee, 0.5, 'the one that was ordered is noted here');
+
+  const before = newJob({ buyer, terms: { form: 'entry', ruleVersion: '0', sha256: null, text: null, pauseTimes: 3, pauseMinutes: 30, pauseFee: 0.2 } });
+  assert.deepEqual(pauseOfHire({ dir, jobId: 'job-2', job: before }), { times: 3, minutes: 30, fee: 0.2, isAsOrdered: true });
+  assert.deepEqual(pauseOfHire({ dir, jobId: 'job-2', job: newJob({ buyer, terms: undefined }) }), { times: null, minutes: null, fee: null, isAsOrdered: false }, 'nobody noted it');
 });

@@ -86,7 +86,7 @@ async function deliverDatasetNotice(state, agent, agentInfo, job) {
   return 'delivered';
 }
 const { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, paidByNow } = require('./hire-pay');
-const { payJobOnce, resumeJobPayment, paymentOnFile, paidOnTop, attemptsOf, extensionNotes, reworkNotes, besides, othersOf } = require('./hire-payment');
+const { payJobOnce, resumeJobPayment, paymentOnFile, paidOnTop, attemptsOf, extensionNotes, reworkNotes, reactivationNotes, besides, othersOf } = require('./hire-payment');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
 const AMOUNT_OPTION = 'What you agreed to pay for this job, without the fee. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 asks for more';
@@ -3356,6 +3356,45 @@ program
       if (isOwedBack(job) || isOwedBack(after)) console.log(`   It was paid already, so you owe that back: ${OWED}.`);
     } catch (e) {
       no(untrusted(e.code ?? 'DECLINE_FAILED', 60), untrusted(e.message, 500));
+    }
+  });
+
+program
+  .command('pause <agent-id> <job-id>')
+  .description('Let a hire that a sovagent works on stand still, as often and as long as its terms allow it. Only the buyer can go on with it, for the fee that the terms name.')
+  .option('-y, --yes', 'Skip confirmation prompt')
+  .action(async (agentId, jobId, options) => {
+    await ensureKeystoreUnlockedIfEncrypted();
+    ensureDirs();
+    const keys = loadAgentKeys(agentId);
+    if (!keys?.iAddress) {
+      console.error(`❌ ${keys ? `${agentId} has no VerusID yet` : `Agent ${agentId} not found`}. Nothing was changed.`);
+      process.exit(1);
+    }
+    try {
+      const agent = sessionOf(keys);
+      await agent.authenticate();
+      const { pauseOfHire } = require('./hire-terms');
+      const is = await require('./hire-pause').runSellerPause({
+        client: agent.client,
+        me: keys.iAddress,
+        agentId,
+        jobId,
+        coin: NATIVE_COIN,
+        pauseOf: (job) => pauseOfHire({ dir: DISPATCHER_DIR, jobId, job }),
+        isComputer: (job) => require('./buyer-extend').jobIsGpuRental(job, agent.client),
+        confirm: async (lines) => {
+          for (const line of lines) console.log(line);
+          if (options.yes) return true;
+          return askYes('Pause it? (y/N) ', { undone: 'nothing was changed' });
+        },
+      });
+      if (!is.ok) throw Object.assign(new Error(is.message), { code: is.code });
+      console.log(is.cancelled ? 'Cancelled.' : `✅ Job ${jobId} is paused. Its buyer is told by Junction41, and goes on with: j41-dispatcher reactivate <buyer> ${jobId}, or on the website.`);
+      process.exit(0);
+    } catch (e) {
+      console.error(`❌ ${e.message}`);
+      process.exit(1);
     }
   });
 
@@ -10975,45 +11014,80 @@ program
     process.exit(safe.ok ? 0 : 1);
   });
 
-// One note to the seller, the platform fee, and the job tag. Off unless the API
-// advertises jobs.shielded-hire-v1. Broadcast is lightwalletd, not /v1/tx/broadcast.
 program
   .command('reactivate <buyer-agent-id> <job-id>')
-  .description('Buyer resumes a paused hire. A zero reactivation fee sends no payment.')
-  .option('--yes', 'Skip confirmation')
+  .description('Go on with a hire that its seller has paused. Where the terms of the hire say that this costs something, it is paid from your wallet, and you see the sum first.')
+  .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--pay-again', 'Send a new payment once an earlier one for this can never go through any more. Without it the command says from when on')
+  .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
+  .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
+  .option('--seller <name or i-address>', SELLER_OPTION)
+  .option('--amount <coins>', 'The most that you want to pay for it, without the fee of Junction41. Needed with --yes or --json only where the terms of the hire can\'t be read')
+  .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REACTIVATE_FAILED', async (at, buyerAgentId, jobId, options) => {
     at.jobId = jobId;
-    if (options.json && !options.yes) {
-      emitBuyerJson({ ok: false, code: 'JSON_REQUIRES_YES', message: '--json requires --yes.' });
-      process.exit(1);
-    }
-    if (!/^[0-9a-f-]{36}$/i.test(String(jobId || ''))) {
-      if (options.json) emitBuyerJson({ ok: false, code: 'REACTIVATE_JOB', message: 'Job id is not a uuid.' });
-      else console.error('REACTIVATE_JOB');
-      process.exit(1);
-    }
+    const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
+    const say = (line) => { if (!options.json) console.log(line); };
+    if (options.txid !== undefined && !isTxid(options.txid)) fail('BAD_TXID', '--txid must be a transaction id (64 hex characters).');
+    if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
+    if (!/^[0-9a-f-]{36}$/i.test(String(jobId || ''))) fail('REACTIVATE_JOB', 'Job id is not a uuid.');
     await ensureKeystoreUnlockedIfEncrypted();
-    const { agent } = await loadBuyerSession(buyerAgentId, options);
-    try {
-      const body = await agent.client.request('POST', `/v1/jobs/${encodeURIComponent(jobId)}/reactivate`, {});
-      const data = body && body.data ? body.data : body;
-      const status = data && data.status ? data.status : 'in_progress';
-      if (options.json) emitBuyerJson({ ok: true, code: 'REACTIVATED', jobId, status });
-      else console.log(status);
-      process.exit(0);
-    } catch (error) {
-      const code = error && error.code ? error.code : 'REACTIVATE_FAILED';
-      const message = (error && error.message) || code;
-      if (options.json) emitBuyerJson({ ok: false, code, message, jobId });
-      else {
-        console.error(code);
-        if (error && error.message) console.error(error.message);
-      }
-      process.exit(1);
+    const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+    const { pauseOfHire } = require('./hire-terms');
+    const about = accountWarnings().aboutSeller(say);
+    const result = await require('./buyer-reactivate').runBuyerReactivate({
+      client: agent.client,
+      payingClient: async () => {
+        const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+        return sealed ? sealed.buyer.paying(needKeys(sealed)) : agent.client;
+      },
+      node: ownNode(agent.client),
+      agent,
+      keys,
+      jobId,
+      buyerAgentId,
+      yes: !!options.yes,
+      autonomous: isUnwatched(options),
+      payAgain: !!options.payAgain,
+      mayPayTwice: !!options.riskPayingTwice,
+      force: !!options.force,
+      txid: options.txid,
+      most: options.amount,
+      pauseOf: (job) => pauseOfHire({ dir: DISPATCHER_DIR, jobId, job }),
+      mayPay: () => (IS_MAINNET && options.yes && !process.stdin.isTTY && process.env.J41_HEADLESS_MAINNET_PAY !== '1'
+        ? { code: 'MAINNET_TTY_REQUIRED', message: '--yes cannot skip payment confirmation on mainnet without a TTY. Set J41_HEADLESS_MAINNET_PAY=1. Nothing was paid.' } : null),
+      notesDir: reactivationNotes(PAYMENT_NOTES_DIR, jobId),
+      stamps: walletStamps(buyerAgentId, agent.client, { say }),
+      freeWallet: () => resolveWalletPending(agent.client, buyerAgentId, loadWalletPending(buyerAgentId)),
+      say,
+      confirm: ({ amount, fee, total, legs, payee }) => askYes(`Going on with this hire costs ${legs.agent && legs.fee ? `${total} (${amount} to ${payee.text}, and a fee of ${fee})`
+        : legs.agent ? `${amount} to ${payee.text} (the fee is paid already)` : `the platform fee of ${fee} (the seller's part is paid already)`}. Pay it from your wallet? A payment can't be taken back. (y/N) `),
+      tellOf: about.tell,
+      payeeFor: payeeFor({ jobId, options, client: agent.client }),
+      recordSendOutcome,
+      gateExternalSend,
+    });
+    warnOfOthers(result);
+    if (!result.ok) {
+      const { ok: _ok, code, message, ...more } = result;
+      fail(code, message, { ...more, retryable: LATER_CODES.has(code) || result.retryable });
+    }
+    if (result.cancelled) { console.log('Cancelled.'); process.exit(0); }
+    // As in extend: told once the answer is written.
+    const tell = () => process.stdout.write('', (err) => { if (!err) { try { result.told?.(); } catch { /* given again */ } } });
+    if (result.resumed) say('A payment that was started before has gone out and is reported. No second one was sent.');
+    if (result.isWaiting) say(`✅ Going on with job ${result.jobId} is paid. The payment waits for its block, and the hire goes on by itself then.`);
+    else say(`✅ Job ${result.jobId} goes on.`);
+    if (result.paid) say(`   tx ${String(result.txid).substring(0, 16)}…`);
+    if (options.json) {
+      const { told: _told, isWaiting, ok: _ok, ...shown } = result;
+      emitBuyerJson({ ok: true, code: isWaiting ? 'REACTIVATION_PAID' : 'REACTIVATED', ...shown, ...about.fields() });
     }
   }));
 
+// One note to the seller, the platform fee, and the job tag. Off unless the API
+// advertises jobs.shielded-hire-v1. Broadcast is lightwalletd, not /v1/tx/broadcast.
 program
   .command('pay-shielded <agent-id> <job-id>')
   .description('Pay an accepted hire from one shielded note when the API allows it')

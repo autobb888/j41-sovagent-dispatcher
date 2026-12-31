@@ -43,7 +43,7 @@ const PROMISES = {
   away: { flag: '--away', about: 'what comes back for time that you were away', ...oneOf('nothing') },
   stopped: { flag: '--stopped', about: 'what comes back when a pack ends halfway', ...oneOf('nothing', 'unused') },
   redoHours: { flag: '--redo-hours', about: 'data and skills: how long a second try takes when what was sent fails its check', ...between(1, 72) },
-  pause: { flag: '--pause', about: 'work and computers: you can pause a hire, for so many minutes at most; a buyer can\'t. Not said: you can\'t either', ...between(1, 10080) },
+  pause: { flag: '--pause', about: 'work: you can pause a hire (j41-dispatcher pause), for so many minutes at most; a buyer can\'t. Not said: you can\'t either', ...between(1, 10080) },
   pauseTimes: { flag: '--pause-times', about: 'how often one hire can be paused', ...between(1, 10) },
   pauseFee: { flag: '--pause-fee', about: 'what it costs a buyer to go on after a pause, in the chain\'s own coin', ...amount },
   tokens: { flag: '--tokens', about: 'work: for how many tokens the price is. Your program keeps to it, and more costs the same for each', ...between(1, 1e12) },
@@ -75,7 +75,8 @@ function withPause(offer, { pause, pauseTimes, pauseFee }, kind) {
   if (!typed.length) return offer;
   const { pause: was, ...terms } = offer.terms;
   if (pause === null) return { ...offer, terms };
-  if (kind !== 'agent' && kind !== 'compute') throw refuse(`A listing of the kind ${kind} has no pause.`);
+  if (kind === 'compute') throw refuse('A computer can\'t be paused from this program: its machine would go on, and the buyer would lose the time. So its listing can\'t promise it.');
+  if (kind !== 'agent') throw refuse(`A listing of the kind ${kind} has no pause.`);
   const next = Object.fromEntries(Object.entries({ ...was, ...Object.fromEntries(typed) }).filter(([, v]) => v !== null));
   if (next.minutes === undefined || next.times === undefined) throw refuse(`A pause needs both: ${PROMISES.pause.flag}, for how many minutes at most, and ${PROMISES.pauseTimes.flag}, how often in one hire.`);
   return { ...offer, terms: { ...terms, pause: next } };
