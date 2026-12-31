@@ -108,7 +108,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     if (!isOn) return no('OFF');
     const trouble = canKeep();
     if (trouble) return no(trouble.code);
-    if (!await published.sellsWork()) return no('NOTHING_FOR_SALE');
+    if (!await published.sells()) return no('NOTHING_FOR_SALE');
     isListed = await published.sovguard() === 'j41';
     let mine = null;
     try { mine = choice({ last: said(), isListed }); } catch (e) {
@@ -161,7 +161,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     }
     const { caps, code } = is;
     if (code && code !== 'OFF') {
-      tell(code, code === 'NOTHING_FOR_SALE' ? 'has no listing for its work that is on, so it takes no sealed hires.' : `${code === 'MARK_WAITS' ? 'takes no sealed hires yet.' : 'doesn\'t announce sealed hires.'} ${sentenceOf({ code })}`);
+      tell(code, code === 'NOTHING_FOR_SALE' ? 'has no listing that is on and is hired sealed, so it takes no sealed hires.' : `${code === 'MARK_WAITS' ? 'takes no sealed hires yet.' : 'doesn\'t announce sealed hires.'} ${sentenceOf({ code })}`);
     }
     state = { isAnnounced: false, code };
     if (!caps) { if (isOn) noteAnnounced(code === 'MARK_WAITS'); return state; }

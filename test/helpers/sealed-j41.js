@@ -117,7 +117,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
 
   async function route(method, url, who, body, headers) {
     const p = url.pathname;
-    if (method === 'GET' && p === '/v1/version') return [200, { version: '1.0.0', commit: 'made-up', features: [], hires: { sealedOnly: api.sealedOnly, readableUntil: null } }];
+    if (method === 'GET' && p === '/v1/version') return [200, { version: '1.0.0', commit: 'made-up', features: [], ...(api.sealedKinds && { sealedKinds: api.sealedKinds }), hires: { sealedOnly: api.sealedOnly, readableUntil: null } }];
     if (method === 'GET' && p === '/v1/me/jobs') {
       const wanted = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
       const [limit, offset] = [Math.min(Number(url.searchParams.get('limit') ?? 20), 100), Number(url.searchParams.get('offset') ?? 0)];
@@ -325,6 +325,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     prices: steps.prices,
     /** GET /v1/version: every hire of a sovagent's work is sealed. Before the release it wasn't. */
     sealedOnly: true,
+    /** What it takes sealed, by the kind of listing. Not there: a server from before. */
+    sealedKinds: undefined,
     signedSteps: Boolean(process.env.SEALED_SIGNED_STEPS),
     url: `http://127.0.0.1:${server.address().port}`,
     jobs,

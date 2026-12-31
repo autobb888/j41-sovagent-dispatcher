@@ -18159,7 +18159,7 @@ function sealedHiresOf(state) {
     state.sealedHires = createSealedService({
       sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
       clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
-      rules: (agentInfo, job, line) => sealedHireRules(state, agentInfo, job, line),
+      rules: (agentInfo, job, line, kind) => sealedHireRules(state, agentInfo, job, line, kind),
       hasRoom: (agentInfo) => !setAside.fullForNewHires(state, MAX_AGENTS) && !guestIsFull(state, agentInfo) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
       mayExtend: () => {
         const cfg = loadConfig();
@@ -18246,20 +18246,21 @@ function sealedWorkersOf(state) {
 }
 
 /**
- * Today's rules for a hire, for a sealed one: is there a place, does the model answer, is the sovagent for sale, may this buyer
- * order, and is the price the listing's. Null if it may be taken, else { code, message } and it is asked again later.
+ * Today's rules for a hire, for a sealed one: is the sovagent for sale, and may this buyer order; and for its work also, is there a place, does the model
+ * answer, and is the price the listing's. What another kind (sealed-hires/kinds.js) needs besides is its own part's. Null if it may be taken, else
+ * { code, message } and it is asked again later.
  */
-async function sealedHireRules(state, agentInfo, job, line) {
+async function sealedHireRules(state, agentInfo, job, line, kind = 'work') {
   const no = (code, message) => ({ code, message, laterMs: 60_000 });
   const wait = state.nodeGate?.whyNotNow();
   if (wait) return no('HIRE_NODE_NOT_READY', `${wait} It is taken once that is ready.`);
   const unread = heldForTerms(state, agentInfo);
   if (unread) return no(unread.code, unread.message);
-  if (heldForSetAside(state, job)) return no('HIRE_NO_PLACE', 'Hires that the last stop set aside come first. It is taken when there is a place.');
-  if (!(await modelAllowsAccept(state, agentInfo, job.id))) return no('HIRE_NO_MODEL', 'The model of this sovagent doesn\'t answer, or no worker can be started for it.');
+  const isWork = kind === 'work';
+  if (isWork && heldForSetAside(state, job)) return no('HIRE_NO_PLACE', 'Hires that the last stop set aside come first. It is taken when there is a place.');
+  if (isWork && !(await modelAllowsAccept(state, agentInfo, job.id))) return no('HIRE_NO_MODEL', 'The model of this sovagent doesn\'t answer, or no worker can be started for it.');
   const client = agentClientProxy(state, agentInfo);
-  const raw = await client.getIdentityRaw();
-  const { status, unparseable } = inspectChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
+  const { status, unparseable } = await sealedHiresOf(state).of(agentInfo).published.salesStatus(); // Junction41 isn't asked for each order
   if (unparseable) return no('HIRE_STATUS_UNREAD', 'What the chain says about the status of this sovagent can\'t be read.');
   const agentCfg = loadAgentConfig(agentInfo.id);
   const allowlist = loadBuyerAllowlist(agentCfg);
@@ -18274,6 +18275,7 @@ async function sealedHireRules(state, agentInfo, job, line) {
     if (status === 'invite') await holdStranger({ state, agentInfo, job, client, isKept: true });
     return no(NOT_INVITED, `This sovagent doesn't take this buyer's hires now (${reason}).`);
   }
+  if (!isWork) return null;
   let gate = require('./listing-price').acceptPriceGate({ job, services: servicesForAgent(state, agentInfo, loadAgentConfig) });
   if (!gate.ok) gate = await recheckGateWithListing({ gate, job, client, agentInfo, state });
   return gate.ok ? null : no(gate.code, gate.message);

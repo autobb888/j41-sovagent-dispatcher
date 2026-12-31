@@ -16,7 +16,7 @@ const identity = (o) => ({ identityaddress: SELLER, ...identityOf([LISTING], o) 
 /** All is well, but for what a test says. */
 const all = (o = {}) => ({
   id: 'shop', iAddress: SELLER, isRunning: true, isOn: true, now: () => NOW, epochs: () => [{ epoch: 3 }], sovguardTrouble: async () => null, ...o,
-  published: { sellsWork: async () => true, marks: async () => [true, true], identity: async () => identity(), ...o.published }, client: () => ({ getKeyBinding: async () => o.served ?? { binding: binding() } }),
+  published: { sells: async () => true, marks: async () => [true, true], identity: async () => identity(), ...o.published }, client: () => ({ getKeyBinding: async () => o.served ?? { binding: binding() } }),
 });
 const says = async (o) => { const { canBe, code, text } = await hiredNow(all(o)); return [canBe, code, text]; };
 const isNot = async (o, code, text) => {
@@ -33,7 +33,7 @@ test('one whose listing, mark and key are there, with its dispatcher running, ca
 
 test('each thing in the way is named, with what to do', async () => {
   await isNot({ isOn: false }, 'OFF', /mainnet/);
-  await isNot({ published: { sellsWork: async () => false } }, 'NOTHING_FOR_SALE', /j41-dispatcher inspect shop/);
+  await isNot({ published: { sells: async () => false } }, 'NOTHING_FOR_SALE', /j41-dispatcher inspect shop/);
   await isNot({ isRunning: false }, 'NOT_RUNNING', /j41-dispatcher start/);
   const unmarked = { marks: async () => [true, false], identity: async () => identity({ isMarked: false }) };
   await isNot({ published: unmarked }, 'MARK_WAITS', /writes the mark in the next minutes/);
@@ -48,7 +48,7 @@ test('each thing in the way is named, with what to do', async () => {
 test('nobody has its key: a 404 is an answer. Where nobody can be asked it is said that it isn\'t known, and never that it can be hired', async () => {
   const failing = (e) => ({ ...all(), client: () => ({ getKeyBinding: async () => { throw e; } }) });
   assert.equal((await hiredNow(failing(Object.assign(new Error('x'), { statusCode: 404 })))).code, 'KEY_WAITS');
-  for (const o of [failing(Object.assign(new Error('x'), { statusCode: 502 })), all({ published: { sellsWork: async () => { throw new HireError('HIRE_LISTING_UNSURE'); } } }), all({ epochs: () => { throw new Error('damaged'); } })]) {
+  for (const o of [failing(Object.assign(new Error('x'), { statusCode: 502 })), all({ published: { sells: async () => { throw new HireError('HIRE_LISTING_UNSURE'); } } }), all({ epochs: () => { throw new Error('damaged'); } })]) {
     const is = await hiredNow(o);
     assert.equal(is.canBe, null);
     assert.match(is.text, /^shop: it isn't known now whether it can be hired/);
