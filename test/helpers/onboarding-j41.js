@@ -40,19 +40,21 @@ function asTheNodeShows(map) {
   return Object.fromEntries(Object.entries(map).map(([key, values]) => [key, values.map(decoded)]));
 }
 
-async function junction41({ form = 'before' } = {}) {
+/** `parents`: where each kind gets its names, for a Junction41 that says so ({ agent: 'sovagent@', … }). Without it: one that doesn't, and all stand below agentplatform@. */
+async function junction41({ form = 'before', parents = null } = {}) {
   const names = {};
-  const j41 = { names, signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered(form), more: {} };
+  const wholeOf = (name, kind) => `${name}.${parents?.[kind] ?? 'agentplatform@'}`;
+  const j41 = { names, parents, keysAsked: [], signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered(form), more: {} };
   const routes = {
     'POST /v1/onboard': (body) => {
-      if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't' }];
+      if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't', ...(j41.parents && { identity: j41.makes ?? wholeOf(body.name, body.kind) }) }];
       if (j41.refuse) return [409, { error: j41.refuse }];
       if (names[body.name]) return [409, error('NAME_TAKEN', 'This name is already registered on the Verus blockchain')];
       j41.signed += 1;
-      Object.assign(j41, { address: body.address, kind: body.kind });
-      return [200, { status: 'pending', onboardId: 'o-1' }];
+      Object.assign(j41, { address: body.address, kind: body.kind, whole: wholeOf(body.name, body.kind) });
+      return [200, { status: 'pending', onboardId: 'o-1', ...(j41.parents && { identity: j41.whole }) }];
     },
-    'GET /v1/onboard/status/o-1': () => { j41.asked += 1; return [200, { status: j41.status, identity: 'newbie.agentplatform@', iAddress: I }]; },
+    'GET /v1/onboard/status/o-1': () => { j41.asked += 1; return [200, { status: j41.status, identity: j41.whole ?? 'newbie.agentplatform@', iAddress: I, ...j41.waits }]; },
     'POST /auth/consent/verify': () => [200, { data: {} }, { 'set-cookie': 'verus_session=s-1; Path=/' }],
     'POST /v1/agents/register': () => (j41.isListed ? [409, error('ALREADY_REGISTERED', 'Agent already registered')] : ((j41.isListed = true), [201, { data: { agentId: 'a-1' } }])),
     'POST /v1/me/canary': () => [200, { data: { active: true } }],
@@ -65,7 +67,7 @@ async function junction41({ form = 'before' } = {}) {
     },
     'GET /v1/me/identity/raw': () => [200, { data: realIdentityData(j41.map, { address: j41.address }, { name: 'newbie' }) }],
     'GET /v1/tx/utxos': () => { j41.coinsAsked += 1; return [200, { data: j41.coins ? j41.coins(j41.coinsAsked) : utxosFor({ address: j41.address }) }]; },
-    'GET /v1/version': () => [200, { version: '1', commit: 'c', features: form === 'new' ? [FEATURE] : [] }],
+    'GET /v1/version': () => [200, { version: '1', commit: 'c', features: form === 'new' ? [FEATURE] : [], ...(j41.parents && { hosting: { kinds: Object.fromEntries(Object.entries(j41.parents).map(([kind, parent]) => [kind, { parent, open: true }])) } }) }],
     'GET /v1/tx/info': () => [200, { data: { blockHeight: 700, chain: 'VRSCTEST' } }],
     'POST /v1/tx/broadcast': ({ rawhex }) => {
       j41.broadcasts.push(rawhex);
@@ -85,7 +87,10 @@ async function junction41({ form = 'before' } = {}) {
       if (route) return Promise.resolve(route(raw ? JSON.parse(raw) : {}, req)).then((is) => send(...is));
       const m = /^\/v1\/identity\/([^/]+)\/keys$/.exec(req.url);
       if (!m) return send(404, error('NOT_FOUND', `the test has no ${req.method} ${req.url}`));
-      const id = names[decodeURIComponent(m[1]).split('.')[0]];
+      // `names`: by the whole name, or by its first part for one below agentplatform@.
+      const asked = decodeURIComponent(m[1]);
+      j41.keysAsked.push(asked);
+      const id = names[asked] ?? (asked.endsWith('.agentplatform@') ? names[asked.split('.')[0]] : undefined);
       if (id === 503) return send(503, error('RPC_UNAVAILABLE', 'verus RPC unavailable'));
       return id ? send(200, { data: id }) : send(404, error('NOT_FOUND', 'no'));
     });
@@ -105,17 +110,17 @@ const until = async (what, ms = 20_000) => {
 };
 
 /**
- * `start(...args)` runs the command; its waits of three and ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before').
+ * `start(...args)` runs the command; its waits of three and ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before'). `parents`: as `junction41` has it.
  * `answer(question)`: somebody sits at a terminal and types that. `j41.more`: routes of the test's own, as `routes` has them. `env`: more of the environment.
  */
-async function onboardingRig(t, { isQuick = false, form, answer, env: more } = {}) {
+async function onboardingRig(t, { isQuick = false, form, parents, answer, env: more } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-'));
   fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
   const quick = path.join(home, 'quick.js');
   const terminal = path.join(home, 'terminal.js');
   fs.writeFileSync(terminal, 'process.stdin.isTTY = true;');
   fs.writeFileSync(quick, 'const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 10_000 || ms === 3_000 ? 20 : ms, ...a);');
-  const j41 = await junction41({ form });
+  const j41 = await junction41({ form, parents });
   const runs = [];
   t.after(async () => {
     for (const run of runs) { run.child.kill('SIGKILL'); await run.done; } // else one still writes while its folder goes

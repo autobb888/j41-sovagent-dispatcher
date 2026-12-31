@@ -71,7 +71,7 @@ async function junction41(t, s) {
       const login = loginAnswer(req);
       if (login) return ok(login);
       if (at === 'POST /auth/consent/verify') { res.setHeader('Set-Cookie', 'verus_session=s1; Path=/'); return send(200, { data: { success: true } }); }
-      if (at === 'GET /v1/version') return send(200, { version: '1', commit: 'c', features: s.isOld ? [] : ['guests.v1'] });
+      if (at === 'GET /v1/version') return send(200, { version: '1', commit: 'c', features: s.isOld ? [] : ['guests.v1'], hosting: { kinds: { agent: { parent: 'agentplatform@', open: true } } } });
       s.calls.push([at, body]);
       if (at === 'GET /v1/me/guests') return ok(s.views);
       if (at === 'GET /v1/warnings' && s.warned) return ok(url.searchParams.get('accounts').split(',').filter((a) => s.warned[a]).map((account) => ({ account, warning: s.warned[account] })));

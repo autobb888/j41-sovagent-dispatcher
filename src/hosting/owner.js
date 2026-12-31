@@ -30,12 +30,20 @@ const refuse = (code, message) => Object.assign(new Error(message), { code, exit
 const satsOf = (amount) => Math.round(Number(amount) * 1e8);
 const nowS = () => Math.floor(Date.now() / 1000);
 
-/** The one of these that is called so: by the name of the sovagent, its i-address, or the number of the agreement. */
+/**
+ * The one of these that is called so: by the number of the agreement, its i-address or its whole name. The first part of a name is enough while only one has
+ * it: `alice` can stand below two parents, and what is done here ends a hosting or pays money back.
+ */
 function theOne(views, typed) {
   const spelled = (name) => String(name ?? '').trim().toLowerCase().replace(/@$/, '');
   const it = spelled(typed);
-  const found = views.filter((v) => [v.id, v.sovagent, v.name, String(v.name ?? '').split('.')[0]].some((n) => n && spelled(n) === it));
-  const view = found.find((v) => !['ended', 'refused'].includes(v.state)) ?? found[0];
+  const isOpen = (v) => !['ended', 'refused'].includes(v.state);
+  const called = views.filter((v) => [v.id, v.sovagent, v.name].some((n) => n && spelled(n) === it));
+  const first = views.filter((v) => it && spelled(v.name).split('.')[0] === it);
+  const found = called.length ? called : first.some(isOpen) ? first.filter(isOpen) : first;
+  const names = [...new Set(found.map((v) => v.name))];
+  if (names.length > 1) throw refuse('NOT_ONE', `${names.length} sovagents of yours are called ${JSON.stringify(untrusted(typed, 80))}: ${names.map((n) => untrusted(n, 100)).join(' and ')}. Say the whole name.`);
+  const view = found.find(isOpen) ?? found[0];
   if (!view) throw refuse('NOT_YOURS', `No sovagent of yours that somebody else runs is called ${JSON.stringify(untrusted(typed, 80))}. What there is: j41-dispatcher hosted list`);
   return view;
 }

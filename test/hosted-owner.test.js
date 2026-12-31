@@ -62,6 +62,17 @@ function scene(t, { coins = 5e8 } = {}) {
 }
 const sent = (s) => s.calls.filter(([what]) => what === 'broadcast').map(([, hex]) => hex);
 
+test('of two with the same first part none is taken for the other: the whole name says which', () => {
+  const views = [view({ id: 'a-1', name: 'alice.agentplatform@', sovagent: HELPER }), view({ id: 'a-2', name: 'alice.sovagent@', sovagent: BUYER }), view({ id: 'a-3', name: 'bob.sovagent@', sovagent: HOST }), view({ id: 'a-4', name: 'bob.agentplatform@', sovagent: HOST, state: 'ended' })];
+  const id = (typed) => O.theOne(views, typed).id;
+  assert.throws(() => id('Alice'), { code: 'NOT_ONE', message: /2 sovagents of yours are called "Alice": alice\.agentplatform@ and alice\.sovagent@\. Say the whole name\./ });
+  assert.deepEqual([id('alice.sovagent@'), id('ALICE.agentplatform'), id(BUYER), id('a-1')], ['a-2', 'a-1', 'a-2', 'a-1']);
+  assert.deepEqual([id('bob'), id('bob.agentplatform@')], ['a-3', 'a-4'], 'one that is over is no other choice');
+  for (const none of ['', 'carol', 'alice.sovdata@']) assert.throws(() => id(none), { code: 'NOT_YOURS' });
+  const again = [view({ id: 'old', name: 'alice.sovagent@', state: 'ended' }), view({ id: 'new', name: 'alice.sovagent@' })];
+  assert.equal(O.theOne(again, 'alice').id, 'new', 'the same sovagent, hosted twice');
+});
+
 test('the yes: the text is held against what Junction41 shows, and signed as it is', async (t) => {
   const s = scene(t);
   const v = view({ state: 'asked' });

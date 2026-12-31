@@ -6,8 +6,8 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { advertisedIdentity } = require('../listing-kind');
-const { registerIdentity } = require('../register-identity');
+const { nameNow } = require('../new-name');
+const { registerIdentity, timedOut } = require('../register-identity');
 const { LIGHT_HELP } = require('../signer/commands');
 const { untrusted } = require('../untrusted');
 const { giveAuthority, noteAuthority } = require('./authority');
@@ -18,7 +18,7 @@ const refuse = (code, message) => Object.assign(new Error(message), { code, exit
 const NAME = /^[a-z0-9][a-z0-9-]{1,60}[a-z0-9]$/;
 
 /** Its key and its name: the facts of keys.json once it is registered. */
-async function registered(name, { agentsDir, door, network, sessionOf, say, chooseSigning }, isLight) {
+async function registered(name, { agentsDir, door, sessionOf, say, chooseSigning }, isLight) {
   const id = String(name ?? '').trim().toLowerCase().replace(/@$/, '');
   if (!NAME.test(id)) throw refuse('BUYER_NAME', 'A name has 3 to 62 small letters, digits and hyphens, as shop-one. Nothing was made.');
   const facts = door.facts(id);
@@ -31,15 +31,16 @@ async function registered(name, { agentsDir, door, network, sessionOf, say, choo
     await door.create(id);
     door.saveFacts(id, { role: BUYER });
   }
-  const { key, address, identity, iAddress, registrationStatus } = door.load(id);
+  const { key, identity, iAddress, registrationStatus } = door.load(id);
   if (identity && iAddress && registrationStatus !== 'timeout') return door.load(id);
-  const preview = advertisedIdentity(id, 'general');
-  say(`  Registering ${preview}. It costs nothing, and takes some minutes.`);
+  const { client } = sessionOf({ key });
+  const shown = await nameNow(client, id, 'general');
+  say(`  Registering ${shown ?? id}. It costs nothing, and takes some minutes.`);
   try {
-    await registerIdentity({ takesLight: true, agent: sessionOf({ key }), name: id, preview, kind: 'general', network, address, save: (patch) => door.saveFacts(id, patch) });
+    await registerIdentity({ takesLight: true, client, key, name: id, shown, kind: 'general', facts: door.facts(id), save: (patch) => door.saveFacts(id, patch), say });
   } catch (e) {
     if (e.name !== 'RegistrationTimeoutError' && !/timed out/.test(e.message)) throw e;
-    door.saveFacts(id, { pendingName: id, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
+    door.saveFacts(id, timedOut(e));
     throw refuse('BUYER_LATER', `The name isn't there yet. Junction41 goes on with it. Run the same command again in a few minutes: j41-dispatcher buyer add ${id}`);
   }
   door.saveFacts(id, { registeredAt: new Date().toISOString() }); // its first money may still be on its way (bring-over.js)

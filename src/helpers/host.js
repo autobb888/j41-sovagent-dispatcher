@@ -58,12 +58,26 @@ const PAID_OVER = 'It was paid, and nothing more comes from it.';
 const UNSURE = 'It isn\'t at work yet, and nobody can say now whether it will be.';
 /** A no that is about the hire itself, and may be a yes once that goes on, is paid or takes longer. */
 const OF_THE_HIRE = new Set(['HELPERS_HIRE_OVER', 'HELPERS_OFF', 'HELPERS_UNPAID', 'HELPERS_TIME']);
-/** Is this seller named here, by the part of its name that is its own (`helper-1` of `helper-1.agentplatform@`)? Only all of it counts, and not as a piece of another name. */
-function isNamed(text, { qualifiedName, agentName }) {
-  const said = String(text ?? '').trim().toLowerCase();
-  const [own] = String(qualifiedName ?? agentName ?? '').toLowerCase().split(/[.@]/);
-  return own !== '' && (said === own || said.split(/[^\p{L}\p{N}_-]+/u).includes(own));
+/** A seller's whole name as it is compared: `helper-1.sovagent`. */
+const wholeOf = ({ qualifiedName, agentName }) => String(qualifiedName ?? agentName ?? '').trim().toLowerCase().replace(/@$/, '').replace(/\.vrsc(test)?$/, '');
+/**
+ * Which of these sellers are named here: 'whole' by all of their name (`helper-1.sovagent@`), 'part' by the part that is their own (`helper-1`), as long as no
+ * other seller has the same. Of two with the same one neither is named, whatever they cost: they are 'one of several', and are shown with their whole names.
+ */
+function namedIn(text, sellers) {
+  const said = [...String(text ?? '').toLowerCase().matchAll(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/gu)].map(([name]) => name.replace(/\.vrsc(test)?$/, ''));
+  const holders = new Map();
+  for (const s of sellers) { const [own] = wholeOf(s).split('.'); holders.set(own, (holders.get(own) ?? new Set()).add(s.verusId)); }
+  return (s) => {
+    const whole = wholeOf(s);
+    const [own] = whole.split('.');
+    if (!own) return null;
+    if (whole.includes('.') && said.includes(whole)) return 'whole';
+    if (!said.includes(own)) return null;
+    return holders.get(own).size > 1 ? 'one of several' : 'part';
+  };
 }
+const RANK = { whole: 2, part: 2, 'one of several': 1 };
 const wordsOf = (text) => [...new Set(String(text ?? '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [])];
 
 /**
@@ -361,13 +375,14 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     }
     const mine = [parts.agentInfo.iAddress, wallet.iAddress, hire.facts().from];
     const wanted = wordsOf(words);
+    const named = namedIn(words, rows);
     const fits = rows.filter((s) => !mine.includes(s.verusId) && s.sovguard !== true && !markOf(s.warning)).map((s) => ({ s, sale: saleOf(s) }))
       .filter(({ sale }) => sale.available && sale.takesSealedHires && satsOf(sale.total) <= satsOf(left))
       .map(({ s, sale }) => {
         const said = [s.name, s.description, s.category].map((v) => String(v ?? '').toLowerCase()).join(' ');
-        return { s, sale, isNamed: isNamed(words, s), hits: wanted.filter((word) => said.includes(word)).length };
+        return { s, sale, named: RANK[named(s)] ?? 0, hits: wanted.filter((word) => said.includes(word)).length };
       });
-    const best = fits.filter((f) => !wanted.length || f.isNamed || f.hits > 0).sort((a, b) => b.isNamed - a.isNamed || b.hits - a.hits || Number(satsOf(a.sale.total) - satsOf(b.sale.total))).slice(0, SHOWN);
+    const best = fits.filter((f) => !wanted.length || f.named || f.hits > 0).sort((a, b) => b.named - a.named || b.hits - a.hits || Number(satsOf(a.sale.total) - satsOf(b.sale.total))).slice(0, SHOWN);
     return {
       left, categories: categories.map((c) => c.id),
       found: best.map(({ s, sale }) => ({

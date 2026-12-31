@@ -5,9 +5,9 @@
  */
 const { nodeCalled } = require('./chain-rpc');
 const { isIAddress } = require('./job-parties');
+const { maybeNames } = require('./new-name');
 const { untrusted } = require('./untrusted');
 
-const OURS = '.agentplatform@';
 const refuse = (code, message) => Object.assign(new Error(message), { code });
 /** A name as somebody types it: the @ at its end is easy to forget. */
 const spelled = (typed) => { const who = String(typed ?? '').trim(); return !who || isIAddress(who) || who.endsWith('@') ? who : `${who}@`; };
@@ -30,9 +30,10 @@ async function buyerCalled(typed, { chain, junction41 }) {
   try {
     const iAddress = await find(who);
     if (iAddress) return { who, iAddress };
-    const meant = who.includes('.') ? null : who.replace(/@$/, OURS);
-    const isThere = meant && await find(meant);
-    throw refuse('ALLOWLIST_NOT_FOUND', `There is no VerusID ${shown}.${isThere ? ` Names from Junction41 end in ${OURS}: did you mean ${untrusted(meant, 100)}?` : ' Is it written right?'}`);
+    // Below each parent of Junction41's names somebody else can be called so: all that there are, are shown, and none is taken.
+    const meant = [];
+    if (!who.includes('.')) for (const name of maybeNames(who).reverse()) if (await find(name)) meant.push(untrusted(name, 100));
+    throw refuse('ALLOWLIST_NOT_FOUND', `There is no VerusID ${shown}. ${meant.length ? `Did you mean ${meant.join(' or ')}?` : 'Is it written right?'}`);
   } catch (e) {
     if (e.code === 'ALLOWLIST_NOT_FOUND') throw e;
     throw refuse('ALLOWLIST_NOT_CHECKED', `Whether there is a VerusID ${shown} couldn't be asked of ${isOurs ? nodeCalled(chain) : 'Junction41'} (${untrusted(e.message, 200)}). Try again in a few minutes.`);

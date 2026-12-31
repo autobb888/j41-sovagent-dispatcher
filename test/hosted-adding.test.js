@@ -67,7 +67,9 @@ async function scene(t, { hosting = true } = {}) {
     s.status = 'registered';
   };
   s.coins = (sats = 5_000_000) => { s.chain.client.getUtxos = async () => ({ utxos: [{ txid: '22'.repeat(32), vout: 0, satoshis: sats, address: door.facts(NAME).address }] }); };
+  s.kinds = { agent: { parent: 'agentplatform@', open: true } };
   const hostClient = {
+    request: async (method, at) => { assert.deepEqual([method, at], ['GET', '/v1/version']); return { version: '1', hosting: { kinds: s.kinds } }; },
     endHosting: async (id) => { if (s.isAway) throw new Error('no answer'); s.ended = [...(s.ended ?? []), id]; return {}; },
     passedOn: async (id, txid) => { s.named = [...(s.named ?? []), [id, txid]]; if (s.noName) throw s.noName; return { txid, state: s.counts ? 'counts' : 'waiting', hires: [] }; },
     myGuests: async (as) => { if (s.isMute) throw new Error('no answer'); assert.equal(as, 'host'); s.asked = (s.asked ?? 0) + 1; return structuredClone(s.views); },
@@ -119,6 +121,19 @@ test('guest add: the host signs one text about the key, the owner and the very l
   assert.equal(s.note().step, 'asked');
   assert.equal(fs.readFileSync(path.join(s.agentsDir, NAME, 'SOUL.md'), 'utf8'), 'You check texts.');
   assert.deepEqual(guestsIn(s.agentsDir).map((g) => g.id), [NAME]);
+});
+
+test('the name in the text is the whole one that Junction41 says for a sovagent now; without it nothing is made or signed', async (t) => {
+  const s = await scene(t);
+  s.kinds = undefined;
+  await assert.rejects(s.add(), { code: 'GUEST_NAME', message: /whole name.*Nothing was offered/ });
+  assert.deepEqual([s.offered, fs.existsSync(path.join(s.agentsDir, NAME))], [[], false]);
+  s.kinds = { agent: { parent: 'sovagent@', open: true } };
+  const { note } = await s.add();
+  assert.deepEqual([readGuestText(s.offered[0].text).name, note.name], ['tester.sovagent@', 'tester.sovagent@']);
+  // What was offered keeps its name, whatever is said later.
+  s.kinds = { agent: { parent: 'agentplatform@', open: true } };
+  assert.deepEqual([(await s.add()).isNew, s.offered.length, s.note().name], [false, 1, 'tester.sovagent@']);
 });
 
 test('whoever makes the offer is told of the owner before anything is made or sent', async (t) => {

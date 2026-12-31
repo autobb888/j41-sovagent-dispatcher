@@ -187,14 +187,18 @@ for (const pool of POOLS) {
       'cleared, then not confirmed': [[['action', 'clean_register'], ['name', 'fresh'], ['confirm', false]], {}],
       'cleared, then registered': [[['action', 'clean_register'], ['name', 'fresh'], ['confirm', true], ['ok', '']], { pendingName: 'fresh', kind: 'agent' }],
       'a new name, not confirmed': [[['action', 'register'], ['name', 'fresh'], ['confirm', false]], { pendingName: 'fresh', kind: 'agent' }],
-      'looked up again': [[['action', 'recover'], ['name', 'mine'], ['ok', '']], { ...stale, identity: 'mine.agentplatform@', kind: 'agent' }],
+      'looked up again': [[['action', 'recover'], ['ok', '']], stale],
     };
     const { argv } = process; // the screen starts the program again; here that is one that does nothing
     process.argv = [argv[0], path.join(HOME, 'nothing.js')];
     t.after(() => { process.argv = argv; });
     fs.writeFileSync(process.argv[1], '');
-    for (const [what, [answers, set]] of Object.entries(paths)) {
-      const id = sovagent(t, pool, stale);
+    const { identity: _identity, registrationStatus: _status, ...unnamed } = stale;
+    const { registrationStatus } = stale;
+    paths['no name noted: asked for, and never made whole here'] = [[['action', 'recover'], ['name', 'mine'], ['ok', '']], { ...unnamed, pendingName: 'mine', registrationStatus }, unnamed];
+    paths['its whole name is typed'] = [[['action', 'recover'], ['name', 'mine.sovdata@'], ['ok', '']], { ...unnamed, identity: 'mine.sovdata@', registrationStatus }, unnamed];
+    for (const [what, [answers, set, before = stale]] of Object.entries(paths)) {
+      const id = sovagent(t, pool, before);
       const { inquirer, left } = answering(answers);
       const said = await warningsOf(() => retryRegisterScreen(inquirer, id, door.facts(id)));
       assert.deepEqual([left, said], [[], []], what);

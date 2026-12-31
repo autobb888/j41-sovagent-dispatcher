@@ -5,6 +5,8 @@
  */
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { onboardingRig: rig, until, own, I } = require('./helpers/onboarding-j41.js');
 
 const OTHER = 'RXL3YXG2ceaB6C5hfJcN4fvmLH2C34knhA';
@@ -16,9 +18,9 @@ test('setup interrupted while it waits: the same command goes on with the identi
   assert.ok(await until(() => j41.asked > 0), first.out);
   first.child.kill('SIGINT');
   await first.done;
-  assert.equal(facts().pendingName, 'newbie', 'the name is kept before the request goes out');
+  assert.deepEqual([facts().pendingName, facts().onboardId], ['newbie', 'o-1'], 'the name is kept before the request goes out, and its number as soon as there is one');
 
-  j41.names.newbie = own(j41.address);
+  j41.status = 'registered';
   const second = start(...SETUP);
   assert.ok(await until(() => /Step 3\/4/.test(second.out) || second.code !== undefined));
   assert.match(second.out, /Step 3\/4/, second.out);
@@ -44,11 +46,99 @@ test('recover after an interrupted setup knows the name', async (t) => {
   assert.ok(await until(() => j41.asked > 0), first.out);
   first.child.kill('SIGINT');
   await first.done;
-  j41.names.newbie = own(j41.address);
+  const early = start('recover', 'agent-1');
+  assert.equal(await early.done, 0, early.out);
+  assert.match(early.out, /newbie is still being registered \(confirming\)[\s\S]*recover agent-1/);
+  assert.equal(facts().onboardId, 'o-1', 'and it stays noted');
+  j41.status = 'registered';
   const run = start('recover', 'agent-1');
   assert.equal(await run.done, 0, run.out);
   assert.match(run.out, /Recovery successful/);
-  assert.equal(facts().iAddress, I);
+  assert.deepEqual([facts().identity, facts().iAddress, facts().onboardId], ['newbie.agentplatform@', I, undefined]);
+});
+
+test('keys.json of a version before this one, with the first part of the name and no number: found by its key', async (t) => {
+  const { home, j41, facts, start } = await rig(t);
+  await start('init', '-n', '1').done;
+  const { address } = facts();
+  Object.assign(j41, { address });
+  fs.writeFileSync(path.join(home, '.j41/dispatcher/agents/agent-1/keys.json'), JSON.stringify({ ...facts(), pendingName: 'newbie', kind: 'agent' }));
+  const none = start('recover', 'agent-1');
+  assert.equal(await none.done, 1);
+  assert.match(none.out, /newbie isn't there, by the key of any sovagent here/);
+  assert.equal(facts().identity, undefined, 'no name is made up for it');
+  j41.names.newbie = own(address);
+  const run = start(...SETUP);
+  assert.ok(await until(() => /Step 3\/4/.test(run.out) || run.code !== undefined));
+  assert.deepEqual([facts().identity, facts().iAddress, j41.signed], ['newbie.agentplatform@', I, 0], run.out);
+});
+
+const FIVE = { agent: 'sovagent@', compute: 'sovcompute@', data: 'sovdata@', model: 'sovmodel@', skill: 'sovskill@', general: 'agentplatform@' };
+
+test('where each kind has a parent of its own, the whole name is what Junction41 says, before and after, and a later run goes on by its number', async (t) => {
+  const { j41, facts, start } = await rig(t, { parents: FIVE });
+  const first = start(...SETUP);
+  assert.ok(await until(() => j41.asked > 0), first.out);
+  first.child.kill('SIGINT');
+  await first.done;
+  assert.match(first.out, /Registering newbie\.sovagent@/);
+  assert.deepEqual([facts().identity, facts().registeringAs, facts().onboardId], [undefined, 'newbie.sovagent@', 'o-1']);
+  // Somebody else has the same first part below the parent of before, and it isn't looked at.
+  j41.names.newbie = own(OTHER);
+  j41.status = 'registered';
+  const run = start('recover', 'agent-1');
+  assert.equal(await run.done, 0, run.out);
+  const now = facts();
+  assert.deepEqual([now.identity, now.iAddress, now.kind, now.pendingName, now.registeringAs, now.onboardId], ['newbie.sovagent@', I, 'agent', undefined, undefined, undefined]);
+  assert.deepEqual(j41.keysAsked, []);
+});
+
+test('without its number one\'s own name is found below whichever parent it stands, and of two only the own one', async (t) => {
+  const { home, j41, facts, start } = await rig(t, { parents: FIVE });
+  await start('init', '-n', '1').done;
+  const file = path.join(home, '.j41/dispatcher/agents/agent-1/keys.json');
+  const bare = facts();
+  const cases = [
+    [{ pendingName: 'newbie' }, 'newbie.sovdata@', 'data'],
+    [{ pendingName: 'newbie', kind: 'agent' }, 'newbie.agentplatform@', 'agent'],
+    [{ pendingName: 'newbie', kind: 'general' }, 'newbie.agentplatform@', 'general'],
+    [{ identity: 'newbie.sovskill@', kind: 'skill', registrationStatus: 'timeout', onboardId: 'gone' }, 'newbie.sovskill@', 'skill'],
+  ];
+  for (const [noted, whole, kind] of cases) {
+    fs.writeFileSync(file, JSON.stringify({ ...bare, ...noted }));
+    for (const name of Object.keys(j41.names)) delete j41.names[name];
+    j41.names['newbie.sovmodel@'] = own(OTHER, { name: 'newbie.sovmodel@' });
+    j41.names['newbie.sovagent@'] = own(OTHER, { name: 'newbie.sovagent@' });
+    j41.names[whole] = own(bare.address, { name: whole });
+    const run = start('recover', 'agent-1');
+    assert.equal(await run.done, 0, run.out);
+    assert.deepEqual([facts().identity, facts().iAddress, facts().kind], [whole, I, kind], run.out);
+  }
+});
+
+test('another whole name than the one that was shown isn\'t signed for', async (t) => {
+  const { j41, facts, start } = await rig(t, { parents: FIVE });
+  j41.makes = 'newbie.sovdata@';
+  const run = start(...SETUP);
+  assert.equal(await run.done, 1, run.out);
+  assert.match(run.out, /Junction41 would make newbie\.sovdata@ now, and not newbie\.sovagent@\. Nothing was registered/);
+  assert.deepEqual([j41.signed, facts().identity], [0, undefined]);
+});
+
+test('a registration that failed is said with its reason, and what it left is taken away', async (t) => {
+  const { j41, facts, start } = await rig(t, { parents: FIVE, isQuick: true });
+  j41.waits = { waits: true, message: 'Junction41 waits for coins.' };
+  const first = start('register', 'agent-1', 'newbie');
+  await first.done; // there is no key yet
+  await start('init', '-n', '1').done;
+  const run = start('register', 'agent-1', 'newbie', '--kind', 'data');
+  assert.ok(await until(() => /Junction41 waits for coins/.test(run.out)), run.out);
+  assert.equal(facts().registeringAs, 'newbie.sovdata@');
+  Object.assign(j41, { status: 'failed', waits: { error: 'the block was replaced' } });
+  assert.equal(await run.done, 1);
+  assert.match(run.out, /Registration failed: the block was replaced/);
+  assert.equal(facts().onboardId, undefined);
+  assert.equal(run.out.match(/waits for coins/g).length, 1, 'said once');
 });
 
 test('a name that isn\'t its own is never taken over', async (t) => {

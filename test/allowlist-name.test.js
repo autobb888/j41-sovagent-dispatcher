@@ -9,12 +9,15 @@ const { buyerCalled } = require('../src/allowlist-name');
 test('a name that nobody has, or that can\'t be asked about, isn\'t added, and the next name to try is said', async (t) => {
   const { s, run } = await scene(t);
   s.names['bob.agentplatform@'] = SELLER;
+  s.names['ann.agentplatform@'] = SELLER;
+  s.names['ann.sovagent@'] = SELLER;
   const list = async () => (await run(['allowlist', 'agent-1'], { typed: '' })).stdout.trim();
   const add = (who) => run(['allowlist', 'agent-1', 'add', who], { typed: '' });
   const EMPTY = 'Allowlist for agent-1: (empty)';
   for (const [who, says] of [
     ['nobody@', '❌ There is no VerusID "nobody@". Is it written right? Nothing was added.'],
-    ['bob', '❌ There is no VerusID "bob@". Names from Junction41 end in .agentplatform@: did you mean bob.agentplatform@? Nothing was added.'],
+    ['bob', '❌ There is no VerusID "bob@". Did you mean bob.agentplatform@? Nothing was added.'],
+    ['ann', '❌ There is no VerusID "ann@". Did you mean ann.agentplatform@ or ann.sovagent@? Nothing was added.'],
   ]) {
     const { status, stdout, stderr } = await add(who);
     assert.deepEqual([status, stderr.trim().split('\n').at(-1), stdout.includes('Added')], [1, says, false]);

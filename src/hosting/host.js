@@ -24,7 +24,7 @@ const { offerHash } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { assertNotProtocolMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { replace } = require('../disk-files');
 const { keyAddress, valuesOf } = require('../key-names');
-const { advertisedIdentity } = require('../listing-kind');
+const { nameNow } = require('../new-name');
 const { refreshListing, writeIdentityUpdate } = require('../onchain-listing');
 const { isPlainCoin } = require('../plain-coins');
 const { whoseIdentity } = require('../register-identity');
@@ -131,14 +131,16 @@ async function addGuest({ name, owner: typed, from, before }, deps) {
     }
   }
   if (!(isSame && !note.agreement && now() - note.at < SAME_TEXT_MS)) {
+    const name = await nameNow(client, id, 'agent');
+    if (!name) throw refuse('GUEST_NAME', 'Junction41 doesn\'t say now what its whole name will be, and that stands in what you sign. Nothing was offered. Try again in a few minutes.');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     // Before anything else of it: whatever happens from here on, this folder is a guest's.
-    writeNote(dir, { step: 'offered', name: advertisedIdentity(id, 'agent'), host: host.id, hostId: host.iAddress, owner: owner.id, ownerName: owner.name, listing: read.listing, from: path.resolve(from ?? note.from), agreement: null, onboardId: null, why: null, onStep: null, text: null });
+    writeNote(dir, { step: 'offered', name, host: host.id, hostId: host.iAddress, owner: owner.id, ownerName: owner.name, listing: read.listing, from: path.resolve(from ?? note.from), agreement: null, onboardId: null, why: null, onStep: null, text: null });
     if (!door.facts(id)) await door.create(id);
     layOut(dir, read);
     const { address } = door.facts(id);
     const text = buildGuestText({
-      network, host: host.iAddress, owner: owner.id, name: advertisedIdentity(id, 'agent'), key: address, listing: offerHash(read.listing), nonce: crypto.randomBytes(32).toString('hex'), ts: Math.floor(now() / 1000),
+      network, host: host.iAddress, owner: owner.id, name, key: address, listing: offerHash(read.listing), nonce: crypto.randomBytes(32).toString('hex'), ts: Math.floor(now() / 1000),
     });
     const signature = await door.load(host.id).key.signMessage(text);
     note = writeNote(dir, { text, signature, at: now() });

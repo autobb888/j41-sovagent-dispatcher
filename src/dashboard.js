@@ -44,15 +44,16 @@ const MASTER_KEY_PATH = path.join(DISPATCHER_DIR, 'master-key.json');
 keystore.setMasterKeyPath(MASTER_KEY_PATH);
 const {
   parseListingKind,
-  advertisedIdentity,
-  kindFromIdentityName,
+  resolveListingKind,
   leafFromIdentity,
   listingIdPrefix,
   listingsCollide,
   identitiesEqual,
   KIND_BLURB,
+  LISTING_KINDS,
   sellsCatalog,
 } = require('./listing-kind.js');
+const { APP } = require('./app-id');
 const { applicantsText, withWarnings } = require('./bounty-apply');
 const { descriptionHasEphemeralUrl, isDataListing } = require('./listing-description.js');
 const {
@@ -72,7 +73,11 @@ const {
   runDoctor,
   formatDoctorTable,
 } = require('./doctor.js');
+const { becomes, kindLines, nameNow, parentsNow } = require('./new-name');
+const { NOTHING_OPEN } = require('./register-identity');
 function loadCfg() { return loadDispatcherConfig(); }
+/** A client of nobody's, for what Junction41 says to everybody. */
+const anybody = () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl: loadCfg().platform.api_url }); };
 /** What is noted about an account, for the mark after its name. */
 const accountWarnings = () => warningsAt(loadCfg().platform.api_url);
 /** The mark as an end of a line, or nothing. */
@@ -88,7 +93,7 @@ function loadConfig() {
 }
 
 function listingKindOf(agent) {
-  return parseListingKind(agent && agent.kind) || kindFromIdentityName(agent && agent.identity) || 'agent';
+  return resolveListingKind(agent && agent.kind, agent && agent.identity);
 }
 
 function getAgents() {
@@ -1336,6 +1341,19 @@ function signupStopsAtIdentity(purpose) {
   return purpose === 'hire';
 }
 
+/** Somebody who hires gets a VerusID that only buys (`buyer add`): it stands beside no kind and has no listing. */
+async function addBuyerScreen(inquirer) {
+  const { name } = await promptWithEsc(inquirer, [{ type: 'input', name: 'name', message: 'Name of the VerusID that hires (lowercase, no spaces):' }]);
+  if (!name) { console.log('\n  ❌ Name required.\n'); return; }
+  const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Register ${await nameNow(anybody(), name, 'general') ?? name}?`, default: false }]);
+  if (!confirm) return;
+  console.log('\n  ℹ️  Registration waits for block confirmations (can take 5-20 min).');
+  console.log('  Press Ctrl+C to return to menu — registration continues on the platform.\n');
+  if (await runCommandAsync(process.execPath, [process.argv[1], 'buyer', 'add', name]) === 0) return hireScreen(inquirer);
+  console.log('\n  ❌ It isn\'t there yet. The same again goes on where it stopped.\n');
+  await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
+}
+
 async function addAgentScreen(inquirer) {
   console.clear();
   console.log('\n  ═══ Sign up ═══\n');
@@ -1350,39 +1368,20 @@ async function addAgentScreen(inquirer) {
   }]);
   if (!purpose) return;
 
-  // A buyer is not a listing kind. The id prefix and the name check still
-  // use agent, which is what listingIdPrefix does when kind is omitted.
-  let kind = 'agent';
-  if (!signupStopsAtIdentity(purpose)) {
-    console.log('\n  ═══ Sign up — register a listing ═══\n');
-    console.log('  What are you listing?');
-    console.log(`  DeFi is off on ${NATIVE_COIN} — every kind mints as name.agentplatform@.`);
-    console.log('  Kind is stored on the identity (config.kind).\n');
-    const gpuOffered = process.platform === 'linux';
-    if (!gpuOffered) {
-      console.log('  compute (GPU rental) is a Linux NVIDIA host chapter — hidden on this OS.\n');
-    }
+  if (signupStopsAtIdentity(purpose)) return addBuyerScreen(inquirer);
 
-    const kindChoices = [
-      { name: `  agent     ${KIND_BLURB.agent}`, value: 'agent' },
-    ];
-    if (gpuOffered) {
-      kindChoices.push({ name: `  compute   ${KIND_BLURB.compute}`, value: 'compute' });
-    }
-    kindChoices.push(
-      { name: `  data      ${KIND_BLURB.data}`, value: 'data' },
-      { name: `  model     ${KIND_BLURB.model}`, value: 'model' },
-      { name: `  skill     ${KIND_BLURB.skill}`, value: 'skill' },
-    );
-
-    const { kindChoice } = await promptWithEsc(inquirer, [{
-      type: 'list', pageSize: 10, name: 'kindChoice',
-      message: 'Kind:',
-      choices: kindChoices,
-    }]);
-    kind = parseListingKind(kindChoice);
-    if (!kind) return;
-  }
+  const parents = await parentsNow(anybody());
+  console.log('\n  ═══ Sign up — register a listing ═══\n');
+  console.log('  What are you listing?\n');
+  const isLinux = process.platform === 'linux';
+  if (!isLinux) console.log('  compute (GPU rental) is a Linux NVIDIA host chapter — hidden on this OS.\n');
+  const kinds = LISTING_KINDS.filter((one) => isLinux || one !== 'compute');
+  const { kindChoice } = await promptWithEsc(inquirer, [{
+    type: 'list', pageSize: 10, name: 'kindChoice', message: 'Kind:',
+    choices: kindLines(kinds, parents).map((line, i) => ({ name: `  ${line}`, value: kinds[i] })),
+  }]);
+  const kind = parseListingKind(kindChoice);
+  if (!kind) return;
 
   const agents = getAgents();
   const sameKind = agents.filter(a => (a.kind || 'agent') === kind).length;
@@ -1395,47 +1394,18 @@ async function addAgentScreen(inquirer) {
     return;
   }
 
-  const { name } = await promptWithEsc(inquirer, [{ type: 'input', name: 'name', message: `Identity name (lowercase, no spaces — becomes ${advertisedIdentity('<name>', kind)}):` }]);
+  const { name } = await promptWithEsc(inquirer, [{ type: 'input', name: 'name', message: `Identity name (${becomes(parents[kind])}):` }]);
   if (!name) { console.log('\n  ❌ Name required.\n'); return; }
 
-  const preview = advertisedIdentity(name, kind);
+  const whole = parents[kind] ? `${name.trim().toLowerCase().replace(/@+$/, '')}.${parents[kind]}` : null;
+  const preview = whole ?? name; // Junction41 may not say it now
   for (const other of agents) {
-    const otherName = other.identity || other.pendingName;
-    if (otherName && listingsCollide(otherName, name, kind)) {
+    if (listingsCollide(door.facts(other.id) ?? other, { name, whole, kind })) {
       console.log(`\n  ❌ ${preview} is already used by local listing ${other.id} (${listingKindOf(other)}).`);
       console.log('     Pick a new name. Do not reuse a working agent name for a GPU box.\n');
       await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
       return;
     }
-  }
-
-  if (signupStopsAtIdentity(purpose)) {
-    console.log(`\n  ─── Creating listing ───`);
-    console.log(`  Kind:     ${kind}`);
-    console.log(`  ID:       ${agentId}`);
-    console.log(`  Identity: ${preview}`);
-    console.log('');
-
-    const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: 'Proceed with setup?', default: false }]);
-    if (!confirm) return;
-
-    try {
-      console.log('');
-      console.log('  ℹ️  Registration waits for block confirmations (can take 5-20 min).');
-      console.log('  Press Ctrl+C to return to menu — registration continues on the platform.\n');
-      const setupArgs = [process.argv[1], 'setup', agentId, name, '--kind', 'agent', '--profile-name', name, '--profile-description', 'Buyer identity'];
-      const exitCode = await runCommandAsync(process.execPath, setupArgs);
-      if (exitCode === 0) {
-        await hireScreen(inquirer);
-        return;
-      }
-      console.log(`\n  ❌ Setup failed (exit code ${exitCode}).`);
-      console.log('     If registration was in progress, use "Retry Registration" from the agent detail screen.\n');
-    } catch (e) {
-      console.log(`\n  ❌ Setup failed: ${e.message}\n`);
-    }
-    await promptWithEsc(inquirer, [{ type: 'input', name: 'ok', message: 'Press Enter or ESC to go back' }]);
-    return;
   }
 
   const tplDir = path.join(__dirname, '..', 'templates');
@@ -3086,7 +3056,7 @@ async function askAddressAgain(inquirer) {
 }
 
 /** What an earlier try to register left in keys.json: `saveFacts` takes a field away that is set to undefined. */
-const NO_REGISTRATION = Object.freeze({ identity: undefined, iAddress: undefined, registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, registrationTimestamp: undefined });
+const NO_REGISTRATION = Object.freeze({ ...NOTHING_OPEN, identity: undefined, iAddress: undefined });
 
 async function retryRegisterScreen(inquirer, agentId, keys) {
   console.clear();
@@ -3094,12 +3064,12 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
   console.log(`  R-Address: ${keys.address}`);
   console.log(`  Network:   ${keys.network || 'verustest'}\n`);
 
-  // Check if we have a name from a previous attempt
+  // The name of an earlier try, whole where Junction41 said it
   let keysData = door.facts(agentId);
-  let identityName = keysData.identityName || keysData.pendingName || '';
+  let identityName = keysData.registeringAs || keysData.identity || keysData.pendingName || '';
 
   // Show current state to help user decide
-  if (keysData.identity) console.log(`  Previous name: ${keysData.identity}`);
+  if (identityName) console.log(`  Previous name: ${identityName}`);
   if (keysData.registrationStatus) console.log(`  Status: ${keysData.registrationStatus}`);
   if (keysData.onboardId) console.log(`  Onboard ID: ${keysData.onboardId}`);
   console.log('');
@@ -3116,20 +3086,14 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
 
   if (action === 'recover') {
     if (!identityName) {
-      const retryKind = parseListingKind(keysData.kind) || 'agent';
-      const { name } = await promptWithEsc(inquirer, [{ type: 'input', name: 'name', message: `What name did you register? (e.g. "myagent" for ${advertisedIdentity('myagent', retryKind)}):` }]);
+      const { name } = await promptWithEsc(inquirer, [{ type: 'input', name: 'name', message: 'What name did you register? (e.g. "myagent", or the whole name):' }]);
       if (!name) { console.log('\n  ❌ Name required.\n'); return; }
-      identityName = name;
+      identityName = name.trim();
+      // Below which parent it stands, `recover` finds out: the key says which one is this sovagent's own.
+      door.saveFacts(agentId, identityName.includes('.') ? { identity: identityName, registrationStatus: 'timeout' } : { pendingName: identityName, registrationStatus: 'timeout' });
     }
 
-    const recoverKind = parseListingKind(keysData.kind) || kindFromIdentityName(identityName) || 'agent';
-    keysData = door.saveFacts(agentId, {
-      identity: identityName.includes('@') ? identityName : advertisedIdentity(identityName, recoverKind),
-      kind: recoverKind,
-      registrationStatus: 'timeout',
-    });
-
-    console.log(`\n  Recovering ${keysData.identity}...\n`);
+    console.log(`\n  Recovering ${identityName}...\n`);
     const exitCode = await runCommandAsync(process.execPath, [process.argv[1], 'recover', agentId]);
 
     if (exitCode === 0) {
@@ -3140,16 +3104,16 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
     }
   } else if (action === 'clean_register') {
     // Clear all stale registration state
-    const previousName = keysData.identity || identityName;
-    keysData = door.saveFacts(agentId, { ...NO_REGISTRATION, pendingName: undefined });
+    const previousName = identityName;
+    keysData = door.saveFacts(agentId, NO_REGISTRATION);
     console.log('\n  ✅ Stale registration state cleared.\n');
 
-    const cleanKind = parseListingKind(keysData.kind) || kindFromIdentityName(previousName) || 'agent';
+    const cleanKind = resolveListingKind(keysData.kind, previousName);
     const { name } = await promptWithEsc(inquirer, [{ type: 'input', name: 'name', message: 'Identity name:', default: previousName ? leafFromIdentity(previousName) : '' }]);
     if (!name) { console.log('\n  ❌ Name required.\n'); return; }
     identityName = name;
 
-    const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Register ${advertisedIdentity(identityName, cleanKind)} on-chain?`, default: false }]);
+    const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Register ${await nameNow(anybody(), identityName, cleanKind) ?? identityName} on-chain?`, default: false }]);
     if (!confirm) return;
 
     keysData = door.saveFacts(agentId, { pendingName: identityName, kind: cleanKind });
@@ -3177,7 +3141,7 @@ async function retryRegisterScreen(inquirer, agentId, keys) {
     // Clear stale state for fresh registration
     keysData = door.saveFacts(agentId, { ...NO_REGISTRATION, pendingName: identityName, kind: freshKind });
 
-    const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Register ${advertisedIdentity(identityName, freshKind)} on-chain?`, default: false }]);
+    const { confirm } = await promptWithEsc(inquirer, [{ type: 'confirm', name: 'confirm', message: `Register ${await nameNow(anybody(), identityName, freshKind) ?? identityName} on-chain?`, default: false }]);
     if (!confirm) return;
 
     console.log('');

@@ -27,6 +27,11 @@ const writeNote = (root, addresses) => files.replace(noteOf(root), JSON.stringif
 
 const orNone = (e) => { if (e.rpcCode === NOT_FOUND) return null; throw e; };
 
+/** For those whose whole name isn't noted here: the one VerusID of the possible ones that their key signs for, if there is one by now. */
+async function findNames(all, node) {
+  for (const s of all) for (const iAddress of s.maybe ?? []) if (!s.iAddress && await isKeyOf({ address: s.address, iAddress }, node)) { s.iAddress = iAddress; s.addresses.push(iAddress); }
+}
+
 /** Puts in each key that the node doesn't have. A mark says so before. */
 async function putIn(all, { root, node }) {
   for (const s of all) {
@@ -93,4 +98,4 @@ async function prove(all, { root, node, say }) {
   throw refuse('NODE_PROOF', `Your Verus node can't sign for ${faults.map((s) => `${s.id}: ${s.why}`).join('; for ')}. So it signs for nobody new, and who signed until now signs on. Call the same command again. If it says the same, tell us.`);
 }
 
-module.exports = { lookBack, prove, putIn };
+module.exports = { findNames, lookBack, prove, putIn };

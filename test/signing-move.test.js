@@ -79,9 +79,8 @@ test('no name and no money yet: it goes along without looking back. A name that 
   const { identity, iAddress, ...keys } = JSON.parse(fs.readFileSync(keysOf('late'), 'utf8'));
   late.ids[0].identity.name = 'sovalate';
   const { identity: name } = require('./helpers/public-key');
-  const { advertisedIdentity } = require('../src/listing-kind');
   const { addressOfName } = require('../src/verus-primitives');
-  late.ids[0].iAddress = addressOfName(advertisedIdentity('sovalate', 'agent'), 'verustest');
+  late.ids[0].iAddress = addressOfName('sovalate.agentplatform@', 'verustest'); // below which parent it stands, keys.json doesn't know
   assert.equal(typeof name, 'function');
   fs.writeFileSync(keysOf('late'), JSON.stringify({ ...keys, pendingName: 'sovalate' }));
   fs.writeFileSync(keysOf('other'), JSON.stringify({ ...JSON.parse(fs.readFileSync(keysOf('other'), 'utf8')), pendingName: 'nobody-has-it' }));

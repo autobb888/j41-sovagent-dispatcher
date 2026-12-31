@@ -171,7 +171,8 @@ let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
 const { modelGoneText, modelNotSet, answersWithModel } = require('./model-check.js');
-const { registerIdentity, whoseIdentity } = require('./register-identity.js');
+const { NOTHING_OPEN, lookAgain, registerIdentity, timedOut, whoseIdentity } = require('./register-identity.js');
+const newName = require('./new-name');
 const { SignChannelHost, signBinds } = require('./sign-channel-host.js');
 const workerMessages = require('./worker-messages.js');
 const { EgressProxyHost, deriveAllowedHosts, isolatedGatewayIp, EGRESS_PROXY_PORT } = require('./egress-proxy.js');
@@ -489,8 +490,8 @@ const {
   sellsCatalog,
   KINDS_IN_WORDS,
   LISTING_KINDS,
-  advertisedIdentity,
   listingsCollide,
+  resolveListingKind,
   listingIdPrefix,
   labourServicesAllowed,
   labourServicesOrEmpty,
@@ -786,6 +787,8 @@ const ownSovagents = () => require('./hosting/commands').onlyOwn(listRegisteredA
  * running dispatcher's agents: its key handle, and the names that were set on it since. Leave out what isn't known yet.
  */
 const sessionOf = ({ key, identity, iAddress }) => require('./signer/session').newAgent(key, { apiUrl: J41_API_URL, identityName: identity, iAddress, network: J41_NETWORK });
+/** A client of nobody's, for what Junction41 says to everybody. */
+const anybody = () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl: J41_API_URL }); };
 
 /** Saves public fields in a sovagent's keys.json, and sets them on `keys`, that was read before. Undefined takes a field away. */
 function saveKeyFacts(agentId, keys, patch) {
@@ -1800,13 +1803,9 @@ program
     const { ask, done } = walkthrough('nothing was saved. Run quickstart again.');
 
     console.log('What are you listing?\n');
-    console.log(`  DeFi is off on ${NATIVE_COIN} — every kind mints as name.agentplatform@.`);
-    console.log('  Kind is stored on the identity (config.kind).\n');
-    console.log('  agent    An AI you hire to do a task');
-    console.log('  compute  A GPU / SSH box buyers can rent');
-    console.log('  data     A dataset agents can query (you host the bytes)');
-    console.log('  model    Talk to a specific model that is for sale');
-    console.log('  skill    A folder with instructions and small scripts that one adds to an AI\n');
+    const parents = await newName.parentsNow(anybody());
+    newName.kindLines(LISTING_KINDS, parents).forEach((line) => console.log(`  ${line}`));
+    console.log('');
     const kindRaw = await ask('Kind', 'agent');
     const kind = parseListingKind(kindRaw);
     if (!kind) {
@@ -1815,7 +1814,7 @@ program
       process.exit(1);
     }
 
-    const name = await ask(`Choose a name (lowercase, no spaces — becomes ${advertisedIdentity('<name>', kind)})`, '');
+    const name = await ask(`Choose a name (${newName.becomes(parents[kind])})`, '');
     if (!name) { console.error('❌ Name required'); done(); process.exit(1); }
 
     let template = '';
@@ -1898,7 +1897,7 @@ program
 
     done();
 
-    const preview = advertisedIdentity(name, kind);
+    const preview = parents[kind] ? `${name.replace(/@+$/, '')}.${parents[kind]}` : name;
     const localId = `${listingIdPrefix(kind)}-1`;
     console.log('\n─── Configuration ───');
     console.log(`  Kind:     ${kind}`);
@@ -2103,17 +2102,17 @@ program
     }
 
     const kind = requireListingKind(options.kind);
-    const preview = advertisedIdentity(identityName, kind);
+    const shown = await newName.nameNow(anybody(), identityName, kind); // null: Junction41 doesn't say it now
+    const preview = shown ?? identityName;
     assertDataDescriptions(kind, preview, [options.profileDescription, options.serviceDescription]);
     const allAgents = listRegisteredAgents();
     for (const other of allAgents) {
       if (other === agentId) continue;
       const otherKeys = loadAgentKeys(other);
       if (!otherKeys) continue;
-      const otherName = otherKeys.identity || otherKeys.pendingName;
-      if (otherName && listingsCollide(otherName, identityName, kind)) {
+      if (listingsCollide(otherKeys, { name: identityName, whole: shown, kind })) {
         const status = otherKeys.registrationStatus || (otherKeys.iAddress ? 'registered' : 'pending');
-        console.error(`❌ Name "${identityName}" is already ${status} on ${other}.`);
+        console.error(`❌ The name ${preview} is already ${status} on ${other}.`);
         if (status === 'timeout') {
           console.error(`   Run: j41-dispatcher recover ${other}`);
         } else if (otherKeys.iAddress) {
@@ -2128,14 +2127,12 @@ program
     sayWhoReads('register', options, { say: (line) => console.log(`  ${line}`) });
     console.log(`   Address: ${keys.address}`);
 
-    const agent = sessionOf({ key: keys.key });
-
     try {
       const result = await registerIdentity({
-        agent, name: identityName, preview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch),
+        client: sessionOf({ key: keys.key }).client, key: keys.key, name: identityName, shown, kind, facts: door.facts(agentId), save: (patch) => saveKeyFacts(agentId, keys, patch), say: (line) => console.log(line),
       });
 
-      console.log(result.isTakenOver ? `\n✅ ${preview} was registered already, and it is yours.` : `\n✅ ${agentId} identity registered on-chain!`);
+      console.log(result.isTakenOver ? `\n✅ ${result.identity} was registered already, and it is yours.` : `\n✅ ${agentId} identity registered on-chain!`);
       console.log(`   Identity: ${result.identity}`);
       console.log(`   i-Address: ${result.iAddress}`);
 
@@ -2244,17 +2241,9 @@ program
 
       // Save partial state on timeout so the user can recover
       if (e.name === 'RegistrationTimeoutError' || (e.message && e.message.includes('timed out'))) {
-        saveKeyFacts(agentId, keys, {
-          identity: e.identityName || advertisedIdentity(identityName, kind),
-          kind,
-          pendingName: undefined,
-          registrationStatus: 'timeout',
-          registrationTimestamp: new Date().toISOString(),
-          ...(e.onboardId && { onboardId: e.onboardId }),
-          ...(e.lastStatus && { lastOnboardStatus: e.lastStatus }),
-        });
+        saveKeyFacts(agentId, keys, { ...timedOut(e), registrationTimestamp: new Date().toISOString() });
         console.error(`\n⚠️  Partial state saved to keys.json`);
-        console.error(`   The identity "${keys.identity}" may already exist on-chain.`);
+        console.error(`   ${keys.identity ?? identityName} may already exist on-chain.`);
         console.error(`   To check and recover: j41-dispatcher recover ${agentId}`);
       }
 
@@ -2423,163 +2412,65 @@ program
       return;
     }
 
-    // Interrupted while it waited (register-identity.js): from here on it is the same as a wait that ran out.
-    if (!keys.identity && keys.pendingName) {
-      saveKeyFacts(agentId, keys, { identity: advertisedIdentity(keys.pendingName, keys.kind || 'agent'), registrationStatus: 'timeout', pendingName: undefined });
-    }
-
-    if (!keys.identity) {
+    const said = keys.registeringAs ?? keys.identity ?? keys.pendingName;
+    if (!said) {
       console.error(`❌ No identity name saved in keys.json — cannot recover.`);
-      console.error(`   If you know the identity name, add it to keys.json manually and retry.`);
+      console.error(`   If you know the whole name, add it to keys.json as "identity" and retry.`);
       process.exit(1);
     }
 
-    console.log(`\n→ Recovering ${agentId} (${keys.identity})...`);
-
-    // Strategy 1: If we have an onboardId, check its status directly
-    if (keys.onboardId) {
-      console.log(`   Checking onboard status (${keys.onboardId})...`);
-      const agent = sessionOf({ key: keys.key });
-
-      try {
-        const status = await agent._client.onboardStatus(keys.onboardId);
-        console.log(`   Onboard status: ${status.status}`);
-
-        if (status.status === 'registered') {
-          // Identity exists — extract iAddress
-          let iAddress = status.iAddress;
-
-          // If iAddress is still pending, poll a bit more
-          if (!iAddress || iAddress === 'pending-lookup') {
-            console.log(`   Waiting for i-address...`);
-            let attempts = 0;
-            while ((!iAddress || iAddress === 'pending-lookup') && attempts < 18) {
-              await new Promise(r => setTimeout(r, 10_000));
-              const s = await agent._client.onboardStatus(keys.onboardId);
-              iAddress = s.iAddress;
-              attempts++;
-              if (attempts % 3 === 0) {
-                console.log(`   Still waiting... (${attempts * 10}s)`);
-              }
-            }
-          }
-
-          if (iAddress && iAddress !== 'pending-lookup') {
-            saveKeyFacts(agentId, keys, { iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
-            console.log(`\n✅ Recovery successful!`);
-            console.log(`   Identity: ${keys.identity}`);
-            console.log(`   i-Address: ${iAddress}`);
-            console.log(`\n   Next: j41-dispatcher finalize ${agentId}`);
-            return;
-          }
-        }
-
-        if (status.status === 'failed') {
-          console.error(`\n❌ Registration failed on-chain: ${status.error || 'unknown error'}`);
-          console.error(`   You may need to re-register: j41-dispatcher register ${agentId} <name>`);
-          // Clean up timeout state so register can be retried
-          saveKeyFacts(agentId, keys, { pendingName: undefined, registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, identity: undefined });
-          process.exit(1);
-        }
-
-        // Still confirming — tell user to wait
-        console.log(`\n⏳ Identity is still confirming (status: ${status.status}).`);
-        console.log(`   Try again in a few minutes: j41-dispatcher recover ${agentId}`);
-        return;
-      } catch (err) {
-        console.error(`   Onboard status check failed: ${err.message}`);
-        console.log(`   Falling back to login check...`);
-      }
+    console.log(`\n→ Recovering ${agentId} (${said})...`);
+    const { client } = sessionOf({ key: keys.key });
+    let found = await lookAgain({ client, facts: keys, address: keys.address });
+    // Registered, and its i-address isn't known yet: that is a matter of a moment.
+    for (let tries = 0; found.is === 'open' && found.status === 'registered' && tries < 18; tries += 1) {
+      if (!tries) console.log('   Waiting for i-address...');
+      await new Promise((r) => { setTimeout(r, 10_000); });
+      found = await lookAgain({ client, facts: keys, address: keys.address });
     }
-
-    // Strategy 2: Try to log in — if it works, the identity exists
-    const agent = sessionOf({ key: keys.key, identity: keys.identity });
-    const found = await whoseIdentity(agent.client, keys.identity, keys.address);
-    if (found.whose === 'own') {
-      saveKeyFacts(agentId, keys, { iAddress: found.iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
+    if (found.is === 'own') {
+      saveKeyFacts(agentId, keys, { ...NOTHING_OPEN, identity: found.identity, iAddress: found.iAddress, kind: keys.kind === 'general' ? 'general' : resolveListingKind(keys.kind, found.identity) }); // general: one that only buys
       console.log(`\n✅ Recovery successful!`);
       console.log(`   Identity: ${keys.identity}`);
       console.log(`   i-Address: ${found.iAddress}`);
       console.log(`\n   Next: j41-dispatcher finalize ${agentId}`);
       return;
     }
-    console.log(`   Attempting login as ${keys.identity}...`);
+    if (found.is === 'open') {
+      console.log(`\n⏳ ${said} is still being registered (${untrusted(found.status, 40)}).${found.says ? ` ${untrusted(found.says, 300)}` : ''}`);
+      console.log(`   Try again in a few minutes: j41-dispatcher recover ${agentId}`);
+      return;
+    }
+    if (found.is === 'failed') {
+      console.error(`\n❌ Registration failed on-chain: ${untrusted(found.why ?? 'no reason given', 300)}`);
+      console.error(`   Register again: j41-dispatcher register ${agentId} <name>`);
+      saveKeyFacts(agentId, keys, { ...NOTHING_OPEN, identity: undefined });
+      process.exit(1);
+    }
+    if (found.is === 'unknown') {
+      console.error(`\n❌ What became of ${said} couldn't be read (${untrusted(found.why, 300)}). Nothing was changed. Try again in a few minutes.`);
+      process.exit(1);
+    }
 
-    try {
-      await agent.authenticate();
-      console.log(`   Login succeeded — identity exists on-chain!`);
-
-      // Try to get identity info for iAddress
-      try {
-        const idRaw = await agent._client.getIdentityRaw();
-        const iAddress = idRaw?.data?.identity?.identityaddress || idRaw?.iAddress;
-        if (iAddress) {
-          keys.iAddress = iAddress;
-        }
-      } catch {
-        // getIdentityRaw may not be available without full auth
-      }
-
-      saveKeyFacts(agentId, keys, { iAddress: keys.iAddress, pendingName: undefined, registrationStatus: undefined, registrationTimestamp: undefined, onboardId: undefined, lastOnboardStatus: undefined });
-
-      console.log(`\n✅ Recovery successful!`);
-      console.log(`   Identity: ${keys.identity}`);
-      if (keys.iAddress) console.log(`   i-Address: ${keys.iAddress}`);
-      console.log(`\n   Next: j41-dispatcher finalize ${agentId}`);
-    } catch (err) {
-      console.error(`   Login with ${agentId}'s key failed: ${err.message}`);
-
-      // Strategy 3: Cross-check other agents — maybe a different agent registered this name
-      console.log(`\n   Checking if another agent owns "${keys.identity}"...`);
-      const allAgents = listRegisteredAgents();
-      let foundOwner = null;
-
-      for (const other of allAgents) {
-        if (other === agentId) continue;
-        const otherKeys = loadAgentKeys(other);
-        if (!otherKeys?.key) continue;
-
-        try {
-          const otherAgent = sessionOf({ key: otherKeys.key, identity: keys.identity });
-          await otherAgent.authenticate();
-
-          // Success! This agent's key owns the identity
-          let iAddress;
-          try {
-            const idRaw = await otherAgent._client.getIdentityRaw();
-            iAddress = idRaw?.data?.identity?.identityaddress || idRaw?.iAddress;
-          } catch {}
-
-          foundOwner = { agentId: other, iAddress };
-          console.log(`\n   ✓ Identity "${keys.identity}" was registered by ${other}!`);
-          break;
-        } catch {
-          // This agent's key doesn't own it either — continue
-        }
-      }
-
-      if (foundOwner) {
-        console.log(`\n   The identity belongs to ${foundOwner.agentId}, not ${agentId}.`);
-        console.log(`   Cleaning up ${agentId}'s stale claim...`);
-
-        // Clean stale state from this agent
-        saveKeyFacts(agentId, keys, { identity: undefined, iAddress: undefined, registrationStatus: undefined, onboardId: undefined, lastOnboardStatus: undefined, pendingName: undefined });
-
-        // Make sure the owning agent has iAddress if it was missing
-        if (foundOwner.iAddress) {
-          const owner = door.facts(foundOwner.agentId);
-          if (owner && !owner.iAddress) door.saveFacts(foundOwner.agentId, { iAddress: foundOwner.iAddress, registrationStatus: undefined });
-        }
-
-        console.log(`\n✅ Resolved. "${keys.identity}" belongs to ${foundOwner.agentId}.`);
-        console.log(`   ${agentId} is now clean — register it with a different name.`);
-      } else {
-        console.error(`\n❌ Identity "${keys.identity}" not found on any local agent's key.`);
-        console.error(`   The identity may not exist on-chain yet (wait and retry),`);
-        console.error(`   or use "Re-register" in the dashboard to clear state and try again.`);
-        process.exit(1);
+    // Nobody's by this key. Another sovagent here may have registered it.
+    console.log(`\n   Checking if another agent owns ${said}...`);
+    const names = String(said).includes('.') ? [said] : newName.maybeNames(said, keys.kind);
+    for (const other of listRegisteredAgents().filter((id) => id !== agentId)) {
+      const { address } = door.facts(other) ?? {};
+      for (const name of address ? names : []) {
+        const { whose, iAddress } = await whoseIdentity(client, name, address);
+        if (whose !== 'own') continue;
+        console.log(`\n   ✓ ${name} belongs to ${other}, not ${agentId}.`);
+        saveKeyFacts(agentId, keys, { ...NOTHING_OPEN, identity: undefined, iAddress: undefined });
+        // Make sure the owning agent has its i-address if it was missing
+        if (!door.facts(other).iAddress) door.saveFacts(other, { ...NOTHING_OPEN, identity: name, iAddress });
+        console.log(`\n✅ Resolved. ${agentId} is now clean — register it with a different name.`);
+        return;
       }
     }
+    console.error(`\n❌ ${said} isn't there, by the key of any sovagent here.`);
+    console.error(`   It may not be on the chain yet (wait and retry), or use "Re-register" in the dashboard to clear state and try again.`);
+    process.exit(1);
   });
 
 /** What giving somebody the right to take a VerusID back works with (buying/authority.js). */
@@ -6555,33 +6446,31 @@ program
       console.log(`  ✓ Already registered: ${keys.identity}`);
     } else {
       const kind = requireListingKind(options.kind, keys.kind || 'agent');
-      const setupPreview = advertisedIdentity(identityName, kind);
+      const shown = await newName.nameNow(anybody(), identityName, kind); // null: Junction41 doesn't say it now
+      const setupPreview = shown ?? identityName;
       assertDataDescriptions(kind, setupPreview, [options.profileDescription, options.serviceDescription]);
       const setupAllAgents = listRegisteredAgents();
       for (const other of setupAllAgents) {
         if (other === agentId) continue;
         const otherKeys = loadAgentKeys(other);
         if (!otherKeys) continue;
-        const otherName = otherKeys.identity || otherKeys.pendingName;
-        if (otherName && listingsCollide(otherName, identityName, kind)) {
-          console.error(`  ❌ Name "${identityName}" is already claimed by ${other}.`);
+        if (listingsCollide(otherKeys, { name: identityName, whole: shown, kind })) {
+          console.error(`  ❌ The name ${setupPreview} is already claimed by ${other}.`);
           console.error(`     Pick a different name, or clear ${other}'s state first.`);
           process.exit(1);
         }
       }
-      const agent = sessionOf({ key: keys.key });
-
       try {
         console.log(`  → Registering ${setupPreview} (kind=${kind}, this may take several minutes)...`);
         const regResult = await registerIdentity({
-          agent, name: identityName, preview: setupPreview, kind, network: J41_NETWORK, address: keys.address, save: (patch) => saveKeyFacts(agentId, keys, patch), takesLight: true,
+          client: sessionOf({ key: keys.key }).client, key: keys.key, name: identityName, shown, kind, facts: door.facts(agentId), save: (patch) => saveKeyFacts(agentId, keys, patch), say: (line) => console.log(line), takesLight: true,
         });
         console.log(regResult.isTakenOver
           ? `  ✓ ${regResult.identity} was registered already, and it is yours (${regResult.iAddress})`
           : `  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
       } catch (e) {
         if (e.name === 'RegistrationTimeoutError' || (e.message && e.message.includes('timed out'))) {
-          saveKeyFacts(agentId, keys, { identity: e.identityName || setupPreview, kind, pendingName: undefined, registrationStatus: 'timeout', ...(e.onboardId && { onboardId: e.onboardId }) });
+          saveKeyFacts(agentId, keys, timedOut(e));
           console.error(`  ⚠️  Registration timed out. Run: j41-dispatcher recover ${agentId}`);
           console.error(`     Then re-run: j41-dispatcher setup ${agentId} ${identityName} --kind ${kind} [flags...]`);
           process.exit(1);
@@ -6712,7 +6601,7 @@ program
     if (services.length) {
       console.log(`  Service:  ${services[0].name} — ${services[0].price} ${services[0].currency}`);
     }
-    const doneKind = parseListingKind(keys.kind) || parseListingKind(options.kind) || 'agent';
+    const doneKind = resolveListingKind(keys.kind ?? options.kind, keys.identity);
     if (doneKind === 'compute') {
       console.log(`\n  Next: j41-dispatcher rental-setup ${agentId} --hours <n> --price <vrsc>`);
     } else if (doneKind === 'model') {
@@ -7449,7 +7338,7 @@ datasetsCmd
       process.exit(1);
     }
     // Only a data agent's catalog is served by the door, and only on a data agent is an untyped entry a dataset entry.
-    if (!(sellsCatalog(keys.kind) || String(keys.identity || '').toLowerCase().startsWith('pippinapples'))) {
+    if (!sellsCatalog(resolveListingKind(keys.kind, keys.identity))) {
       console.error(`❌ DATASETS_NOT_DATA_AGENT: ${agentId} sells neither data nor skills (kind ${keys.kind || 'not set'}); its datasets would not be served. Nothing was written.`);
       process.exit(1);
     }
@@ -7520,7 +7409,7 @@ datasetsCmd
         const why = `login failed: ${e.message}`;
         client = { getIdentityRaw: async () => { throw new Error(why); }, getMyDatasetCatalog: async () => { throw new Error(why); } };
       }
-      const isData = sellsCatalog(keys.kind) || String(keys.identity || '').toLowerCase().startsWith('pippinapples');
+      const isData = sellsCatalog(resolveListingKind(keys.kind, keys.identity));
       const r = await runDatasetsList({ client, agentDir, listingType: isData ? 'dataset' : null });
       for (const line of datasetsListLines(r, { agentId })) console.log(line);
     } finally {
@@ -9455,7 +9344,7 @@ program
         datasetSecret = crypto.randomBytes(32);
         fs.writeFileSync(tokenKeyPath, datasetSecret, { mode: 0o600 });
       }
-      const isDataAgent = (a) => sellsCatalog(a.kind) || String(a.identity || '').toLowerCase().startsWith('pippinapples');
+      const isDataAgent = (a) => sellsCatalog(resolveListingKind(a.kind, a.identity));
       setOrchardDoor(createOrchardDoor({
         // 2B Task 3: the dispatcher's one scan gate, shared with every data contract's queries.
         scanGate: datasetReadersOf(state).scanGate,
@@ -24113,16 +24002,6 @@ function walletWrites(v) {
 }
 
 /**
- * `dt3worker1.agentplatform@` → `dt3worker1@` for the fleet table only. Every
- * agent shares the parent, so it is column width spent on nothing; the full
- * name is still printed by `wallet show` and by `--json`.
- */
-function walletShortIdentity(identity) {
-  const m = /^([^.@]+)\.[^@]*@$/.exec(String(identity || ''));
-  return m ? `${m[1]}@` : String(identity || '');
-}
-
-/**
  * Query every agent. Balances are null — never 0 — for any agent we could not
  * ask (unregistered, or the query failed). Zero means "we looked and the tank
  * is empty"; null means "we could not look", and printing 0 for the second is
@@ -24284,7 +24163,7 @@ async function walletList(state, opts = {}) {
   console.log(`\nFleet Wallet — ${J41_NETWORK} (${J41_API_URL})\n`);
   // Widths follow the data. Agent ids are NEVER truncated: the id in this column
   // is what the operator types into `wallet sweep`, and a clipped one cannot be.
-  const label = r => (r.identity ? walletShortIdentity(r.identity) : '(not registered)');
+  const label = r => (r.identity || '(not registered)');
   const W = {
     agent: Math.max(5, ...rows.map(r => String(r.agentId).length)),
     identity: Math.max(8, ...rows.map(r => label(r).length)),

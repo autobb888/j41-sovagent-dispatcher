@@ -14,15 +14,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { guestIn, isDone, readNote } = require('../hosting/guest');
 const { readKeysFile } = require('../keys-file');
-const { advertisedIdentity } = require('../listing-kind');
 const refuse = require('../node/refuse');
 const { needs } = require('../node/room');
 const { untrusted } = require('../untrusted');
 const { addressOfName } = require('../verus-primitives');
-const { lookBack, prove, putIn } = require('./into-node');
+const { findNames, lookBack, prove, putIn } = require('./into-node');
 const { FOLDER } = require('./light-package');
 const { readMark, writeMark } = require('./marks');
 const { filesWithKey, oldWallets, setAside } = require('./node-wallet-files');
+const { maybeNames } = require('../new-name');
 const { NOT } = require('./not-with-node');
 const { openWork } = require('./open-work');
 
@@ -33,13 +33,14 @@ const count = (n) => `${n} ${n === 1 ? 'sovagent' : 'sovagents'}`;
 const keys = (n) => (n === 1 ? '1 key is' : `${n} keys are`);
 const namesOf = (all) => all.map((s) => s.id).join(', ');
 
-/** Every sovagent here that has a key, with what a move has to know of it. */
+/** Every sovagent here that has a key, with what a move has to know of it. `maybe`: where its VerusID is, if only the first part of its name is noted here. */
 function sovagentsOf({ door, agentsDir, network }) {
   return door.list().map((id) => ({ facts: door.facts(id), dir: path.join(agentsDir, id) })).filter(({ facts }) => facts.hasKey).map(({ facts, dir }) => {
-    const iAddress = facts.iAddress ?? addressOfName(facts.identity ?? (facts.pendingName && advertisedIdentity(facts.pendingName, facts.kind)), network);
+    const iAddress = facts.iAddress ?? addressOfName(facts.identity ?? facts.registeringAs, network);
+    const maybe = !iAddress && facts.pendingName ? maybeNames(facts.pendingName, facts.kind).map((name) => addressOfName(name, network)) : [];
     let owner = null;
     if (guestIn(dir)) { try { owner = readNote(dir)?.ownerName; } catch { /* its note is broken */ } owner = untrusted(owner ?? 'somebody else', 100); }
-    return { id: facts.id, dir, address: facts.address, pubkey: facts.pubkey, iAddress, addresses: [facts.address, iAddress].filter(Boolean), mark: readMark(dir), owner, isDone: isDone(dir) };
+    return { id: facts.id, dir, address: facts.address, pubkey: facts.pubkey, iAddress, maybe, addresses: [facts.address, iAddress].filter(Boolean), mark: readMark(dir), owner, isDone: isDone(dir) };
   });
 }
 
@@ -146,6 +147,7 @@ async function signFull(d, { isYes = false } = {}) {
   await d.nodeForMoney();
   say('✓ The node is ready');
   const its = { root: d.root, node, say };
+  await findNames(goes, node);
   await putIn(goes, its);
   say(`✓ ${keys(goes.length)} in the node`);
   const from = await lookBack(goes, its);

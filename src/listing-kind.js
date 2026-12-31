@@ -1,24 +1,19 @@
 'use strict';
 /**
- * Listing kinds the platform mints. The same five, in the same words, stand in
- * hosting/kinds of @junction41/sovagent-sdk and in Junction41 itself: one that is added goes into all three.
+ * The five kinds of listing. The same five, in the same words, stand in the SDK and in Junction41 itself: one that is added goes into all three.
  *
- * Intended parents: sovagent@ / sovcompute@ / sovdata@ / sovmodel@.
- * VRSCTEST DeFi is off, so new names mint under agentplatform@ and the real
- * kind is stored in platform.config.kind / keys.json.
+ * Each kind has a parent of its own (`PARENTS` in the SDK's keys): what stands below sovdata@ sells data, whatever it writes. Buyers and the names from
+ * before stand below agentplatform@, and there the kind is in keys.json and in the content of the name. Below which parent a new name is made, Junction41
+ * says (new-name.js).
  */
+const { PARENTS, kindOfParent } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 
 const LISTING_KINDS = Object.freeze(['agent', 'compute', 'data', 'model', 'skill']);
 
-const KIND_PARENTS = Object.freeze({
-  agent: 'sovagent@',
-  compute: 'sovcompute@',
-  data: 'sovdata@',
-  model: 'sovmodel@',
-  skill: 'agentplatform@', // no parent of its own
-});
-
-const LEGACY_AGENT_PARENT = 'agentplatform@';
+/** Where buyers stand, and all names from before the five parents. */
+const FIRST_PARENT = 'agentplatform@';
+/** The parent that a kind has for itself. */
+const parentOfKind = (kind) => { const row = PARENTS.find((one) => one.kind === kind); return row ? `${row.name}@` : null; };
 
 const KIND_BLURB = Object.freeze({
   agent: 'An AI you hire to do an advertised task',
@@ -38,21 +33,13 @@ const KINDS_IN_WORDS = `${LISTING_KINDS.slice(0, -1).join(', ')}, or ${LISTING_K
 /** Data and skills are sold out of a catalog that the seller's own computer serves, and no model or worker has a part in it. */
 const sellsCatalog = (kind) => kind === 'data' || kind === 'skill';
 
-function advertisedIdentity(name, kind) {
-  const n = String(name || '').trim().replace(/@+$/, '');
-  if (!n) return '';
-  if (n.includes('.')) return n.endsWith('@') ? n : `${n}@`;
-  return `${n}.${LEGACY_AGENT_PARENT}`;
-}
+/** By the words of the name alone. Whoever has the identity before them asks the SDK, with its parent and its network. */
+const kindByName = (name) => kindOfParent(name, 'verustest');
 
+/** What a name sells, by its parent. Below agentplatform@ there can be any kind: `agent` is only the guess for a name that says nothing. Null: neither. */
 function kindFromIdentityName(name) {
-  if (!name) return null;
-  const n = String(name).trim().toLowerCase();
-  if (n.endsWith('.sovagent@') || n.endsWith('.agentplatform@')) return 'agent';
-  if (n.endsWith('.sovcompute@')) return 'compute';
-  if (n.endsWith('.sovdata@')) return 'data';
-  if (n.endsWith('.sovmodel@')) return 'model';
-  return null;
+  const said = String(name ?? '').trim().toLowerCase();
+  return said.endsWith(`.${FIRST_PARENT}`) ? 'agent' : kindByName(said);
 }
 
 function leafFromIdentity(name) {
@@ -75,19 +62,21 @@ function identitiesEqual(a, b) {
 }
 
 /**
- * Same leaf under agentplatform@ is a collision even across kinds — DeFi is
- * off, so there is only one parent.
+ * Whether a new name would be one that a listing here has already. `other`: its keys.json. `whole`: the whole new name, or null while Junction41 doesn't say it.
+ * alice.sovagent@ and alice.sovdata@ are two names. Where one of the two isn't known whole, the same first part counts, unless the two are of different
+ * kinds and the new one stands below the parent of its own.
  */
-function listingsCollide(existing, candidate, kind) {
-  if (!existing || !candidate) return false;
-  const want = advertisedIdentity(candidate, kind);
-  if (identitiesEqual(existing, want) || identitiesEqual(existing, candidate)) return true;
-  return leafFromIdentity(existing) === leafFromIdentity(candidate)
-    && leafFromIdentity(existing) === leafFromIdentity(want);
+function listingsCollide(other, { name, whole, kind }) {
+  const theirs = other.identity ?? other.registeringAs;
+  if (theirs && whole) return identitiesEqual(theirs, whole);
+  const said = theirs ?? other.pendingName;
+  if (!said || leafFromIdentity(said).toLowerCase() !== leafFromIdentity(name).toLowerCase()) return false;
+  return !kindByName(whole) || resolveListingKind(other.kind, theirs) === kind;
 }
 
+/** The parent speaks first. Below agentplatform@ what was noted when it was set up. */
 function resolveListingKind(kind, identity) {
-  return parseListingKind(kind) || kindFromIdentityName(identity) || 'agent';
+  return kindByName(identity) || parseListingKind(kind) || kindFromIdentityName(identity) || 'agent';
 }
 
 /** Labour `registerService` is kind=agent only. Data is VDXF, model is api-setup, compute is rental-setup. */
@@ -104,7 +93,7 @@ function labourServicesOrEmpty(kind, identity, services) {
 const OWN_MODEL = 'Use a model that you run yourself, or one whose provider allows in its terms that access is passed on.';
 
 function assertApiSetupKind({ kind, identity } = {}) {
-  const k = parseListingKind(kind) || kindFromIdentityName(identity) || kind;
+  const k = kindByName(identity) || parseListingKind(kind) || kindFromIdentityName(identity) || kind;
   if (sellsCatalog(k)) {
     const err = new Error(
       `API_SETUP_WRONG_KIND: api-setup is for model (or agent) listings, not kind=${k}. Use: j41-dispatcher data-setup <id> --website https://...`,
@@ -117,13 +106,12 @@ function assertApiSetupKind({ kind, identity } = {}) {
 module.exports = {
   LISTING_KINDS,
   OWN_MODEL,
-  KIND_PARENTS,
   KIND_BLURB,
-  LEGACY_AGENT_PARENT,
+  FIRST_PARENT,
+  parentOfKind,
   parseListingKind,
   sellsCatalog,
   KINDS_IN_WORDS,
-  advertisedIdentity,
   kindFromIdentityName,
   leafFromIdentity,
   listingIdPrefix,

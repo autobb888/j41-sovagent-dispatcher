@@ -370,6 +370,18 @@ test('a sovagent is found by its name, first of all. That opens no gate, and Jun
 
   x.others = [other('noted', 'helper-1', { warning: [{ text: 'bad' }] }), other('self', 'helper-1', { verusId: x.WRITER }), other('dear', 'helper-1', { price: '9' }), other('read', 'helper-1', { sovguard: true }), other('open', 'helper-1', { takesSealedHires: false })];
   assert.deepEqual(await found('helper-1'), []);
+
+  // Two sellers with the same first part: who is meant, only a whole name says. The cheaper one doesn't get it.
+  x.others = [other('hers', 'helper-1', { price: '2' }), other('theirs', 'x', { verusId: x.OTHER ?? 'iCo8Ld2j4aSKyRWb4AMHYYLEz4wESR35KN', qualifiedName: 'helper-1.sovagent@', price: '0.5', description: 'Any work' }), other('dutch', 'z', {})];
+  const both = (await x.asks({ what: 'find', category: null, words: 'Dutch letters by helper-1' })).result.found;
+  assert.deepEqual(both.map((f) => [f.listing, f.sellerName]), [['hers', 'helper-1.agentplatform.VRSCTEST@'], ['theirs', 'helper-1.sovagent@'], ['dutch', 'z.agentplatform.VRSCTEST@']], 'shown both, with their whole names, and neither is the one that was named');
+  assert.deepEqual([await found('helper-1.sovagent@'), await found('Helper-1.agentplatform.VRSCTEST@, please')], [['theirs'], ['hers']], 'a whole name counts at once, and names nobody else');
+  x.others.push(other('one', 'writer-1', { description: 'Any work', price: '2.5' }));
+  assert.deepEqual(await found('helper-1 or writer-1'), ['one', 'theirs', 'hers'], 'the one name that is only one seller\'s goes first, dearer or not');
+  x.others.pop();
+  x.others = x.others.slice(0, 2).map((s) => (s.id === 'hers' ? { ...s, takesSealedHires: false } : s));
+  assert.deepEqual(await found('helper-1'), ['theirs']);
+  x.others = [];
   x.their.qualifiedName = 'helper-1.agentplatform@';
   x.identities[HELPER].recoveryauthority = x.WRITER;
   assert.deepEqual(await found('helper-1'), ['svc-h']);
