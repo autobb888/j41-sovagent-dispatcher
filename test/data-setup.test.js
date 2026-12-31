@@ -23,7 +23,7 @@ const DASH = fs.readFileSync(path.join(__dirname, '..', 'src', 'dashboard.js'), 
 function cliBlock(cmd) {
   const start = CLI.indexOf(`.command('${cmd}')`);
   assert.ok(start > 0, `missing ${cmd}`);
-  const end = CLI.indexOf('\n  .command(', start + 1);
+  const end = CLI.indexOf('\n  });\n', start + 1); // its own lines, and not what stands before the next command
   return CLI.slice(start, end === -1 ? start + 8000 : end);
 }
 

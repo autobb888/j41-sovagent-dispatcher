@@ -182,13 +182,18 @@ test('an identity read failure says so, and nothing is changed (m-7)', async () 
   assert.equal(h.calls.some((c) => c.startsWith('updateService')), false);
 });
 
-test('a broadcast rejection carries J41\'s detail and the retry hint (m-4)', async () => {
-  const rejected = Object.assign(new Error('Transaction rejected'), { code: 'TX_REJECTED', detail: '18: txn-mempool-conflict' });
+test('a broadcast rejection carries J41\'s detail and the retry hint (m-4), and says in words where somebody else has changed the VerusID', async () => {
+  let rejected = Object.assign(new Error('Transaction rejected'), { code: 'TX_REJECTED', detail: '26: mempool min fee not met' });
   const h = harness({ listings: [chainListing], over: { broadcast: async () => { throw rejected; } } });
   const r = await h.run('svc-chain', '2');
   assert.equal(r.code, 'TX_REJECTED');
-  assert.match(r.message, /Reason: 18: txn-mempool-conflict/);
+  assert.match(r.message, /Reason: 26: mempool min fee not met/);
   assert.match(r.message, /retry after it confirms/);
+  rejected = Object.assign(new Error('Transaction rejected'), { code: 'TX_REJECTED', detail: '18: txn-mempool-conflict' });
+  const other = await h.run('svc-chain', '2');
+  assert.equal(other.code, 'CHANGED_MEANWHILE');
+  assert.match(other.message, /^[^\n]*Another program changed this VerusID[^\n]*Nothing was written\. Run the same command again/);
+  assert.doesNotMatch(other.message, /Reason|retry after/);
 });
 
 test('only the old primary currency follows: another currency at the same amount is carried (X5)', async () => {

@@ -65,9 +65,9 @@ test('the SDK\'s removeAndRewriteVdxfFields (tunnel setup, profile edits) keeps 
 test('the broker job-record executor and the reputation tally use the guarded builder', () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8');
   // The executor builds with the key handle it is given, whose builder is the guarded one (test/signer-door.test.js, test/sign-broker-door.test.js).
-  assert.match(src('broker-executors.js'), /await ctx\.key\.buildIdentityUpdate\(\{/);
+  assert.match(src('broker-executors.js'), /ctx\.key\.buildIdentityUpdate\(\{/);
   assert.match(src('signer/light.js'), /async buildIdentityUpdate\(p\) \{[\s\S]+?return identityUpdate\.buildIdentityUpdateTx\(/);
-  assert.equal(src('reputation-tally-inbox.js').match(/await opts\.key\.buildIdentityUpdate\(\{/g).length, 2);
+  assert.equal(src('reputation-tally-inbox.js').match(/opts\.key\.buildIdentityUpdate\(\{/g).length, 2);
 });
 
 test('the job\'s own process writes nothing to the identity: the dispatcher does, from the inbox, one write at a time', () => {

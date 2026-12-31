@@ -280,7 +280,7 @@ function stubClient(identityData, over = {}) {
 
 const { keyOf } = require('./helpers/key-of');
 const idUpdate = require('../src/identity-update');
-const noBuild = keyOf({ wif: 'x' }, { buildIdentityUpdate: async () => { throw new Error('must not build'); } });
+const noBuild = keyOf(testKey(), { buildIdentityUpdate: async () => { throw new Error('must not build'); } });
 
 /** identityWith's contentmultimap on a real identity (generated key), optionally with a private address. */
 function realWith(services, opts = {}) {
