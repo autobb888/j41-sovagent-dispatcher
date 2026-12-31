@@ -239,7 +239,7 @@ test('one that has the new names already moves to offers too, and one with nothi
   const m = machine(t, none);
   assert.equal(await m.run(), true, m.text());
   assert.match(m.text(), /It sells nothing now/);
-  assert.deepEqual([none.content().since, none.content().values.length], [101, 1]);
+  assert.deepEqual([none.content().since, none.content().values.map((v) => v.key)], [101, ['listing.since', 'listing.kind']]);
   assert.equal(await m.run(), true);
   assert.match(m.said.at(-1), /has moved to offers already/);
 });
@@ -519,7 +519,7 @@ test('a refusal leaves nothing behind; no answer to the broadcast is no refusal;
   chain.refuse = () => new Error('bad-txns-inputs-spent');
   const m = machine(t, chain);
   assert.equal(await m.run(), false);
-  assert.match(m.text(), /wasn't taken \(bad-txns-inputs-spent\)\. Nothing was changed\./);
+  assert.match(m.text(), /❌ maple: Another program changed this VerusID[^\n]*Nothing was written\. Run the same command again in a minute or two: it reads everything anew\.$/);
   assert.deepEqual([fs.existsSync(m.note), m.stamps, m.held], [false, [], 0]);
 
   const { broadcast } = chain.client;

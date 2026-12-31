@@ -548,7 +548,7 @@ async function send({ agent, dir, client, at, goal, note = null, over }, deps) {
     } catch (e) {
       if (stands.isBegun) writeNote(dir, stands); else dropNote(dir);
       coins.unstamp(sent.txid);
-      throw new Error(`its transaction wasn't taken (${e.message}). ${goesOn}`);
+      throw e.code === 'CHANGED_MEANWHILE' ? e : new Error(`its transaction wasn't taken (${e.message}). ${goesOn}`);
     }
     keepWrite(agent.key.iAddress, sent.txid);
     return { ...stands, sent };
