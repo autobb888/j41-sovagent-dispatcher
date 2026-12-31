@@ -8,10 +8,10 @@ const {
   planOnboardingAfterProfile,
 } = require('../src/indexer-lag');
 
-test('isIndexerLagError: Invalid request format and 400/409 indexed codes', () => {
-  assert.equal(isIndexerLagError(new Error('Invalid request format')), true);
+test('isIndexerLagError goes by the code: a profile that Junction41 doesn\'t take is no name that is too new', () => {
+  assert.equal(isIndexerLagError(new Error('Invalid request format')), false);
   assert.equal(isIndexerLagError(Object.assign(new Error('bad json'), { status: 400 })), false);
-  assert.equal(isIndexerLagError(Object.assign(new Error('Invalid request format'), { status: 400 })), true);
+  assert.equal(isIndexerLagError(Object.assign(new Error('Invalid request format'), { statusCode: 400, code: 'VALIDATION_ERROR' })), false);
   assert.equal(isIndexerLagError(Object.assign(new Error('not indexed yet'), { status: 409 })), true);
   assert.equal(isIndexerLagError(Object.assign(new Error('IDENTITY_NOT_INDEXED'), { statusCode: 409 })), true);
   assert.equal(isIndexerLagError(new Error('network down')), false);
@@ -23,7 +23,7 @@ test('retryRegisterWithJ41 retries indexer lag 3 times then returns lag flag', a
   const sleeps = [];
   const out = await retryRegisterWithJ41(async () => {
     n += 1;
-    throw Object.assign(new Error('Invalid request format'), { status: 400 });
+    throw Object.assign(new Error('Not yet'), { statusCode: 409, code: 'IDENTITY_NOT_INDEXED' });
   }, { attempts: 3, delayMs: 5000, sleep: async (ms) => { sleeps.push(ms); } });
   assert.equal(out.ok, false);
   assert.equal(out.indexerLag, true);
@@ -38,7 +38,7 @@ test('retryRegisterWithJ41 succeeds on later attempt and does not retry other er
   let n = 0;
   const ok = await retryRegisterWithJ41(async () => {
     n += 1;
-    if (n < 2) throw new Error('Invalid request format');
+    if (n < 2) throw Object.assign(new Error('Not yet'), { statusCode: 409, code: 'IDENTITY_NOT_INDEXED' });
     return { agentId: 'a1' };
   }, { attempts: 3, delayMs: 1, sleep: async () => {} });
   assert.equal(ok.ok, true);

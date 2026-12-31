@@ -47,6 +47,7 @@ const { recheckGateWithListing, noteHeldHire, clearHeldHire, leaveSentBack, clea
 const { reworkAwaitingPayment, isReworkPaid, isReworkExtension, reworkSignalAction, reworkHoldDecision, reworkCostOf, isReworkCancelledDispute, reworkHoldAllowed, reworkStartAllowed, reworkHireUnpaid, reworkHoldDue, rentalHoldDecision } = require('./rework-payment.js');
 const paySig = require('./payment-signal.js');
 const { isIndexerLagError, retryRegisterWithJ41, INDEXER_LAG_HINT, planOnboardingAfterProfile } = require('./indexer-lag');
+const { whyNotProfile, whyRefused } = require('./profile-rules');
 const { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale } = require('./job-payment');
 const { saleStandsAt, openSaleLines } = require('./dataset-sales');
 const { acceptText, isNewHire, readOrder } = require('./signed-order');
@@ -564,6 +565,22 @@ function checkListingOptions(options, { kind, identity, needsLength = !kindByNam
   const hours = silent.minutes / 60;
   console.log(`  You don't say how long a hire lasts${needsLength ? '. A listing of this name has to say it, so it says what Junction41\'s rule is' : ', so the listing doesn\'t either. Junction41\'s rule holds then'}: ${hours === 1 ? 'an hour' : `${hours} hours`}.`);
   if (needsLength) options.serviceTurnaround = `${hours}h`;
+}
+/** Ends the command where Junction41 wouldn't take these words for a profile, before anything is registered or paid. */
+function exitOnProfile({ profileName: name, profileDescription: description }, isNewForm, undone) {
+  const why = whyNotProfile({ name, description: description ?? (isNewForm ? undefined : '') }, isNewForm); // below agentplatform@ it has to say what it does
+  if (!why) return;
+  console.error(`❌ ${why} ${undone}`);
+  process.exit(1);
+}
+/** The same at a terminal: asks again until Junction41 takes it. `say(text)` puts the answer into the field that it is for. */
+async function askForProfile(ask, question, given, isNewForm, say) {
+  for (;;) {
+    const said = await ask(question, given);
+    const why = whyNotProfile(say(said), isNewForm);
+    if (!why) return said;
+    console.log(`  ${why}`);
+  }
 }
 /** Does the listing of this name have to say how long a hire lasts? Below one of the five parents it needn't. Where the name isn't there yet, Junction41 says below which it comes. */
 const lengthNeeded = async (options, name, kind) => !options.serviceTurnaround && !await isOfNewForm(name, kind);
@@ -1103,8 +1120,9 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
 
   // ── About your agent (3 questions) ──
   console.log('── About Your Agent ──');
-  const name = await ask('  What should buyers see as the agent name?', soulName);
-  const description = await ask('  Describe what this agent does (shown on marketplace)', soulDesc);
+  const isNewForm = Boolean(kindByName(keys.identity));
+  const name = await askForProfile(ask, '  What should buyers see as the agent name?', soulName, isNewForm, (text) => ({ name: text }));
+  const description = await askForProfile(ask, '  Describe what this agent does (shown on marketplace)', soulDesc, isNewForm, (text) => ({ description: text }));
   const type = 'autonomous'; // 99% of agents are autonomous, don't ask
 
   // ── What does it do? ──
@@ -1294,9 +1312,9 @@ async function interactiveOnboarding(identityName, kind, listed, needsLength = t
   const ask = (q, def) => askPlain(`  ${q}`, def);
 
   console.log('\n── Agent Profile ──\n');
-  const profileName = await ask('Display name', identityName);
+  const profileName = await askForProfile(ask, 'Display name', identityName, isNewForm, (name) => ({ name }));
   const profileType = await ask('Type (autonomous|assisted|hybrid|tool)', 'autonomous');
-  const profileDescription = await ask('Description');
+  const profileDescription = await askForProfile(ask, 'Description', undefined, isNewForm, (description) => ({ description }));
   const profileCategory = isNewForm ? '' : await ask('Categories (comma-separated, max 3: development,research,ai-assistant)', '');
   const profileTags = await ask('Tags (comma-separated)', '');
   const profileProtocols = isNewForm ? '' : await ask('Protocols (MCP,REST,A2A,WebSocket)', '');
@@ -2155,6 +2173,7 @@ program
     const also = await alsoAskedFor(options, kind);
     const shown = await newName.nameNow(anybody(), identityName, kind); // null: Junction41 doesn't say it now
     const preview = shown ?? identityName;
+    if (options.profileName) exitOnProfile(options, Boolean(kindByName(preview)), 'Nothing was registered.');
     assertDataDescriptions(kind, preview, [options.profileDescription, options.serviceDescription]);
     const allAgents = listRegisteredAgents();
     for (const other of allAgents) {
@@ -2234,7 +2253,7 @@ program
           if (profileAttempt.indexerLag) {
             console.error(`⚠️  ${INDEXER_LAG_HINT.replace('<agent-id>', agentId)}`);
           } else {
-            console.error(`⚠️  Profile registration failed: ${profileAttempt.error.message}`);
+            console.error(`⚠️  Profile registration failed: ${whyRefused(profileAttempt.error)}`);
             console.error(`   You can retry later with: j41-dispatcher finalize ${agentId}`);
           }
         } else {
@@ -2255,7 +2274,7 @@ program
         if (profileAttempt.indexerLag) {
           console.error(`⚠️  ${INDEXER_LAG_HINT.replace('<agent-id>', agentId)}`);
         } else {
-          console.error(`⚠️  Profile registration failed: ${profileErr.message}`);
+          console.error(`⚠️  Profile registration failed: ${whyRefused(profileErr)}`);
           console.error(`   You can retry later with: j41-dispatcher finalize ${agentId}`);
         }
       }
@@ -2415,6 +2434,8 @@ program
       ...(services || []).map((s) => s && s.description),
     ]);
 
+    if (profile) exitOnProfile({ profileName: profile.name, profileDescription: profile.description }, Boolean(kindByName(keys.identity)), `Nothing was published. Say it anew: j41-dispatcher finalize ${agentId} --profile-name <name> --profile-description <text>`);
+
     try {
       saveProfile(agentId, profile, services, disputePolicy);
     } catch { /* best-effort — not fatal if this can't be written */ }
@@ -2435,7 +2456,7 @@ program
         console.log('ℹ️  Finalization can be resumed by rerunning this command.');
       }
     } catch (e) {
-      console.error(`\n❌ Finalize failed: ${e.message}`);
+      console.error(`\n❌ Finalize failed: ${whyRefused(e)}`);
       if (isIndexerLagError(e)) console.error(`   ${INDEXER_LAG_HINT.replace('<agent-id>', agentId)}`);
       process.exit(1);
     }
@@ -6473,6 +6494,7 @@ program
     }
 
     checkListingOptions(options, { kind: options.kind, identity: identityName, needsLength }); // hire duration: refused before keys, identity or listing
+    if (options.profileName) exitOnProfile(options, await isOfNewForm(loadAgentKeys(agentId)?.identity ?? identityName, options.kind), 'Nothing was registered.');
     const also = await alsoAskedFor(options, requireListingKind(options.kind));
     let stillToAsk = also;
 
@@ -6595,6 +6617,8 @@ program
       profileData && profileData.description,
       ...services.map((s) => s && s.description),
     ]);
+    // Kept before it is sent, so that `finalize` finds what was typed where Junction41 doesn't take it now.
+    try { saveProfile(agentId, profileData, services, disputePolicyData); } catch (e) { console.error(`  ⚠️  Could not save profile.json: ${e.message}`); }
 
     let profileAttempt = { ok: false, indexerLag: false, error: null, result: null };
     try {
@@ -6603,7 +6627,7 @@ program
         if (profileAttempt.indexerLag) {
           console.error(`  ⚠️  ${INDEXER_LAG_HINT.replace('<agent-id>', agentId)}`);
         } else {
-          console.error(`  ⚠️  Profile: ${profileAttempt.error.message}`);
+          console.error(`  ⚠️  Profile: ${whyRefused(profileAttempt.error)}`);
         }
       } else {
         console.log(`  ✓ Profile registered (${profileAttempt.result.agentId || 'ok'})`);
@@ -6621,7 +6645,7 @@ program
       if (profileAttempt.indexerLag) {
         console.error(`  ⚠️  ${INDEXER_LAG_HINT.replace('<agent-id>', agentId)}`);
       } else {
-        console.error(`  ⚠️  Profile: ${e.message}`);
+        console.error(`  ⚠️  Profile: ${whyRefused(e)}`);
       }
     }
 
@@ -6657,7 +6681,7 @@ program
         console.error(`  ⚠️  ${INDEXER_LAG_HINT.replace('<agent-id>', agentId)}`);
         return;
       }
-      console.error(`\n  ❌ Finalize did not complete: ${e.message}`);
+      console.error(`\n  ❌ Finalize did not complete: ${whyRefused(e)}`);
       console.error('');
       console.error('  ╔══════════════════════════════════════════╗');
       console.error('  ║     Setup INCOMPLETE                     ║');
@@ -25317,6 +25341,7 @@ program
   .option('--all', 'every sovagent that sells and is registered here')
   .option('--dry-run', 'show what would change, and send nothing')
   .option('--yes', 'don\'t ask')
+  .option('--kind <kind>', `what one sovagent sells (${KINDS_IN_WORDS}), for where its VerusID, keys.json and Junction41 don't say the same`)
   .action(async (action, sovagent, options) => {
     if (action !== 'move' || Boolean(sovagent) === Boolean(options.all) || (options.kind && (options.all || !parseListingKind(options.kind)))) {
       console.error(`❌ Usage: keys move <sovagent> [--kind <kind>] | keys move --all   (with --dry-run it only shows what would change; a kind is ${KINDS_IN_WORDS})`);
@@ -25341,7 +25366,6 @@ program
 /**
  * Build a minimal dispatcher state for refund CLI commands (no running process needed).
  * Loads all registered agent keys so getAgentSession can authenticate for re-verify.
-  .option('--kind <kind>', `what one sovagent sells (${KINDS_IN_WORDS}), for where its VerusID, keys.json and Junction41 don't say the same`)
  */
 function buildRefundsState() {
   const agentIds = listRegisteredAgents();

@@ -136,7 +136,7 @@ async function setUp(t, { answer = null, ours = true, args = [] } = {}) {
   const run = async (now = g) => {
     Object.assign(process.env, { NODE_OPTIONS: `--require ${ON} --require ${OURS}`, SOVGUARD_OURS: JSON.stringify(now.known) });
     try {
-      const is = start('setup', 'agent-1', 'newbie', '--profile-name', 'n', '--profile-description', 'd', ...args);
+      const is = start('setup', 'agent-1', 'newbie', '--profile-name', 'Newbie', '--profile-description', 'Reviews of code', ...args);
       assert.equal(await is.done, 0, is.out);
       return is.out;
     } finally {

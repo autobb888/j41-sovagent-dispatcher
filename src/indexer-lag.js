@@ -11,7 +11,6 @@ function isIndexerLagError(err) {
   const status = err.status || err.statusCode || err.httpStatus;
   if (code === 'SIGNATURE_INVALID' || Number(status) === 401) return false;
   if (SOON.includes(code)) return true;
-  if (/invalid request format/i.test(msg)) return true;
   if (Number(status) === 409 && /IDENTITY_NOT_INDEXED|not indexed/i.test(msg)) return true;
   return false;
 }

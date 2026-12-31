@@ -34,7 +34,7 @@ test('the same with register', async (t) => {
   const { j41, facts, start } = await rig(t);
   await start('init', '-n', '1').done;
   j41.names.newbie = own(facts().address);
-  const run = start('register', 'agent-1', 'newbie', '--profile-name', 'n');
+  const run = start('register', 'agent-1', 'newbie', '--profile-name', 'Newbie', '--profile-description', 'Reviews of code');
   assert.ok(await until(() => /Registering agent profile/.test(run.out) || run.code !== undefined));
   assert.match(run.out, /Registering agent profile/, run.out);
   assert.equal(facts().iAddress, I);

@@ -13,7 +13,7 @@ const { keyAddress } = require('../src/key-names');
 
 const DESCRIPTOR = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
 const SETUP = ['setup', 'agent-1', 'newbie', '--yes'];
-const FLAGS = [...SETUP, '--profile-name', 'n', '--profile-description', 'd', '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd'];
+const FLAGS = [...SETUP, '--profile-name', 'Newbie', '--profile-description', 'Reviews of code', '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd'];
 const at = (name) => keyAddress(name, 'verustest', 'before');
 const NAMES = { policy: 'terms.policy', session: 'terms.session', dispute: 'terms.dispute', markup: 'agent.markup', services: 'agent.services' };
 

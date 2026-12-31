@@ -94,7 +94,7 @@ test('register --finalize goes the same way, also with an identity that it takes
   j41.address = facts().address;
   j41.names.newbie = own(j41.address);
   j41.coins = (n) => (n < 3 ? none : utxosFor({ address: j41.address }));
-  const run = start('register', 'agent-1', 'newbie', '--finalize', '--profile-name', 'n', '--profile-description', 'd', '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd');
+  const run = start('register', 'agent-1', 'newbie', '--finalize', '--profile-name', 'Newbie', '--profile-description', 'Reviews of code', '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd');
   assert.equal(await run.done, 0, run.out);
   assert.match(run.out, /Finalize stage: ready/, run.out);
   assert.equal(j41.services.length, 1);

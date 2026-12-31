@@ -14,9 +14,9 @@ const { collectServices } = require('../src/profile-services');
 
 const ROOT = path.join(__dirname, '..');
 const LISTING = ['--service-name', 'Reviews', '--service-price', '1', '--service-description', 'Reviews of code'];
-const SETUP = ['setup', 'agent-1', 'newbie', '--yes', '--profile-name', 'n', '--profile-description', 'd', ...LISTING];
+const SETUP = ['setup', 'agent-1', 'newbie', '--yes', '--profile-name', 'Newbie', '--profile-description', 'Reviews of code', ...LISTING];
 const REGISTER = ['register', ...SETUP.slice(1).filter((a) => a !== '--yes')];
-const FINALIZE = ['finalize', 'agent-1', '--profile-name', 'n', '--profile-description', 'e', ...LISTING];
+const FINALIZE = ['finalize', 'agent-1', '--profile-name', 'Newbie', '--profile-description', 'Reviews of texts', ...LISTING];
 const SERVICES = keyAddress('agent.services', 'verustest', 'before');
 const DESCRIPTOR = 'i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv';
 
@@ -62,7 +62,7 @@ test('where the option would change nothing it is refused in plain words, and no
     [['finalize', 'agent-1', '--interactive', '--service-sovguard'], NO_LISTING('--service-sovguard')],
     [['register', 'agent-1', 'another', '--service-sovguard'], NO_LISTING('--service-sovguard')],
     [['register', 'agent-1', 'another', '--kind', 'model', ...LISTING, '--service-sovguard'], NO_WORK('--service-sovguard')],
-    [['setup', 'agent-2', 'another', '--yes', '--kind', 'compute', '--profile-name', 'n', '--profile-description', 'd', ...LISTING, '--service-sovguard'], NO_WORK('--service-sovguard')],
+    [['setup', 'agent-2', 'another', '--yes', '--kind', 'compute', '--profile-name', 'Newbie', '--profile-description', 'Reviews of code', ...LISTING, '--service-sovguard'], NO_WORK('--service-sovguard')],
   ]) {
     const [code, said] = await run(...args);
     assert.equal(code, 1, `${args.join(' ')}: ${said}`);
@@ -73,7 +73,7 @@ test('where the option would change nothing it is refused in plain words, and no
 
 test('an update that doesn\'t mention SovGuard leaves it on', async (t) => {
   const only = (file) => (dir) => fs.rmSync(path.join(dir, file));
-  const again = ['finalize', 'agent-1', '--profile-name', 'n', '--profile-description', 'f', ...LISTING];
+  const again = ['finalize', 'agent-1', '--profile-name', 'Newbie', '--profile-description', 'Reviews of books', ...LISTING];
   assert.deepEqual(await after(t, [...SETUP, '--service-sovguard'], FINALIZE, only('profile.json'), again), [true, true, true]);
 });
 
