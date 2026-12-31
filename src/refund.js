@@ -81,9 +81,13 @@ const isShareOpen = (entry) => entry?.refundPercent === null;
 /** The seller's word for such an entry: { refundPercent, refundAmount } or { no }. */
 function sayShare(entry, typed) {
   const percent = /^\d{1,3}$/.test(String(typed ?? '').trim()) ? Number(typed) : 0;
-  if (percent < 1 || percent > 100) return { no: `This hire promises no share of its price, so you say how much goes back: a whole number of percent from 1 to 100${typed === undefined || typed === '' ? '' : ` (got "${String(typed).slice(0, 20)}")`}` };
-  return { refundPercent: percent, refundAmount: Math.round(entry.refundAmount * percent * 1e6) / 1e8 };
+  if (percent < 1 || percent > 100) return { no: `This hire promises no share of its price, so you say how much goes back: a whole number of percent from 1 to 100${typed === undefined || typed === '' ? '' : ` (got "${String(typed).slice(0, 20)}")`}. If nothing goes back, that is j41-dispatcher refunds reject <job-id>` };
+  return shareAs(entry, percent);
 }
+const shareAs = (entry, percent) => ({ refundPercent: percent, refundAmount: Math.round(entry.refundAmount * percent * 1e6) / 1e8 });
+
+/** The command for the seller's yes to an entry. With an open share they have to say it there. */
+const approveLine = (key, entry) => `j41-dispatcher refunds approve ${key}${isShareOpen(entry) ? ' --refund-percent <1-100>' : ''}`;
 
 /** The amount of an entry in words. */
 const sumLine = (entry, coin) => `${isShareOpen(entry) ? 'up to ' : ''}${entry.refundAmount ?? '?'} ${entry.orphan?.currency || coin}`;
@@ -169,7 +173,7 @@ module.exports = {
   classifyCrashOrphan,
   promoteNeedsReview,
   isShareOpen,
-  sayShare,
+  approveLine, sayShare, shareAs,
   sumLine,
   FINISHED_STATUSES,
 };

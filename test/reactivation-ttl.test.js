@@ -45,6 +45,16 @@ test('B2: expired dispute entry emits dispute.surfacing_expired event', async ()
   assert.ok(emitted.find(e => e.type === 'dispute.surfacing_expired' && e.data.jobId === 'dispute-job-abc123'), 'dispute.surfacing_expired emitted');
 });
 
+test('the line about a hire that waited too long names its sovagent in the command, also of an entry that has only its id', async () => {
+  const said = [];
+  const { log } = console;
+  console.log = (line) => said.push(line);
+  const old = (id, more) => ({ job: { id }, pausedAt: 0, pauseTtlMin: 60, readyToRespawn: false, ...more });
+  try { await sweepExpiredQueue({ reactivationQueue: [old('job-one', { agentId: 'maple' }), old('job-two', { agentInfo: { id: 'birch' } })] }, { now: () => 100 * 60000 }); } finally { console.log = log; }
+  assert.match(said[0], /respond-dispute job-one --agent maple --action /);
+  assert.match(said[1], /respond-dispute job-two --agent birch --action /);
+});
+
 test('B2: expired non-dispute entry does NOT emit dispute.surfacing_expired', async () => {
   const now = 100 * 60000;
   const emitted = [];

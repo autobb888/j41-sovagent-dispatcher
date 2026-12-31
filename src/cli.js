@@ -186,7 +186,7 @@ const { defaultExecutors, expiryForIdentity } = require('./broker-executors.js')
 const { isShieldedHire } = require('./shielded-hire-skip');
 const { findMainnetSecurityViolations, resolveIsMainnet } = require('./mainnet-guard.js');
 const { resolveLogRetention, shouldArchiveLog, applyLogCap, selectLogsToPrune, liveLogPath, archiveLogPath } = require('./job-log.js');
-const { shouldRefundOrphan, isRefundAlreadyHandled, buildAbandonedJobRefund, classifyCrashOrphan, promoteNeedsReview, isShareOpen, sayShare, sumLine } = require('./refund.js');
+const { shouldRefundOrphan, isRefundAlreadyHandled, buildAbandonedJobRefund, classifyCrashOrphan, promoteNeedsReview, isShareOpen, approveLine, sayShare, shareAs, sumLine } = require('./refund.js');
 const { isValidJobId, oneSpelling, spelled, spellAnswers } = require('./job-id.js');
 const {
   jobTimeoutStillOwns,
@@ -12875,7 +12875,7 @@ function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = fa
   else if (added) {
     console.log(`[Refund or hire] ${jobId.substring(0, 8)}: ${why}. Its refund waits for you: j41-dispatcher refunds list`);
     state.emitEvent?.(record.status === 'needs_review' ? 'refund.needs_review' : 'refund.pending_approval', {
-      jobId, agentId, amount: record.refundAmount, buyerAddress: record.buyerAddress, reason: record.reason,
+      jobId, agentId, amount: record.refundAmount, refundPercent: record.refundPercent, buyerAddress: record.buyerAddress, reason: record.reason,
     });
   }
   return added || !isSellersWord;
@@ -13927,7 +13927,7 @@ async function sweepExpiredQueue(state, deps = {}) {
     } else if (e.sentBack) {
       console.warn(`[TTL] ${e.job.id.substring(0, 8)}: the work that was sent back waited ${e.pauseTtlMin} minutes for a place. The next look at the hires decides anew`);
     } else {
-      console.log(`[TTL] queued job ${e.job.id.substring(0, 8)} exceeded pause_ttl (${e.pauseTtlMin}min) — removed from reactivation queue (platform auto-cancels/refunds)`);
+      console.log(`[TTL] queued job ${e.job.id.substring(0, 8)} exceeded pause_ttl (${e.pauseTtlMin}min) — removed from reactivation queue (Junction41 ends the pause. A hire that was paid ends in a dispute then, which waits for you: j41-dispatcher respond-dispute ${e.job.id} --agent ${e.agentInfo?.id ?? e.agentId ?? '<sovagent>'} --action refund|rework|rejected --message <text>)`);
     }
     rq.removeJob(state.reactivationQueue, e.job.id);
   }
@@ -15413,6 +15413,7 @@ async function sweepDisputesForRefund(state) {
           jobId,
           agentId: agentInfo.id,
           amount: entry.refundAmount,
+          refundPercent: entry.refundPercent,
           buyerAddress: entry.buyerAddress,
           displayName: entry.buyerDisplayName,
           reason: entry.reason,
@@ -16715,7 +16716,7 @@ async function payBackForWarning(state, id, { agentId, confirm }, ledgerPath = P
   }
   if (readRefundInflight(jobId)) no('REFUND_IN_THE_AIR', `A refund of this hire is being sent, or may have left. \`j41-dispatcher refunds\` shows it. Nothing was sent.`);
   if (waits && waits.status !== 'rejected') {
-    no('REFUND_WAITS', `A refund of ${waits.refundAmount} ${waits.orphan?.currency || NATIVE_COIN} for this hire already waits here. Send that one: j41-dispatcher refunds approve ${jobId}. Nothing was sent.`);
+    no('REFUND_WAITS', `A refund of ${sumLine(waits, NATIVE_COIN)} for this hire already waits here. Send that one: ${approveLine(jobId, waits)}. Nothing was sent.`);
   }
 
   const job = await client.getJob(jobId);
@@ -16742,6 +16743,17 @@ async function payBackForWarning(state, id, { agentId, confirm }, ledgerPath = P
   }, ledgerPath);
   if (!written || !isFiled) no('REFUND_WAITS', `It couldn't be put into the queue of the refunds${written ? ', because another refund of this hire came first' : ''}. \`j41-dispatcher refunds\` shows it. Nothing was sent.`);
   return { ...await refundsApprove(state, jobId, { yes: true }, ledgerPath), isOnItsWay: isRefundOnItsWay(readRefundInflight(jobId)) };
+}
+
+/** The share that the seller agreed to in a dispute of this hire, in percent. Null: there is none, or it gives no money back. Throws where it can't be asked. */
+async function answeredShare(client, jobId) {
+  const { agreedRefundPercent, unwrapDispute } = require('./dispute-sweep.js');
+  let dispute;
+  try { dispute = unwrapDispute(await client.getDispute(jobId)); } catch (e) {
+    if (e.code === 'NO_DISPUTE' || (e.statusCode ?? e.status) === 404) return null;
+    throw e;
+  }
+  return dispute?.action === 'refund' ? agreedRefundPercent(dispute) ?? 100 : null;
 }
 
 async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
@@ -16833,11 +16845,27 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     return entry;
   }
 
+  // pending_approval: re-verify before allowing any funds to move
+  const agentForEntry = state.agents.find(a => a.id === entry.agentInfoId);
+  if (!agentForEntry) throw new Error(`Agent ${entry.agentInfoId} not found for job ${jobId}`);
+
+  const agent = await getAgentSession(state, agentForEntry);
+
   let share = null;
   if (isShareOpen(entry)) { // no share was promised, and none of ours stands in its place
-    share = sayShare(entry, opts.percent ?? await opts.askShare?.(entry));
+    let answered; // what the seller said in a dispute of this hire counts, and Junction41 waits for that much
+    try { answered = entry.part ? null : await answeredShare(agent.client, jobId); } catch (e) {
+      console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: whether you have answered a dispute of this hire, and with which share, can't be seen now (${untrusted(e.message, 200)}). Nothing was sent. Try again in a few minutes.`);
+      return entry;
+    }
+    if (answered !== null && opts.percent !== undefined && Number(opts.percent) !== answered) {
+      console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: in the dispute of this hire you answered that ${answered} % goes back, so it is that much. Leave --refund-percent out. Nothing was sent.`);
+      return entry;
+    }
+    if (answered !== null) console.log(`[refunds] ${refundKeyShort(jobId)}: ${answered} % goes back, as you answered in the dispute of this hire.`);
+    share = answered !== null ? shareAs(entry, answered) : sayShare(entry, opts.percent ?? await opts.askShare?.(entry));
     if (share.no) {
-      console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: ${share.no}. Nothing was sent. j41-dispatcher refunds approve ${jobId} --refund-percent <1-100>`);
+      console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: ${share.no}. Nothing was sent. ${approveLine(jobId, entry)}`);
       return entry;
     }
     Object.assign(entry, share); // it is written down with the yes below
@@ -16845,12 +16873,6 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     console.error(`[refunds] ❌ ${refundKeyShort(jobId)}: how much of this one goes back stands already: ${sumLine(entry, NATIVE_COIN)}. Leave --refund-percent out. Nothing was sent.`);
     return entry;
   }
-
-  // pending_approval: re-verify before allowing any funds to move
-  const agentForEntry = state.agents.find(a => a.id === entry.agentInfoId);
-  if (!agentForEntry) throw new Error(`Agent ${entry.agentInfoId} not found for job ${jobId}`);
-
-  const agent = await getAgentSession(state, agentForEntry);
 
   const selfAddresses = new Set();
   for (const a of state.agents) {
@@ -17424,6 +17446,7 @@ async function handleCrashRecovery(state) {
       jobId,
       agentId: entry.agentInfoId,
       amount: entry.refundAmount,
+      refundPercent: entry.refundPercent, // null: `amount` is the most, and the seller says how much
       buyerAddress: entry.buyerAddress,
       buyerVerusId: entry.orphan && entry.orphan.buyerVerusId,
       reason: entry.reason,
@@ -17432,7 +17455,7 @@ async function handleCrashRecovery(state) {
       console.log('  [refund] ⏸️  needs_review (not sent, pay address missing): ' + jobId.substring(0, 8)
         + ' identity ' + untrusted(entry.orphan && entry.orphan.buyerVerusId, 60));
     } else {
-      console.log('  [refund] ⏸️  Queued for owner approval (j41-dispatcher refunds approve): ' + jobId.substring(0, 8) + ' → ' + entry.buyerAddress);
+      console.log(`  [refund] ⏸️  ${sumLine(entry, NATIVE_COIN)} for ${entry.buyerAddress} waits for your yes: ${approveLine(jobId, entry)}`);
     }
   }
 
@@ -17490,10 +17513,11 @@ async function refundAbandonedJob(state, jobId, active) {
     jobId,
     agentId: record.agentInfoId,
     amount: record.refundAmount,
+    refundPercent: record.refundPercent,
     buyerAddress: record.buyerAddress,
     reason: record.reason,
   });
-  console.log('  [refund] ⏸️  Queued for owner approval (j41-dispatcher refunds approve): ' + jobId.substring(0, 8) + ' → ' + record.buyerAddress);
+  console.log(`  [refund] ⏸️  ${sumLine(record, NATIVE_COIN)} for ${record.buyerAddress} waits for your yes: ${approveLine(jobId, record)}`);
 }
 
 /**
@@ -23472,7 +23496,7 @@ program
             console.log(command === 'held-start' && result.isSentBack ? `✅ The work of ${result.jobId} is done again, with the next look at the hires.`
               : result.isFree ? `✅ ${result.jobId} cost nothing, so nothing goes back. It is off the list.`
               : command === 'held-start' ? `✅ ${result.jobId} begins without its payment, with the next look at the hires.`
-              : `✅ Nothing is begun for ${result.jobId}. Its refund waits for your yes: j41-dispatcher refunds approve ${result.jobId}   To have it begin after all: j41-dispatcher refunds reject ${result.jobId}`);
+              : `✅ Nothing is begun for ${result.jobId}. Its refund waits for your yes: ${approveLine(result.jobId, loadPendingRefunds()[result.jobId] ?? {})}   To have it begin after all: j41-dispatcher refunds reject ${result.jobId}`);
           }
           break;
 

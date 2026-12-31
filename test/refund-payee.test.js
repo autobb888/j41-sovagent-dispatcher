@@ -398,7 +398,7 @@ test('a hire that promises no share: neither --yes nor --all sends anything, and
   const { state, sends } = program(s, { [s.id]: crash({ refundPercent: null }) });
   const run = async (opts) => (await quiet(() => cli.refundsApprove(state, s.id, opts))).text;
   assert.match(await run({ yes: true }), /promises no share of its price.*Nothing was sent.*--refund-percent <1-100>/);
-  assert.match(await run({ yes: true, percent: '0' }), /from 1 to 100/);
+  assert.match(await run({ yes: true, percent: '0' }), /from 1 to 100.*If nothing goes back, that is j41-dispatcher refunds reject <job-id>/);
   const all = (await quiet(() => cli.refundsApproveAll(state, { yes: true }))).text;
   assert.match(all, /1 refund\(s\) SKIPPED, because you say how much goes back/);
   assert.doesNotMatch(all, /promises no share/, 'it is left out, not tried');
@@ -552,4 +552,24 @@ test('the sweep asks about refunds that nobody has looked at, so that `refunds l
   await quiet(() => cli.sweepStrandedRefunds(state));
   assert.match(read()[s.id].held.reason, /has revoked their identity/);
   assert.deepEqual(sends, []);
+});
+
+test('a share that the seller has said already in the dispute of this hire is the one that goes back, and no other', async () => {
+  const s = scene();
+  const { state, sends } = program(s, { [s.id]: crash({ refundPercent: null }) });
+  const { client } = state._testAgentSession;
+  const run = async (opts) => (await quiet(() => cli.refundsApprove(state, s.id, { yes: true, ...opts }))).text;
+  client.getDispute = async () => { throw Object.assign(new Error('Junction41 is down'), { statusCode: 503 }); };
+  assert.match(await run({ percent: '30' }), /can't be seen now \(Junction41 is down\)\. Nothing was sent/);
+  client.getDispute = async () => ({ id: 'd', action: 'refund', refund_percent: 40 });
+  assert.match(await run({ percent: '30' }), /you answered that 40 % goes back.*Leave --refund-percent out\. Nothing was sent/);
+  assert.deepEqual([sends, read()[s.id].refundPercent], [[], null]);
+  const text = await run({ askShare: async () => assert.fail('nobody is asked again') });
+  assert.match(text, /40 % goes back, as you answered in the dispute/);
+  assert.deepEqual([sends, read()[s.id].refundPercent, read()[s.id].status], [[[BUYER, 2]], 40, 'refunded'], text);
+  // An answer that gives none back says nothing of a share.
+  const other = program(s, { [s.id]: crash({ refundPercent: null }) });
+  other.state._testAgentSession.client.getDispute = async () => ({ id: 'd', action: 'rejected' });
+  await quiet(() => cli.refundsApprove(other.state, s.id, { yes: true, percent: '30' }));
+  assert.deepEqual(other.sends, [[BUYER, 1.5]]);
 });

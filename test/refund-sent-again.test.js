@@ -1186,6 +1186,15 @@ test('too little money, and some is held for another refund: that is said beside
   assert.deepEqual([r.marker(), r.isOwed()], [null, true]);
 });
 
+test('the coins of a refund wait for a block: nothing was sent, nobody has to send money, and the next round tries again', async (t) => {
+  const r = refund(t, 'job-waits');
+  r.state._testAgentSession.sendCurrency = async () => { throw Object.assign(new Error('Your coins are waiting for the next block. Try again in a minute or two. Nothing was sent.'), { code: 'COINS_WAIT_FOR_BLOCK' }); };
+  await r.round();
+  assert.match(r.said, /Your coins are waiting for the next block\. Try again in a minute or two\. Nothing was sent\. It is tried again at the next round\./);
+  assert.doesNotMatch(r.said, /Fund the agent|BLOCKED/);
+  assert.deepEqual([r.marker(), r.isOwed()], [null, true]);
+});
+
 test('an answer that names another transaction, or none, ends nothing', async (t) => {
   const r = refund(t, 'job-other', async () => { throw alone(); }, [async () => ({ txid: 'ab'.repeat(32) }), async () => ({}), async () => null]);
   for (let round = 0; round < 4; round++) await r.round();
