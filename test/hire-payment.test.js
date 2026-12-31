@@ -170,6 +170,15 @@ test('a send that failed before the broadcast leaves nothing behind: the old wal
   assert.equal((await payJobOnce(rig(dir).args)).ok, true);
 });
 
+test('a payment whose coins wait for a block leaves nothing behind either, and says that the same command goes on later', async () => {
+  const dir = tmp();
+  const waits = Object.assign(new Error('Your coins are waiting for the next block. Try again in a minute or two. Nothing was sent.'), { code: 'COINS_WAIT_FOR_BLOCK' });
+  const a = rig(dir, { args: { send: async () => { throw waits; } } });
+  assert.deepEqual(await payJobOnce(a.args), { ok: false, code: 'PAY_PENDING', txid: null, retryable: true, message: waits.message });
+  assert.deepEqual([notesIn(dir), a.stamps.now], [[], null]);
+  assert.equal((await payJobOnce(rig(dir).args)).ok, true);
+});
+
 test('sent, but Junction41 did not take the report: said so with the id, and the next call only reports', async () => {
   const dir = tmp();
   const a = rig(dir, { args: { report: async () => { throw new Error('503'); } } });
@@ -265,7 +274,7 @@ test('a crash in the middle of --pay-again never leaves the job without a note',
       const real = fs[f];
       fs[f] = (...a) => { const r = real(...a); if (String(a.join(' ')).includes(${JSON.stringify(JOB)}) && !String(a.join(' ')).includes('.lock') && !fs.existsSync(${JSON.stringify(path.join(dir, `${JOB}.json`))})) n += 1; return r; };
     }
-    payJobOnce({ dir: ${JSON.stringify(dir)}, jobId: ${JSON.stringify(JOB)}, buyer: 'b', outputs: [], amount: 1, again: true,
+    payJobOnce({ dir: ${JSON.stringify(dir)}, jobId: ${JSON.stringify(JOB)}, buyer: 'b', outputs: ${JSON.stringify(OUTPUTS)}, amount: 1, again: true,
       stamps: { load: () => null, save() {}, clear() {} }, send: async () => process.exit(n ? 1 : 9), report: async () => {} });`]);
   assert.equal(child.status, 9, `no moment without a note ${child.stderr}`);
   assert.equal((await payJobOnce(rig(dir).args)).code, 'PAY_UNKNOWN');

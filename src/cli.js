@@ -487,6 +487,7 @@ function printFundingInstructions(address, network, { indent = '  ', seeded = fa
 
 // Buyer-authored text rendering — shared with dashboard.js, see src/untrusted.js
 const { untrusted, untrustedLines, quoted, forOutput, untrustedField } = require('./untrusted.js');
+const { isOwnFault, saidOf } = require('./own-fault');
 const {
   parseListingKind,
   sellsCatalog,
@@ -11226,7 +11227,7 @@ program
       ended(await payJobOnce({ ...parts, again: Boolean(earlier), fromNote: noteId(prepared.note), send: sendBuilt(built, broadcast), outputs }));
     } catch (error) {
       const code = (error && error.code) || 'SHIELDED_HIRE_FAILED';
-      finish({ ok: false, code, message: error && error.message ? error.message : '' });
+      finish({ ok: false, code, message: error ? `${isOwnFault(error) ? 'Nothing was sent. ' : ''}${saidOf(error)}` : '' });
     }
   });
 
@@ -24622,8 +24623,8 @@ async function walletSweepOne(state, agentInfo, opts = {}) {
     console.log(`✅ ${id}: swept in ${String(res.txid).substring(0, 12)} — confirms in a block or two.`);
     return out;
   } catch (e) {
-    out.reason = e.message;
-    console.error(`❌ ${id}: ${e.message}`);
+    out.reason = saidOf(e);
+    console.error(`❌ ${id}: ${out.reason}`);
     return out;
   } finally { payments?.release(); }
 }
@@ -25236,7 +25237,7 @@ program
       try {
         await require('./wallet-pass-on').passOnOwn(args[0], options, { ...authorityParts(), dir: DISPATCHER_DIR, hold: holdWholeWallet, coin: NATIVE_COIN, sessionOf, guestOf, keepSats: walletFloorWrites() * FEE_SATS });
       } catch (e) {
-        console.error(`❌ ${e.message}`);
+        console.error(`❌ ${saidOf(e)}`);
         process.exit(1);
       }
       process.exit(); // a session or an open question may still hold it

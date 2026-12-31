@@ -11,6 +11,7 @@ const { permitFor } = require('./signer/permits');
 const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { paymentOutputs, loadSellerRecipientSet } = require('./hire');
+const { isOwnFault, saidOf } = require('./own-fault');
 const { makeFolder, replace } = require('./disk-files');
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
@@ -358,6 +359,7 @@ async function runBuyerExtend({
   const wrong = otherAmount(ext);
   if (wrong) return wrong;
 
+  let gone = null; // the transaction of a payment that went out
   try {
     const outputs = extensionOutputs(job, amt);
     let by = 'typed';
@@ -369,6 +371,7 @@ async function runBuyerExtend({
     const takeBack = permitFor(agent, { by, purpose: 'hire', outputs });
     const sent = await payJobOnce({ ...partsOf(ext, outputs), again: replaces, mayPayTwice, send: (onBuilt, more) => send(outputs, onBuilt, more) }).finally(takeBack);
     if (!sent.ok) return refuse(sent.code, sent.message, ext, { txid: sent.txid, retryable: sent.retryable, ...(sent.recorded === undefined ? {} : { recorded: sent.recorded }) });
+    gone = sent.txid;
     const done = paidResult(ext, outputs, sent.txid, sent.resumed ? { resumed: true } : {});
     if (wait && typeof waitUnlink === 'function') {
       const waited = await waitUnlink({ intervalMs: pollMs, timeoutMs: waitMs });
@@ -376,12 +379,13 @@ async function runBuyerExtend({
     }
     return done;
   } catch (e) {
+    if (isOwnFault(e)) return refuse('EXTEND_FAILED', `${gone ? `The payment went out (transaction ${gone}), so don't pay again.` : 'Nothing was sent.'} ${saidOf(e)}`, ext, gone ? { txid: gone } : {});
     return refuseThrown(refuse, e, ext);
   }
 }
 
 function refuseThrown(refuse, e, ext) {
-  const text = (e && e.message) || String(e);
+  const text = saidOf(e);
   const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(text);
   return refuse(m ? m[1] : 'EXTEND_FAILED', m ? m[2] : text, ext);
 }

@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { nameNow } = require('../new-name');
+const { saidOf } = require('../own-fault');
 const { registerIdentity, timedOut } = require('../register-identity');
 const { LIGHT_HELP } = require('../signer/commands');
 const { untrusted } = require('../untrusted');
@@ -99,7 +100,7 @@ async function addBuyer(name, { owner, light }, d) {
 function registerBuyerCommands(program, d) {
   const run = (work) => async (name, options) => {
     try { await work(name, options, d()); } catch (e) {
-      console.error(`❌ ${e.message}`);
+      console.error(`❌ ${saidOf(e)}`);
       process.exit(1);
     }
     process.exit(); // a session or an open question may still hold it

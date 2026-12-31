@@ -26,6 +26,7 @@ const { sameCurrency } = require('./dataset-price');
 const { printableText } = require('./hire');
 const { whyNotPayable } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, othersOf } = require('./hire-payment');
+const { isOwnFault, saidOf } = require('./own-fault');
 const { mustOpen } = require('./sale-key');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
 const { isIAddress } = require('./job-parties');
@@ -44,11 +45,12 @@ const coins = (n) => exact(Number(n).toFixed(8));
 /** A refusal in words of its own. `why` is its first sentence, and true also for somebody who has paid. */
 const no = (code, why, then) => Object.assign(refuse(code, `${why} ${then}`), { why });
 /** Why something didn't work, as a sentence. */
-const reasonOf = (e) => (e.why ?? (e.passes && !isNo(e) && !e.isFault ? `Junction41 doesn't answer (${e.message})` : e.message)).replace(/\.?$/, '.');
+const reasonOf = (e) => (e.why ?? (e.passes && !isNo(e) && !e.isFault ? `Junction41 doesn't answer (${e.message})` : saidOf(e))).replace(/\.?$/, '.');
 
 /** Asks somebody. An answer that doesn't come, a session that is over, a payment that isn't confirmed yet: that passes by itself. */
 async function ask(call) {
   try { return await call(); } catch (e) {
+    if (isOwnFault(e)) throw e;
     if (!isNo(e) || [401, 429].includes(e.statusCode) || e.code === 'LEG_SEEN') e.passes = true;
     throw e;
   }
@@ -171,7 +173,7 @@ function payNow(o, job) {
     const parts = partsFor(o, { ...job, payment: { ...job.payment, address: found.outputs[0].address } });
     try {
       return await payJobOnce({
-        ...parts, again: o.payAgain, mayPayTwice: o.mayPayTwice, force: o.force,
+        ...parts, outputs: found.outputs, again: o.payAgain, mayPayTwice: o.mayPayTwice, force: o.force,
         askPlatform: async () => (await openJob(o)).payment.txid,
         send: async (onBuilt, more) => {
           const [{ address, amount }] = found.outputs;

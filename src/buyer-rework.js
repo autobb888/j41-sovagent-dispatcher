@@ -18,6 +18,7 @@ const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, ma
 const { isVerusAddr, loadSellerRecipientSet } = require('./hire');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
 const { permitFor } = require('./signer/permits');
+const { saidOf } = require('./own-fault');
 const { whyNotThisPrice } = require('./rework-price');
 
 // Junction41's share, 5 %. Used only when the job does not say.
@@ -204,7 +205,7 @@ async function runBuyerPayRework({
     told: () => markTold(notesDir, id),
   });
   const thrown = (e, id, before = '') => (/^REWORK_/.test(e && e.code) ? refuse({ code: e.code, message: e.message, retryable: e.passes }, id)
-    : refuse({ code: 'REWORK_PAY_FAILED', message: `${before}${(e && e.message) || e}`, retryable: Boolean(e && e.passes) }, id));
+    : refuse({ code: 'REWORK_PAY_FAILED', message: `${before}${saidOf(e)}`, retryable: Boolean(e && e.passes) }, id));
 
   try {
     const blocked = await settleTold(partsOf(job.id, { legs: { agent: true, fee: true } }));

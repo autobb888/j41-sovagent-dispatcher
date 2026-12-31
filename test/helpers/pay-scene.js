@@ -51,7 +51,7 @@ async function platform(s) {
     const who = s.names[params[0]] || params[0];
     const isBeforeIt = params[1] > 0 && params[1] < 900; // they are registered in block 900
     // The buyer's own: before an order it is asked what their account says of who checks what comes in.
-    if (who === BUYER && !isBeforeIt && s.knowsBuyer) return send(200, { id, result: { status: 'active', blockheight: 900, fullyqualifiedname: 'buyer.VRSCTEST@', identity: { identityaddress: BUYER, primaryaddresses: [s.address], minimumsignatures: 1, flags: 0, contentmultimap: s.account ?? {} } }, error: null });
+    if (who === s.buyer && !isBeforeIt && s.knowsBuyer) return send(200, { id, result: { status: 'active', blockheight: 900, fullyqualifiedname: 'buyer.VRSCTEST@', identity: { identityaddress: s.buyer, primaryaddresses: [s.address], minimumsignatures: 1, flags: 0, contentmultimap: s.account ?? {} } }, error: null });
     if (!s.sellers[who] || isBeforeIt) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
     return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0, contentmultimap: listed(s) } }, error: null });
   };
@@ -93,11 +93,13 @@ async function platform(s) {
         return ok({});
       }
       if (at === `POST /v1/jobs/${JOB}/payment-shielded`) { s.reported.push(JSON.parse(raw).txid); return ok({ id: JOB }); }
-      if (at === 'GET /v1/tx/utxos') return ok({ utxos: s.coins.map(([txid, satoshis]) => ({ txid, vout: 0, satoshis, height: 10, address: s.address })) });
+      if (at === 'GET /v1/tx/utxos') return ok({ utxos: s.purse ? s.purse.coins : s.coins.map(([txid, satoshis]) => ({ txid, vout: 0, satoshis, height: 10, address: s.address })) });
       if (at === 'GET /v1/tx/info') return ok({ blockHeight: s.height, longestChain: s.height, connections: 8 });
       if (at === 'POST /v1/tx/broadcast') {
         s.broadcasts.push(JSON.parse(raw).rawhex);
         s.txid = idOf(s.broadcasts.at(-1));
+        s.purse?.takes(s.broadcasts.at(-1));
+        s.purse?.block();
         if (s.onBroadcast === 'hang') { s.hanging(); return undefined; }
         if (s.onBroadcast === 'lost') return send(500, { error: { code: 'INTERNAL_ERROR', message: 'gone' } });
         if (s.onBroadcast === 'refused' || s.expired === s.txid) return send(400, { error: { code: 'TX_REJECTED', message: `missing inputs ${s.broadcasts.at(-1)}` } });
@@ -108,7 +110,7 @@ async function platform(s) {
       if (at === `POST /v1/jobs/${JOB}/payment-combined`) { s.reported.push(JSON.parse(raw).txid); return ok({ id: JOB }); }
       if (at === `GET /v1/jobs/${JOB}/extensions`) return ok(s.extensions);
       if (at === `POST /v1/jobs/${JOB}/extensions`) {
-        s.extensions.push({ id: `ext-${s.extensions.length + 1}`, amount: JSON.parse(raw).amount, status: 'approved', kind: 'extension', requester: BUYER, agentTxid: null, feeTxid: null });
+        s.extensions.push({ id: `ext-${s.extensions.length + 1}`, amount: JSON.parse(raw).amount, status: 'approved', kind: 'extension', requester: s.buyer, agentTxid: null, feeTxid: null });
         return ok({ ...s.extensions.at(-1), status: 'pending' });
       }
       const ext = /^POST \/v1\/jobs\/[^/]+\/extensions\/([^/]+)\/payment$/.exec(at);
@@ -144,16 +146,17 @@ async function platform(s) {
  * `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. `redoAt`:
  * the price at which a rework of it was accepted here, null for one that was accepted on the website or before 2.42.0. `me`,
  * `payTo` and `feesTo`: the buyer's key and the two addresses that are paid, where they mustn't be new ones. `warned`: account → what Junction41
- * notes about it. Without it Junction41 doesn't know that question.
+ * notes about it. Without it Junction41 doesn't know that question. `purse`: the buyer is a VerusID that only buys (`buyer add`), with this money (helpers/purse.js).
  */
-async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('verustest'), payTo = generateKeypair('verustest').address, feesTo = generateKeypair('verustest').address, ...over } = {}) {
+async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('verustest'), payTo = generateKeypair('verustest').address, feesTo = generateKeypair('verustest').address, purse = null, ...over } = {}) {
+  const buyer = purse ? iAddress(5) : BUYER;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pay-cli-'));
   const agent = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
   fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(agent, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: BUYER }), { mode: 0o600 });
+  fs.writeFileSync(path.join(agent, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: buyer, ...(purse && { role: 'buyer' }) }), { mode: 0o600 });
   const s = {
-    knowsBuyer: true, hits: [], coins: [['77'.repeat(32), 900_000_000]], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
-    job: { id: JOB, jobHash: 'cd'.repeat(32), buyerVerusId: BUYER, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
+    buyer, purse: purse && purse(buyer, me.address), knowsBuyer: true, hits: [], coins: [['77'.repeat(32), 900_000_000]], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
+    job: { id: JOB, jobHash: 'cd'.repeat(32), buyerVerusId: buyer, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
       payment: { address: payTo, platformFeeAddress: feesTo, feeAmount: 0.1, verified: false, txid: null } },
     ...over,
   };
@@ -192,7 +195,7 @@ async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('veru
   /** scripts/pay-jobs.js for the same job: everything it prints. */
   const script = (...args) => new Promise((resolve) => {
     execFile(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'pay-jobs.js'), ...args, JOB], {
-      env: { ...process.env, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_ALLOW_INSECURE: '1', J41_REFUND_COOLDOWN_MS: '0', J41_WIF: me.wif, J41_IDENTITY: 'buyer.agentplatform@', J41_IADDRESS: BUYER,
+      env: { ...process.env, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_ALLOW_INSECURE: '1', J41_REFUND_COOLDOWN_MS: '0', J41_WIF: me.wif, J41_IDENTITY: 'buyer.agentplatform@', J41_IADDRESS: buyer,
         J41_PLATFORM_FEE_ADDRESS: s.job.payment.platformFeeAddress }, timeout: 60_000,
     }, (_e, stdout, stderr) => resolve(`${stdout}\n${stderr}`));
   });

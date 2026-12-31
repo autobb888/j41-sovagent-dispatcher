@@ -30,6 +30,7 @@ const { acquireFileLock, releaseFileLock } = require('./file-lock');
 const { lookAt } = require('./chain-rpc');
 const { flushFolder, makeFolder } = require('./disk-files');
 const { submitSameTxid, sessionRefusal } = require('./money-outcome');
+const { coinsWait } = require('./coins-wait');
 const { oneSpelling } = require('./job-id');
 const { FOLDER, blocked: oldBlocks, olderPayments, olderStamp } = require('./older-payments');
 const { DEAD_AFTER_BLOCKS } = require('./payment-expiry');
@@ -646,8 +647,11 @@ async function adoptPayment({ txid, ...more }) {
   });
 }
 
+/** Each part of a payment names an address and an amount. */
+const saysWhom = (outputs) => Array.isArray(outputs) && outputs.length > 0 && outputs.every((o) => typeof o?.address === 'string' && o.address && Number.isFinite(o.amount) && o.amount > 0);
+
 /**
- * Pay a job. Throws only when nothing was sent. `stamps` is the agent's wallet stamp { load, save, clear, lockPath }: it
+ * Pay a job. Throws only when nothing was sent. `outputs`: [{address, amount}], what goes to whom. `stamps` is the agent's wallet stamp { load, save, clear, lockPath }: it
  * keeps every other spend of this wallet waiting. `recordSend(txid | null)` writes the spend ledger; null is a payment
  * that may be live. `unsent()` is called if this call sent nothing: the place that the spend gate took is given back. `again` sends a new payment in place of one that can never go through; `mayPayTwice`: also if it can spend no
  * coin of that one, by the owner's word; `force` ignores the stamp.
@@ -660,6 +664,7 @@ async function adoptPayment({ txid, ...more }) {
 async function payJobOnce(p) {
   let mayHaveLeft = false;
   try {
+    if (!saysWhom(p.outputs)) throw Object.assign(new Error('This program lost whom to pay and how much, so nothing was sent. Bring it up to date and try again.'), { code: 'PAY_NO_OUTPUTS' });
     return await payOnce({ ...p, leaves: () => { mayHaveLeft = true; } });
   } finally {
     if (!mayHaveLeft && p.unsent) soft(p, null, 'that nothing was sent', p.unsent);
@@ -823,6 +828,7 @@ async function send(p, file, replaces) {
     if (!sent) {
       undo();
       if (coins && !hasLeft && isNotSpendable(e)) return { refused: cannotReplace(p, { txid: theirs[0], note: others[0].note, failure: e }) };
+      if (coinsWait(e)) return { refused: { ok: false, code: 'PAY_PENDING', txid: null, retryable: true, message: e.message } };
       throw e;
     }
     failure = e;

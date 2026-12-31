@@ -8,6 +8,7 @@ const { planHirePayment, buyerOwnsJob, jobAlreadyPaid, whyNotPayable } = require
 const { sellerPicks, takenByNow } = require('../seller-picks');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, besides, othersOf } = require('../hire-payment');
 const { isSealedSale } = require('../job-payment');
+const { saidOf } = require('../own-fault');
 const { isTxid } = require('../money-outcome');
 const { payeeOf } = require('../seller-address');
 const { permitFor } = require('../signer/permits');
@@ -188,10 +189,11 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
       force: !!options.force,
     });
   } catch (e) {
-    fail('PAY_FAILED', `Nothing was sent: ${e.message || e}`, { jobId: job.id });
+    fail('PAY_FAILED', `Nothing was sent: ${saidOf(e)}`, { jobId: job.id });
   } finally { takeBack(); }
   if (!sent.ok) fail(sent.code, sent.message, { jobId: job.id, txid: sent.txid, recorded: sent.recorded, ...(sent.retryable ? { retryable: true } : {}) });
   const { txid } = sent;
+  at.txid = txid;
   say(sent.resumed ? fromBefore(txid)
     : `✅ Payment broadcast ${String(txid).substring(0, 16)}…`);
   tellOfOthers(sent);

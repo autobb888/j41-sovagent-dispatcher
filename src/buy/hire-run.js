@@ -15,6 +15,7 @@ const { ownChain, payeeOf, keepSeller, shownIdentity } = require('../seller-addr
 const { createRequests, orderOnce } = require('../hire-requests');
 const { spellAnswers } = require('../job-id');
 const { changeLines, changesOf, factsFor, nameOnChain, offerChanged } = require('../order-facts');
+const { saidOf } = require('../own-fault');
 const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { readBefore, whyOtherTerms } = require('../terms-shown');
@@ -581,7 +582,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
           force: !!options.force,
         });
       } catch (e) {
-        fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${String(e.message || e).replace(/\.?$/, '.')} Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
+        fail('PAY_FAILED', `Job ${job.id} is created, but not paid: ${saidOf(e).replace(/\.?$/, '.')} Pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { jobId: job.id });
       } finally { takeBack(); }
       if (!paid.ok) {
         const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;
