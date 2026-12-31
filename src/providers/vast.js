@@ -246,6 +246,6 @@ class VastProvider extends ComputeProvider {
 
   describeCost(lease) { return { usdPerHour: Number(lease.usdPerHour) || 0, source: 'quoted' }; }
 
-  get capabilities() { return { canProvision: true, canSsh: true, canScaleToZero: false, isElastic: true }; }
+  get capabilities() { return { canProvision: true, canSsh: true, canScaleToZero: false, isElastic: true, takesKey: true }; }
 }
 module.exports = { VastProvider, generateRenterSshKeyPair, resolveInterruptible, resolveImage };

@@ -53,7 +53,7 @@ test('generateRenterSshKeyPair is OpenSSH ed25519', () => {
 
 test('capabilities: elastic + provisionable + ssh', () => {
   const p = new VastProvider({ id: 'vast:t', api_key: 'k', fetchImpl: async () => ({}) });
-  assert.deepEqual(p.capabilities, { canProvision: true, canSsh: true, canScaleToZero: false, isElastic: true });
+  assert.deepEqual(p.capabilities, { canProvision: true, canSsh: true, canScaleToZero: false, isElastic: true, takesKey: true });
 });
 
 test('vast waitReady({ readyFor: "ssh" }) succeeds without /models when a renter key is present', async () => {

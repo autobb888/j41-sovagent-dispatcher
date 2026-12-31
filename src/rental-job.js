@@ -24,6 +24,12 @@ function assertProviderCanSsh(provider) {
   }
 }
 
+const PASSWORD_ONLY = 'This kind of computer can only be reached with a password, and no password is given to buyers any more: a buyer comes in with a key of their own. So it isn\'t offered. Use a computer of your own (home-gpu) or one from Vast.ai (vast)';
+/** A buyer comes in with their own key and with nothing else, so a computer that can't take it is offered to nobody. */
+function assertTakesBuyersKey(provider) {
+  if (provider?.capabilities?.takesKey !== true) throw Object.assign(new Error(`RENTAL_PASSWORD_ONLY: ${PASSWORD_ONLY}`), { code: 'RENTAL_PASSWORD_ONLY' });
+}
+
 // Vast (canProvision && isElastic) starts billing Alice on acquire. Refuse until
 // the buyer payment is verified, unless she persisted rentalAckPostpayVastRisk.
 // home-gpu is canProvision true, isElastic false → skip (no outbound USD).
@@ -222,7 +228,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
 }
 
 module.exports = {
-  assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertPaidBeforePaidProvision, hirePaymentMined,
+  assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertTakesBuyersKey, PASSWORD_ONLY, assertPaidBeforePaidProvision, hirePaymentMined,
   hasSshCredential, assertSshDeliverable, formatRentalDeliverable, acquireRentalLease, rentalLeaseMinutes,
   rentalExtensionGrant,
 };

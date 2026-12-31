@@ -623,7 +623,7 @@ class HomeGpuProvider extends ComputeProvider {
   }
 
   get capabilities() {
-    return { canProvision: true, canSsh: true, canScaleToZero: true, isElastic: false };
+    return { canProvision: true, canSsh: true, canScaleToZero: true, isElastic: false, takesKey: true };
   }
 
   _deviceIndex() {
@@ -750,6 +750,12 @@ class HomeGpuProvider extends ComputeProvider {
       gpu: this._gpu(),
       meta: { id: this.cfg.id, device_index: this.cfg.device_index },
     }];
+  }
+
+  /** Why no computer can be started here, where that is known already, or null. */
+  trouble() {
+    const failed = freezerFailure(this._freezerKey());
+    return failed && Object.assign(new Error(failed.reason), { code: 'HOME_GPU_NO_FREEZE' });
   }
 
   /** `spec.renterKey`: the line of the buyer's own key, in a sealed hire. Without it a pair is made for them when the computer starts. */

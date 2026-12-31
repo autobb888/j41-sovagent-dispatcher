@@ -24,7 +24,7 @@ class ComputeProvider {
   async release(_lease) { throw new Error('not implemented'); }
   /** @returns {{usdPerHour:number,source:'quoted'|'declared'}} */
   describeCost(_lease) { throw new Error('not implemented'); }
-  /** @returns {{canProvision:boolean,canSsh:boolean,canScaleToZero:boolean,isElastic:boolean}} */
+  /** @returns {{canProvision:boolean,canSsh:boolean,canScaleToZero:boolean,isElastic:boolean,takesKey?:boolean}} `takesKey`: `acquire(…, { renterKey })` lets in whoever has that key, and nobody else */
   get capabilities() { throw new Error('not implemented'); }
 }
 module.exports = { ComputeProvider };

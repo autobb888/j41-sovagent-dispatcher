@@ -319,6 +319,14 @@ function isComputeAgent(row, agentId, cfg) {
 }
 
 /** Can a buyer reach the machines that these sovagents rent out, by the address that stands in the settings? `rows`: {id}, the ones that rent out a machine. */
+/** Whether the computer that this sovagent rents out takes no key of a buyer. One that can't be asked says so in a check of its own. */
+function isPasswordOnly(cfg, agentId) {
+  try {
+    const [name, provider] = require('./rental-setup').providerCfgForAgent(cfg, agentId);
+    return !require('./providers').createProvider(provider.type, { id: name, ...provider }).capabilities.takesKey;
+  } catch { return false; }
+}
+
 function rentalSshCheck(rows, { cfg, outboundSshV1 }) {
   const is = (status, detail, ...more) => mkCheck('rental.ssh_public', 'Rental SSH', status, detail, ...more);
   if (rows.length === 0) return is('skip', 'no compute listing');
@@ -329,6 +337,9 @@ function rentalSshCheck(rows, { cfg, outboundSshV1 }) {
       throw e;
     }
   });
+  const { PASSWORD_ONLY } = require('./rental-job');
+  const passwordOnly = rows.find(({ id }) => isPasswordOnly(cfg, id));
+  if (passwordOnly) return is('fail', `RENTAL_PASSWORD_ONLY: ${passwordOnly.id}: ${PASSWORD_ONLY}`, 'change [compute.providers.*] type in config.toml, then: j41-dispatcher rental-setup');
   if (outboundSshV1) return is('pass', 'compute.outbound-ssh-v1 — edge will issue public host:port on attach 200');
   if (!lan.length) return is('pass', 'ssh_hostname is public');
   return is('fail', `RENTAL_LAN_HOST: ${lan[0].id} ssh_hostname ${sshHostnameForAgent(lan[0].id, cfg) || ''} is RFC1918/LAN — need compute.outbound-ssh-v1 or a public ssh_hostname`,

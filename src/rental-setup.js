@@ -1,5 +1,5 @@
 'use strict';
-const { assertRentalEligibleAgent, assertProviderCanSsh } = require('./rental-job');
+const { assertRentalEligibleAgent, assertProviderCanSsh, assertTakesBuyersKey } = require('./rental-job');
 const { createProvider } = require('./providers');
 const { assertTunnelHostname, assertTunnelPort, assertJailResources } = require('./providers/home-gpu');
 const { formatRentalPeriod } = require('./rental-period');
@@ -52,6 +52,7 @@ function assertRentalSetupAllowed({ agentId, cfg, services, paymentTerms, ackPos
   }
   const provider = createProvider(pcfg.type, { id: name, ...pcfg });
   assertProviderCanSsh(provider);
+  assertTakesBuyersKey(provider);
   if (pcfg.type === 'vast' && paymentTerms === 'postpay' && !ackPostpayVastRisk) {
     throw new Error('VAST_POSTPAY_UNACKED: a Vast box starts billing Alice before the buyer pays. Pass --ack-postpay-vast-risk or use prepay.');
   }

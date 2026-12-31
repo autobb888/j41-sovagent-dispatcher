@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, formatRentalDeliverable } = require('../src/rental-job');
+const { assertRentalEligibleAgent, assertApiEligibleAgent, assertProviderCanSsh, assertTakesBuyersKey, formatRentalDeliverable } = require('../src/rental-job');
 
 test('assertRentalEligibleAgent rejects an agent that already has an api-endpoint service', () => {
   assert.throws(() => assertRentalEligibleAgent([{ serviceType: 'api-endpoint' }]), /RENTAL_SLOT_CONFLICT/);
@@ -11,6 +11,11 @@ test('assertRentalEligibleAgent rejects an agent that already has an api-endpoin
 
 test('assertApiEligibleAgent rejects an agent that already has a gpu-rental service', () => {
   assert.throws(() => assertApiEligibleAgent([{ serviceType: 'gpu-rental' }]), /API_SLOT_CONFLICT/);
+});
+
+test('a computer is offered only where a buyer comes in with a key of their own', () => {
+  for (const capabilities of [undefined, {}, { canSsh: true }]) assert.throws(() => assertTakesBuyersKey({ capabilities }), { code: 'RENTAL_PASSWORD_ONLY', message: /no password is given to buyers any more/ });
+  assert.doesNotThrow(() => assertTakesBuyersKey({ capabilities: { canSsh: true, takesKey: true } }));
 });
 
 test('assertProviderCanSsh hard-blocks a provider that cannot offer SSH', () => {

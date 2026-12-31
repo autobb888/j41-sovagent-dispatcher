@@ -184,7 +184,7 @@ test.afterEach(() => { clearLocks(); });
 
 test('home-gpu capabilities: contained SSH, not elastic', () => {
   const p = new HomeGpuProvider({ ssh_hostname: 'gpu.example.com' });
-  assert.deepEqual(p.capabilities, { canProvision: true, canSsh: true, canScaleToZero: true, isElastic: false });
+  assert.deepEqual(p.capabilities, { canProvision: true, canSsh: true, canScaleToZero: true, isElastic: false, takesKey: true });
 });
 
 test('registry lists home-gpu alongside local and vast only', () => {
