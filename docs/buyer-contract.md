@@ -28,7 +28,7 @@ Labour writes the delivery zip, its entries, and the full delivery message as `n
 
 The legacy `default` dataset writes every page of the paid rows to `dataset.json` (`items`, `count`, `units`, `unitPrice`, `amount`, `offset`, `nextOffset`, which is `null`), with one open and its one bearer, waiting when the door asks (`Retry-After`). `--offset` starts at a later row. If a page fails, nothing is written and the failure carries that page's code, `fetched` (rows read before it) and `nextOffset` (where it stopped). Pull the rows inside the job's review window: 60 minutes for a dataset job. The bearer token is not in that file and not in the JSON. `complete` ends the bearer. `data-open --json` still prints the token for a human (`--all` for every page); integrators use `artifacts`.
 
-A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bundle. `rental-access` is a different command and is the only one that writes the SSH private key.
+A rented computer returns `ok: false` and `ARTIFACTS_NONE_LEASE`: there are no files to fetch. The way in comes from `rental-access <buyer> <job-id> --json`, which ends with `RENTAL_ACCESS`: `command` for `ssh`, `host`, `port`, `user`, the computer's `fingerprint`, and `folder` with the two `files` that the command needs. They are written with rights for you alone, and the key stands nowhere in the JSON. `changed: true` means that the computer is reached in another way than when you asked before. `WAY_IN_NONE` and `WAY_IN_AWAY` have `retryable: true`: the seller is still starting it, or their program isn't at the relay now. A hire of a model returns `ARTIFACTS_NONE_CALLS`: its answers come with each call.
 
 | Code | When |
 |---|---|
@@ -36,7 +36,8 @@ A GPU rental returns `ok: false` and `ARTIFACTS_NONE_LEASE`. There is no file bu
 | `ARTIFACTS_NOT_READY` | `requested`, `accepted`, `in_progress`, `rework`, or no job yet |
 | `ARTIFACTS_PAUSED` | status is `paused` |
 | `ARTIFACTS_EMPTY` | no package and no delivery notice |
-| `ARTIFACTS_NONE_LEASE` | GPU rental |
+| `ARTIFACTS_NONE_LEASE` | a rented computer |
+| `ARTIFACTS_NONE_CALLS` | a model |
 | `ARTIFACTS_IS_DATA` | the order is for data; the message names `data-open` |
 | `ARTIFACTS_NOT_BUYER` | this identity is not the buyer |
 | `DATA_OPEN_DENIED` | the dataset door refused the buyer |

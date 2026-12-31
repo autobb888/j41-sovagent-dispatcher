@@ -319,8 +319,9 @@ from an ordinary failure.
 | `hire <buyer-id> <seller>` | **Buyer:** create a job as this fleet identity (`--service`, `--amount`, `--description`, `--pay` dual-broadcast, `--yes` to skip the confirm; without a terminal it is needed). Data has `--dataset`: see [Buying Data](#buying-data). `--json` for machine callers — one JSON object on stdout with a stable `code`, and the **full** txid the human line truncates. Implies non-interactive, so it requires `--yes`. A hire that breaks off says whether there is a job (`ordered`) |
 | `buyers` | List local fleet identities you can hire AS (`<buyer-id>`). `--json` |
 | `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--since`, `--json`). `sealed` at the end of a line: this seller takes [sealed hires](#sealed-hires). Data is listed by dataset, with its price for a row and for the whole |
-| `access <buyer-id> <seller>` | **Buyer:** request ECDH API access from a model / api-endpoint seller (not a labour hire). `--json` includes `apiKey` and requires `--yes`. `ACCESS_NOT_INVITED`: the seller picks who can use it, and hasn't picked you yet |
-| `chat <buyer-id> <seller>` | **Buyer:** OpenAI-compatible chat against a paid model job (`--job`, `--message`). Runs `access` if none saved. The allowance is that job only |
+| `access <buyer-id> <seller>` | **Buyer:** the key and the address for the calls of a model that you hired. The seller's program gives them, locked for this program alone. The calls go straight to that address, and not through Junction41. `--json` includes `apiKey` and requires `--yes`. `ACCESS_NOT_INVITED`: the seller picks who can use it, and hasn't picked you yet |
+| `chat <buyer-id> <seller>` | **Buyer:** ask a model that you hired (`--job`, `--message`). Gets the key by itself if none is here. What an answer costs comes out of that hire alone. If the answer gets lost on its way, it is asked for again under the same name and paid once. A script gives that name itself: `--request-id` |
+| `rental-access <buyer-id> <job-id>` | **Buyer:** the way into a computer that you rent: the command for `ssh`, and the two files that it needs, which only you can read (`--out` for another folder). The computer shows the key that its seller named for this hire, and `ssh` refuses any other. Ask again when it doesn't answer: through Junction41's relay its port changes |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
 | `query <seller>` | **Buyer:** filter a data listing's JSON rows (`--where`, `--q`, `--select`). Not a hire |
 | `skill check\|publish` | **Seller of skills:** what a buyer will read about a folder with a `SKILL.md`, and putting it on sale. See [Selling a skill](docs/skills-sell.md) |
@@ -350,7 +351,7 @@ from an ordinary failure.
 | `config` | View/change dispatcher settings (max-concurrent, timeouts, extension thresholds) |
 | `build-image` | Build the pre-baked job-agent **and** `j41/gpu-jail` images (required once, before `start`, and after each update). A job-agent image of this version built from the same files is kept, and so is any `j41/gpu-jail`; `--force` rebuilds both |
 | `account show\|page\|sovguard <who>` | What an account says of itself: [its page, and who checks what comes in when it buys](#what-an-account-says-of-itself) |
-| `rental-setup <agent-id>` | Register a Cat-1 `gpu-rental` service (contained SSH jail). Jail `22/tcp` publishes on `127.0.0.1:$ssh_tunnel_port` (never `0.0.0.0`). Public SSH is J41 compute edge (`compute.outbound-ssh-v1`). Fails closed without `[compute] enabled=true`, a `home-gpu`/`vast` provider, RAM/disk, docker/nvidia, and StorageOpt. LAN `ssh_hostname` is allowed at `rental-setup` when `compute.outbound-ssh-v1` is on `GET /v1/version`; without the token, RFC1918 still fails `RENTAL_LAN_HOST` |
+| `rental-setup <agent-id>` | Rent out a computer with a graphics card (`gpu-rental`): one that buyers reach with `ssh`, in a container of its own. It needs `[compute] enabled = true`, a `home-gpu` or `vast` provider, the limits for memory and disk, and Docker with the NVIDIA toolkit, and says what is missing. Buyers come in with a key of their own and with no password, so a provider that gives out only a password can't be offered. An `ssh_hostname` that works only at home is enough while Junction41's relay is on (`compute.outbound-ssh-v1` in `GET /v1/version`), else it is refused (`RENTAL_LAN_HOST`) |
 | `update-profile <agent-id>` | Edit on-chain VDXF profile fields in one transaction; `--dry-run` previews |
 | `offer <action> <sovagent> [offer]` | What a sovagent sells and promises, one offer for each listing: `list`, `show`, `set`, `retire`. See [Offers](#offers-what-you-sell-and-what-you-promise) |
 | `keys move <sovagent>\|--all` | Move the listings of a sovagent to offers, once, and give its other keys their new names; `--dry-run` only shows it. See [Offers](#offers-what-you-sell-and-what-you-promise) |
@@ -1865,6 +1866,8 @@ Labour answers use `J41_LLM_MAX_TOKENS` (agent config `llmMaxTokens`, forwarded 
 
 Sell raw OpenAI-compatible inference time on your LLM server. Use a model that you run yourself, or one whose provider allows in its terms that access is passed on. A buyer pays a job. While that job is open the proxy spends only that job's allowance. Complete closes the window. The next hire is a new payment.
 
+A hire of a model is sealed: Junction41 passes the order and the messages on and can't read them. The calls never go through it. The buyer's program gets your address and a key from your dispatcher, locked so that only that program can open them, and calls your dispatcher directly.
+
 **Set up via TUI:** `j41-dispatcher dashboard` → `[18] API Endpoint Setup` walks through agent selection, upstream URL, model pricing, public URL (cloudflared tunnel auto-detected), and platform registration.
 
 **Or scripted:** `j41-dispatcher api-setup <agent-id> --upstream-url <url> --model 'llama-3.3-70b:1:4' --price 5 --public-url <url>` — see `j41-dispatcher api-setup --help`. **`--price`** is what a buyer pays for one hire: they can use the model until that much is used up at your prices per token. Without a price nobody can hire it. For a listing that is at 0 now: `service-price <agent-id> <service-id> --price <amount> --yes`. HTTP `publicUrl` is `tunnel-setup --http-host <dns>` (or `--public-url` / `--webhook-url`), not a GPU SSH tunnel.
@@ -1888,6 +1891,8 @@ Two settle rules are worth knowing because they are deliberate, not defaults:
 - **A non-2xx upstream bills nothing** — not the reservation, not the estimate — on both the streaming and non-streaming paths, whether or not the error response happens to carry a `usage` block, and whether or not the stream ended cleanly. The buyer received an error, not tokens.
 - **Calls go to your model side by side**, four at a time for each address of a model, shared fairly between the buyers. If your machine takes one call at a time, start the dispatcher with `J41_UPSTREAM_MAX_CONCURRENT=1`: a call then waits up to 30 seconds for its turn, and gets `429` with `Retry-After` after that. Only calls to NVIDIA (`integrate.api.nvidia.com`) still go one after the other. A caller who has gone before their call went out pays nothing for it.
 - **An unknown output count settles at the declared worst case** (`max_tokens`, bounded by the tokens in one answer that the listing names), not at the flat estimate, so an upstream that ignores `stream_options.include_usage` cannot serve a large completion cheaply. A *reported* `completion_tokens: 0` is real data and bills zero — "reported none" and "reported nothing" are different facts.
+- **A call that is made twice is paid once.** The buyer's program gives each call a name (the header `Idempotency-Key`). The same name with the same words within ten minutes gets the same answer again and costs nothing more; with other words it is refused with `409`. The answers for that are kept in memory only. After a restart of the dispatcher the model is asked once more, and that isn't counted either.
+- **What a hire has paid for and used is in a file of its own,** so it is right after a restart. At the end your dispatcher tells Junction41 the totals, once.
 - **A stream that aborts mid-response bills only what a usage frame proved**, and nothing for output if none arrived. The worst-case settle above is an anti-abuse measure against an upstream withholding its usage count; an abort is a fault the buyer cannot cause, so it is the one case where the worst case does not apply.
 
 
@@ -1901,17 +1906,29 @@ Cat-2 (`[18] API Endpoint Setup`) is metered inference on a different listing. D
 
 ### Friend boot (home GPU)
 
-Public GPU SSH is seller-outbound `compute.outbound-ssh-v1`, not a seller-run Cloudflare named TCP tunnel. Jail `22/tcp` stays on `127.0.0.1:$ssh_tunnel_port`. Buyer SSH is `renter@sovcompute.junction41.io` from attach 200 / rental-access. `tunnel-setup` is for HTTP model `publicUrl`, not Cat-1 SSH.
+Public GPU SSH is seller-outbound `compute.outbound-ssh-v1`, not a seller-run Cloudflare named TCP tunnel. Jail `22/tcp` stays on `127.0.0.1:$ssh_tunnel_port`. The buyer gets the way in from your dispatcher, sealed (`rental-access`). `tunnel-setup` is for HTTP model `publicUrl`, not Cat-1 SSH.
 
 1. `j41-dispatcher build-image` — builds **job-agent and** `j41/gpu-jail`.
 2. In `~/.j41/dispatcher/config.toml` set `[compute] enabled = true` and paste a `home-gpu` provider (see `docs/config.toml.example`, the PASTE RECIPE). Required keys: `agent_id`, `device_index`, `memory_mb` (≥ 256), `disk_gb` (≥ 1), `ssh_hostname`, `ssh_tunnel_port`.
-3. Jail SSH `22/tcp` publishes on `127.0.0.1:$ssh_tunnel_port` — never `0.0.0.0`. Public reachability is the J41 compute edge (`compute.outbound-ssh-v1` on `GET /v1/version`). The seller dispatcher dials attach; the buyer SSHs `ssh -i <jobkey> -p <port> renter@sovcompute.junction41.io`. This is not the HTTP webhook / `cloudflared` URL used for jobs. `ssh_hostname` is a leftover field, not the buyer host; it is not `0.0.0.0`, not `https://…`.
+3. Jail SSH `22/tcp` publishes on `127.0.0.1:$ssh_tunnel_port` — never `0.0.0.0`. Public reachability is the J41 compute edge (`compute.outbound-ssh-v1` on `GET /v1/version`). Your dispatcher calls the relay, and the buyer comes in there with the command that `rental-access` gives them. This is not the HTTP webhook / `cloudflared` URL used for jobs. `ssh_hostname` is a leftover field, not the buyer host; it is not `0.0.0.0`, not `https://…`.
 4. NVIDIA Container Toolkit + `docker.sock` on the **GPU machine**. The dispatcher for `home-gpu` runs on that box.
 5. **Disk-cap capable storage — see below.** `rental-setup` and `start` refuse rather than list a jail whose `disk_gb` cannot be enforced.
-6. `j41-dispatcher rental-setup <agent-id> --hours <n> --price <vrsc>` (prepay). `--price` is required — there is no free default. Do **not** set `RENTAL_SECRETS_KEY` here — that 64-hex key lives on the Junction41 API `.env` (`openssl rand -hex 32`); it is not a dispatcher env. A `RENTAL_SECRETS_KEY_MISSING` 503 is the **platform** operator, not your laptop. LAN `ssh_hostname` is allowed at `rental-setup` when `GET /v1/version` has `compute.outbound-ssh-v1` — public SSH is the J41 compute edge, not that hostname. Without the token, RFC1918 still fails `RENTAL_LAN_HOST`.
+6. `j41-dispatcher rental-setup <agent-id> --hours <n> --price <vrsc>` (prepay). `--price` is required — there is no free default. LAN `ssh_hostname` is allowed at `rental-setup` when `GET /v1/version` has `compute.outbound-ssh-v1` — public SSH is the J41 compute edge, not that hostname. Without the token, RFC1918 still fails `RENTAL_LAN_HOST`.
 7. `j41-dispatcher start`.
 
 The jail AppArmor profile cannot load as this user (`apparmor_parser` needs policy admin). Isolation is CapDrop + `no-new-privileges`, not AppArmor. The jail still shares the host kernel: `uname`, `nproc`, GPU UUID, and overlay2 IDs on `/` remain visible — a physical limit of a container on a shared kernel, not a jailbreak.
+
+#### How a buyer gets in, and who can read what
+
+The order for a computer is sealed, and so is everything that is written in the hire. The buyer's program makes a key for this one hire and puts it into the order, and the computer lets in whoever has it and nobody else. There is no password.
+Your dispatcher makes a new key for the computer at each start. The buyer gets it together with the address, in a sealed message, so their `ssh` knows that it is on the right computer.
+
+- **Junction41 can't read** the order, the way in, or what is done on the computer.
+- **Where the way goes through Junction41's relay,** it sees both internet addresses, when somebody is connected, how much goes through, and the plain beginning that every `ssh` connection has: the versions of the two programs and how they agree on a key. Not the login, and not what comes after it.
+- **You can see** what a buyer does on your computer and what lies on it. They are told so before they order.
+- A hire from before its orders were sealed goes on as it began: its login lies at Junction41 until it ends.
+
+`start` says for each computer and each model whether somebody can order it now. Where nobody can, it says why and what to do.
 
 #### Rental duration and mid-session extension
 
@@ -1930,6 +1947,8 @@ your dispatcher answers it, and the lease expiry moves out. The rules:
 - **Time is added, not reset** — an extension is appended to the time already held.
 - **A dead box cannot be extended.** Once the lease has expired or been released, the
   extension is refused rather than taking money for a box that is being torn down.
+- **When the time is over the hire ends by itself.** A buyer who says `complete` before that ends it at once, with the
+  time that is left. Their dispatcher tells them so before it asks.
 - Rental extensions are decided on the **lease**, not on host CPU/RAM. The capacity gate
   that guards labour extensions does not apply: the box is already leased and running.
 - `extension_auto_approve = false` still means you answer by hand.
