@@ -7,6 +7,7 @@ const path = require('node:path');
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'last-write-home-'));
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { overtaken } = require('../src/last-write');
 const { runOffer } = require('../src/offer-commands');
 const { keyOf } = require('./helpers/key-of');
 const { movedChain } = require('./helpers/offer-chain');
@@ -56,4 +57,12 @@ test('an update that the network has dropped holds up nothing, one that nobody c
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), at: Date.now() - 31 * 60_000 }));
   chain.waiting = null;
   assert.equal((await set(chain, '50')).wrong, null);
+});
+
+test('the network\'s words for an identity that somebody else has just changed say that nothing was written, but never where nobody knows whether ours went out', () => {
+  const said = (more) => overtaken(Object.assign(new Error('Transaction rejected by the network'), { code: 'TX_REJECTED', ...more }));
+  for (const detail of ['18: bad-txns-inputs-spent', '-26 - bad-txns-inputs-missing', 'txn-mempool-conflict']) assert.equal(said({ detail }).code, 'CHANGED_MEANWHILE', detail);
+  const unsure = said({ detail: '18: bad-txns-inputs-spent', broadcastAmbiguous: true, txid: 'a'.repeat(64) });
+  assert.deepEqual([unsure.code, unsure.broadcastAmbiguous], ['TX_REJECTED', true]);
+  assert.equal(said({ detail: '16: mandatory-script-verify-flag-failed' }).code, 'TX_REJECTED');
 });
