@@ -573,6 +573,12 @@ function exitOnProfile({ profileName: name, profileDescription: description }, i
   console.error(`❌ ${why} ${undone}`);
   process.exit(1);
 }
+/** Ends a command that would have to ask for the profile where nobody can answer, before it does anything. */
+function needsTerminalForProfile() {
+  if (process.stdin.isTTY) return;
+  console.error('❌ The profile is asked for at a terminal, and there is none here. Nothing was done, and nothing was sent. Say it with the command instead: --profile-name <name> --profile-description <text>');
+  process.exit(2);
+}
 /** The same at a terminal: asks again until Junction41 takes it. `say(text)` puts the answer into the field that it is for. */
 async function askForProfile(ask, question, given, isNewForm, say) {
   for (;;) {
@@ -2179,7 +2185,7 @@ program
     const shown = await newName.nameNow(anybody(), identityName, kind); // null: Junction41 doesn't say it now
     const preview = shown ?? identityName;
     if (options.profileName) exitOnProfile(options, Boolean(kindByName(preview)), 'Nothing was registered.');
-    else if (options.finalize || options.interactive) requireInteractiveConfirm('interactive profile setup'); // before anything is registered
+    else if (options.finalize || options.interactive) needsTerminalForProfile(); // before anything is registered
     assertDataDescriptions(kind, preview, [options.profileDescription, options.serviceDescription]);
     const allAgents = listRegisteredAgents();
     for (const other of allAgents) {
@@ -6542,7 +6548,7 @@ program
     checkListingOptions(options, { kind: options.kind, identity: identityName, needsLength }); // hire duration: refused before keys, identity or listing
     if (options.profileName) exitOnProfile(options, await isOfNewForm(loadAgentKeys(agentId)?.identity ?? identityName, options.kind), 'Nothing was registered.');
     const also = await alsoAskedFor(options, requireListingKind(options.kind));
-    if (!options.profileName) requireInteractiveConfirm('interactive profile setup'); // step 3 asks for it, and until then a name is registered
+    if (!options.profileName) needsTerminalForProfile(); // step 3 asks for it, and until then a name is registered
     let stillToAsk = also;
 
     console.log('╔══════════════════════════════════════════╗');

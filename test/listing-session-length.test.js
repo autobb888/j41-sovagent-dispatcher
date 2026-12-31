@@ -69,7 +69,7 @@ for (const [cmd, args] of [
 // A data, compute or model listing publishes none, so its --service-turnaround is never sent.
 for (const [kind, args, after] of [
   ['data', ['register', 'agent-x', 'sellerx', '--kind', 'data', '--service-turnaround', 'fast'], /Agent agent-x not found/],
-  ['compute', ['setup', 'agent-x', 'sellerx', '--kind', 'compute', '--yes', '--service-turnaround', 'instant'], /Step 1\/4/],
+  ['compute', ['setup', 'agent-x', 'sellerx', '--kind', 'compute', '--yes', '--service-turnaround', 'instant', '--profile-name', 'Big box', '--profile-description', 'A computer with one card'], /Step 1\/4/],
   ['model', ['register', 'agent-x', 'sellerx', '--kind', 'model', '--service-turnaround', 'real-time'], /Agent agent-x not found/],
 ]) {
   test(`M4 ${args[0]} --kind ${kind}: an unreadable --service-turnaround is not refused (no labour service is published)`, () => {

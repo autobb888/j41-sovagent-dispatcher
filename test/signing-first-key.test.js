@@ -313,7 +313,7 @@ test('"Add New Agent" in the menu on an empty installation: the question comes i
   const terminal = path.join(w.home, 'terminal.js'); // with NODE_OPTIONS the setup that the menu starts has it too
   const env = { ...process.env, HOME: w.home, J41_API_URL: w.rig.j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1', ...w.verus.env, NODE_OPTIONS: `${w.verus.env.NODE_OPTIONS} --require ${JSON.stringify(terminal)}` };
   delete env.NODE_ENV;
-  const typed = { choice: ['add', 'quit'], purpose: ['sell'], kindChoice: ['data'], agentId: ['data-1'], name: ['newbie'], confirm: [true] };
+  const typed = { choice: ['add', 'quit'], purpose: ['sell'], kindChoice: ['data'], agentId: ['data-1'], name: ['newbie'], about: ['Prices of maple syrup, one row a day'], confirm: [true] };
   const menu = spawn(process.execPath, ['-e', `(async () => {
     const typed = ${JSON.stringify(typed)};
     const { default: inquirer } = await import(${JSON.stringify(require.resolve('inquirer'))});

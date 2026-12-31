@@ -249,7 +249,7 @@ test('without a terminal: `register` registers the name and says what comes next
   for (const args of [['register', 'agent-1', 'newbie', '--finalize'], ['register', 'agent-1', 'newbie', '--interactive'], ['setup', 'agent-1', 'newbie'], ['setup', 'agent-1', 'newbie', '--interactive']]) {
     const run = start(...args);
     assert.equal(await run.done, 2, run.out);
-    assert.match(run.out, /needs a terminal[^]*Nothing was done, and nothing was sent/);
+    assert.match(run.out, /asked for at a terminal, and there is none here\. Nothing was done, and nothing was sent\. Say it with the command instead: --profile-name|interactive onboarding needs a terminal[^]*Nothing was done, and nothing was sent/);
     assert.deepEqual([j41.signed, facts().identity], [0, undefined], args.join(' '));
   }
   const run = start('register', 'agent-1', 'newbie');
