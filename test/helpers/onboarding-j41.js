@@ -56,7 +56,7 @@ async function junction41({ form = 'before', parents = null } = {}) {
     },
     'GET /v1/onboard/status/o-1': () => { j41.asked += 1; return [200, { status: j41.status, identity: j41.whole ?? 'newbie.agentplatform@', iAddress: I, ...j41.waits }]; },
     'POST /auth/consent/verify': () => [200, { data: {} }, { 'set-cookie': 'verus_session=s-1; Path=/' }],
-    'POST /v1/agents/register': () => (j41.isListed ? [409, error('ALREADY_REGISTERED', 'Agent already registered')] : ((j41.isListed = true), [201, { data: { agentId: 'a-1' } }])),
+    'POST /v1/agents/register': () => (j41.isListed ? [409, error('ALREADY_EXISTS', 'An agent with this VerusID is already registered. Use update instead.')] : ((j41.isListed = true), [201, { data: { agentId: 'a-1' } }])),
     'POST /v1/me/canary': () => [200, { data: { active: true } }],
     // As my-services.ts does: one listing for a name, among this seller's own.
     'POST /v1/me/services': (body) => {

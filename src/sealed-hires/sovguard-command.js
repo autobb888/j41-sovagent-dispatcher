@@ -1,54 +1,49 @@
 'use strict';
 /**
  * `j41-dispatcher sovguard …`: whose SovGuard looks at what comes in here, in sealed hires. Without an argument it shows what applies, and
- * why: entered here, from the sovagent's listing on the chain, or nothing there. The choice itself is in sovguard-choice.js. A running
+ * why: entered here, from the VerusID (the listing for what is sold, `account.sovguard` for what is bought), or nothing there. The choice itself is in sovguard-choice.js. A running
  * dispatcher sees a change within a minute, says it in the sovagent's key, and writes the listing's field (not for one of one's own: the field
  * has no word for that).
  */
+const { whyNotKept } = require('../account-word');
 const { HireError, codeOf, sentenceOf } = require('./errors');
-const { isListedForBuying } = require('./sovguard');
 const { readSettings, writeSettings, entered, buyersChoice, sellersChoice, oursOn, countsOn, shortAddress } = require('./sovguard-choice');
 
 const READS = 'It runs on a server of Junction41, which gets those texts and files to read, sealed for it, and nothing about whose they are.';
 const NAMES = { off: 'nobody', j41: 'Junction41\'s SovGuard', own: 'your own SovGuard' };
 const SIDES = [['selling', 'what buyers send'], ['buying', 'what sellers send']];
 const WHY = {
-  entered: 'entered here', listing: 'your listing on the chain says ', not_there: 'Junction41\'s doesn\'t run for sealed hires yet', nothing: 'nothing entered here, and no listing on the chain', key: 'its key says so; the listing can\'t be read now',
+  entered: 'entered here', listing: 'your listing on the chain says ', account: 'your account says on its VerusID: ', not_there: 'Junction41\'s doesn\'t run for sealed hires yet', nothing: 'nothing entered here, and nothing on the chain', key: 'its key says so; the listing can\'t be read now',
 };
-const flagOf = (side) => (side === 'buying' ? ' --buying' : '');
 const notThere = () => `⚠️  ${new HireError('SOVGUARD_NOT_THERE').message}`;
 
-/** For a side that has Junction41's because the listing says yes: at setup, and with a buyer's first sealed hire. */
-const listedLine = (side) => `SovGuard is on for ${side === 'buying' ? 'what sellers send you' : 'what buyers send you'} in sealed hires, because your listing says yes: Junction41's server checks it, and can read it then. `
-  + `Not wanted: j41-dispatcher sovguard off${flagOf(side)}   One of your own: j41-dispatcher sovguard <address> --key <key>${flagOf(side)}`;
-/** For a buyer whose listing says yes while there is none of Junction41's: they aren't stopped, and nobody checks. */
-const waitingLine = 'Your listing says yes to SovGuard, but Junction41\'s doesn\'t run for sealed hires yet: nobody checks what the seller sends you. '
-  + 'One of your own: j41-dispatcher sovguard <address> --key <key> --buying';
-/** The same at setup, for what each side has that is as the listing says. */
-const WAITING = {
-  selling: 'Your listing says yes to SovGuard, and Junction41\'s doesn\'t run for sealed hires yet. So nobody checks what buyers send you. '
-    + 'One of your own: j41-dispatcher sovguard <address> --key <key>',
-  buying: 'What sellers send you is checked by nobody either. One of your own: j41-dispatcher sovguard <address> --key <key> --buying',
-};
+/** For a seller who has Junction41's because the listing says yes, at setup; and for a buyer who has it because the account says so, with their first sealed hire. */
+const listedLine = 'SovGuard is on for what buyers send you in sealed hires, because your listing says yes: Junction41\'s server checks it, and can read it then. '
+  + 'Not wanted: j41-dispatcher sovguard off   One of your own: j41-dispatcher sovguard <address> --key <key>';
+const accountLine = 'SovGuard is on for what sellers send you, because your account says so on its VerusID: Junction41\'s server checks it, and can read it then. Not wanted: j41-dispatcher account sovguard <account> none';
+/** For a buyer whose listing says yes: that is for what they sell. */
+const onlyListedLine = 'Your listing says yes to SovGuard. That is for what buyers send you, so nobody checks what the seller sends you. To have it checked: j41-dispatcher account sovguard <account> junction41';
+/** At setup, for a listing that says yes while there is none of Junction41's. */
+const waitingLine = 'Your listing says yes to SovGuard, and Junction41\'s doesn\'t run for sealed hires yet. So nobody checks what buyers send you. One of your own: j41-dispatcher sovguard <address> --key <key>';
 /** For whoever has none. */
-const offLine = (isForBoth, network) => `SovGuard is off for ${isForBoth ? 'what buyers and sellers send you in sealed hires, as your listing says' : 'what sellers send you in sealed hires'}: nobody checks it. `
-  + `${oursOn(network) ? 'To have Junction41\'s: j41-dispatcher sovguard junction41 --buying' : 'Junction41\'s doesn\'t run for sealed hires yet.'}   One of your own: j41-dispatcher sovguard <address> --key <key> --buying${isForBoth ? '   Without --buying: for what buyers send you' : ''}`;
+const offLine = (isForBoth, network) => `SovGuard is off for ${isForBoth ? 'what buyers and sellers send you in sealed hires' : 'what sellers send you in sealed hires'}: nobody checks it. `
+  + `${oursOn(network) ? 'To have Junction41\'s: j41-dispatcher account sovguard <account> junction41, or only for what you order from here: j41-dispatcher sovguard junction41 --buying' : 'Junction41\'s doesn\'t run for sealed hires yet.'}   One of your own: j41-dispatcher sovguard <address> --key <key> --buying${isForBoth ? '   Without --buying: for what buyers send you' : ''}`;
 const QUESTION = 'Shall Junction41\'s SovGuard check what sellers send you in sealed hires? It looks for tricks in it.\nIts server can read those texts and files then. (y/N) ';
 
 /**
- * What `setup` says of it, and the one question that it asks a buyer. `listing`: what was published for this sovagent, 'yes', 'no' or 'none':
- * where there is a listing, it is said there, for both sides. `ask`: gives the line that somebody types, or null; it is null itself where nobody
- * sits at a terminal, and then it is off. A no isn't entered, only that it was asked: a listing of a later day still counts. While Junction41's
+ * What `setup` says of it, and the one question that it asks a buyer. `listing`: what was published for this sovagent, 'yes', 'no' or 'none': that is for what
+ * it sells. `account`: what the account says on its VerusID for what it buys (account-word.js). `ask`: gives the line that somebody types, or null; it is null itself where nobody
+ * sits at a terminal, and then it is off. A no isn't entered, only that it was asked: what the account says one day still counts. While Junction41's
  * isn't there nobody is asked: a yes would stop every order.
  */
-async function setupSays({ agentId, network, listing, said, ask = null }) {
+async function setupSays({ agentId, network, listing, account = null, said, ask = null }) {
   let settings = null;
   try { settings = readSettings(); } catch (e) { return [`⚠️  ${e.message}`]; }
-  if (listing === 'yes') {
-    const sides = SIDES.map(([side]) => side).filter((side) => !entered(settings, agentId, side));
-    return sides.map((side) => (oursOn(network) ? listedLine(side) : WAITING[side]));
-  }
-  if (entered(settings, agentId, 'buying')) return [];
+  const selling = listing === 'yes' && !entered(settings, agentId, 'selling') ? [oursOn(network) ? listedLine : waitingLine] : [];
+  if (entered(settings, agentId, 'buying')) return selling;
+  const why = whyNotKept(account, account === 'junction41' && Boolean(oursOn(network)));
+  if (why) return [...selling, `⚠️  ${new HireError(why).message}`];
+  if (account === 'junction41') return [...selling, accountLine];
   if (listing === 'none' && ask && oursOn(network) && !said.wasAsked()) {
     const typed = await ask(QUESTION);
     if (typed !== null) said.noteAsked();
@@ -57,37 +52,49 @@ async function setupSays({ agentId, network, listing, said, ask = null }) {
       return [`✅ What sellers send to ${agentId} is checked by ${NAMES.j41} in new sealed hires. Not wanted any more: j41-dispatcher sovguard off --buying --agent ${agentId}`];
     }
   }
-  return [offLine(listing === 'no' && !entered(settings, agentId, 'selling'), network)];
+  return [...selling, offLine(listing === 'no' && !entered(settings, agentId, 'selling'), network)];
 }
 
-/** What a sovagent's listing on the chain says: 'yes', 'no', or 'none' where none is on. `word: null`: that can't be known now, and `codes` says why, for each side. */
+/** What a sovagent's listing on the chain says, for what it sells: 'yes', 'no', or 'none' where none is on. `word: null`: that can't be known now, and `code` says why. */
 async function listingOf({ published, said }) {
   if (!published) return { word: 'none' };
   try {
-    if (await isListedForBuying({ published, said })) return { word: 'yes' };
+    if (await published.sovguard() === 'j41') return { word: 'yes' };
     return { word: await published.isUnlistedAtNode() ? 'none' : 'no' };
   } catch (e) {
     if (!(e instanceof HireError)) throw e;
-    return { word: null, codes: { selling: e.why === 'HIRE_LISTING_UNSURE' ? e.why : 'HIRE_LISTING_UNREAD', buying: e.code } };
+    // One that never took sealed hires, and has no listing by its node, doesn't wait for Junction41: nothing there can say yes.
+    if (e.code === 'HIRE_LISTING_UNREAD' && said.said() === null && await published.isUnlistedAtNode()) return { word: 'none' };
+    return { word: null, code: e.code === 'HIRE_LISTING_UNSURE' ? e.code : 'HIRE_LISTING_UNREAD' };
+  }
+}
+/** What the account says, for what it buys (account-word.js): 'none', 'junction41', 'unreadable', or null for nothing. `code`: it can't be known now. */
+async function accountOf({ published }) {
+  if (!published) return { word: null };
+  try { return { word: await published.accountWord() }; } catch (e) {
+    if (!(e instanceof HireError)) throw e;
+    return { word: null, code: e.code };
   }
 }
 
 /** What applies to one sovagent on one side, and why, for a program. No whole address: that is nobody else's business. */
-function sideData(settings, agentId, side, { network, said, listing }) {
+function sideData(settings, agentId, side, { network, said, listing, account }) {
   const own = entered(settings, agentId, side);
   let is = null;
   let code = null;
-  let why = own ? 'entered' : listing.word === null ? null : listing.word === 'none' ? 'nothing' : 'listing';
+  let why = own ? 'entered' : side === 'buying' ? (account.word ? 'account' : 'nothing') : listing.word === null ? null : listing.word === 'none' ? 'nothing' : 'listing';
   try {
     if (side === 'buying') {
-      const isThere = Boolean(oursOn(network));
-      if (!own && listing.word === null && isThere) throw new HireError(listing.codes.buying);
-      is = buyersChoice(settings, agentId, { last: said.bought(), isListed: listing?.word === 'yes' && isThere });
-      if (!own && !isThere && [null, 'yes'].includes(listing.word)) why = 'not_there';
+      const isAsked = account.word === 'junction41' && Boolean(oursOn(network));
+      if (account.code && own?.kind !== 'j41') throw new HireError(account.code);
+      const its = buyersChoice(settings, agentId, { last: said.bought(), isAsked });
+      const no = whyNotKept(account.word, its.kind === 'j41');
+      if (no) throw new HireError(no);
+      is = its;
     } else {
       const last = said.said();
       if (!own && listing.word === null) {
-        if (last === null || (last === 'own' && said.wasEntered() === false)) throw new HireError(listing.codes.selling);
+        if (last === null || (last === 'own' && said.wasEntered() === false)) throw new HireError(listing.code);
         why = 'key';
       }
       is = sellersChoice(settings, agentId, { last, wasEntered: said.wasEntered(), isListed: countsOn(listing?.word ? listing.word === 'yes' : last === 'j41', network) });
@@ -117,12 +124,13 @@ async function sellingTrouble({ network, agentId, said, published }) {
  * @param {(line: string) => void} o.out
  */
 function createSovguardCommand({ network, agentIds, partsOf, out }) {
-  /** What applies to these sovagents. A listing is only read where nothing is entered for one of the sides. */
+  /** What applies to these sovagents. A listing is only read where nothing is entered for what is sold. What the account says always counts. */
   async function dataOf(settings, ids, sides) {
     return Promise.all(ids.map(async (agentId) => {
       const { said, published } = partsOf(agentId);
-      const listing = sides.every((side) => entered(settings, agentId, side)) ? null : await listingOf({ published, said });
-      return { agentId, ...Object.fromEntries(sides.map((side) => [side, { ...sideData(settings, agentId, side, { network, said, listing }), word: listing?.word }])), said: said.said() };
+      const listing = !sides.includes('selling') || entered(settings, agentId, 'selling') ? null : await listingOf({ published, said });
+      const account = sides.includes('buying') ? await accountOf({ published }) : null;
+      return { agentId, ...Object.fromEntries(sides.map((side) => [side, { ...sideData(settings, agentId, side, { network, said, listing, account }), word: side === 'buying' ? account.word : listing?.word }])), said: said.said() };
     }));
   }
 
@@ -132,7 +140,7 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
       if (!sides[side]) continue;
       const { is, why, word, address, code } = sides[side];
       const state = is === null ? (/_NEEDED$/.test(code) ? 'not chosen' : 'not known now') : is === 'off' ? 'off' : `on, ${NAMES[is === 'own' ? 'own' : 'j41']}${address ? ` at ${address}` : ''}`;
-      out(`    ${what}: ${state}${why ? ` (${why === 'not_there' && word ? `${WHY.listing}${word}, but ` : ''}${WHY[why]}${why === 'listing' ? word : ''})` : ''}${code ? `\n      ${code}: ${sentenceOf(new HireError(code))}` : ''}`);
+      out(`    ${what}: ${state}${why ? ` (${why === 'not_there' && word ? `${WHY.listing}${word}, but ` : ''}${WHY[why]}${['listing', 'account'].includes(why) ? word : ''})` : ''}${code ? `\n      ${code}: ${sentenceOf(new HireError(code))}` : ''}`);
     }
   }
 
@@ -186,16 +194,17 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
         out(`   A running dispatcher says it to buyers within a minute${is.kind === 'own' ? '' : ', and writes it in the listing once, with one identity update'}.`);
         if (is.kind === 'own') out('   The listing stays as it is: it has no word for one of your own. What counts for buyers is the key.');
         if (is.kind === 'off') out('   The listing\'s SovGuard then says no.');
-        if (ids.some((id) => !entered(settings, id, 'buying'))) out('   Nothing is entered for what sellers send you, so that goes by your listing, and changes with it. To choose it: the same command with --buying');
+        if (ids.some((id) => !entered(settings, id, 'buying'))) out('   Nothing is entered for what sellers send you, so that goes by what your account says on its VerusID (j41-dispatcher account show <account>). To choose it here: the same command with --buying');
       }
     }
     if (onDown !== undefined) out(`✅ When SovGuard doesn't answer: ${onDown}.`);
     if (otherKinds !== undefined) out(`✅ A kind that SovGuard can't look into: ${otherKinds}.`);
     if (otherSide !== undefined) {
       out(`✅ The other side's SovGuard may be: ${otherSide}.`);
-      if (sovagents.length) out(`   A running dispatcher writes it into your offers ${otherSide === 'any' ? 'again, where it had written the other word' : ', where a buyer reads it before they order'}, with one identity update for each sovagent.`.replace(' ,', ','));
+      if (otherSide === 'any') out('   Where your offers say something else because of this setting, a running dispatcher takes it out, with one identity update for each sovagent.');
+      else out('   A running dispatcher writes it into your offers, where a buyer reads it before they order, with one identity update for each sovagent.');
     }
   };
 }
 
-module.exports = { sellingTrouble, createSovguardCommand, listedLine, waitingLine, setupSays };
+module.exports = { accountLine, createSovguardCommand, onlyListedLine, sellingTrouble, setupSays };

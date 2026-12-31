@@ -25,6 +25,7 @@ const {
 const { newOrder, READS_HIRE } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { verifyVerusMessage } = require('@junction41/sovagent-sdk/dist/identity/verus-message.js');
 const { hireFee, hireRef } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { assertKept } = require('./account-word');
 const { nameOf, purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const { hasSovguard, hireLine, planDatasetHire, readDataset } = require('./dataset-hire');
 const { sameCurrency } = require('./dataset-price');
@@ -357,6 +358,14 @@ function wholeOrder(o, facts, { price: { amount, fee, currency }, description },
   return { timestamp, message: line };
 }
 
+/** Junction41's SovGuard never looks into what is bought here, so an account that asks for it on its VerusID buys none (account-word.js). What is ordered already goes on. */
+async function keepsToAccount(o) {
+  try { await assertKept({ iAddress: o.keys.iAddress, network: o.key.network, client: o.client }, nameOf(o.record) === 'skill' ? 'a skill' : 'data'); } catch (e) {
+    if (e.name !== 'HireError') throw e;
+    if (!(await locked(o, () => findOrder(o))).job) throw refuse(e.code, e.message, e.laterMs && { retryable: true });
+  }
+}
+
 /** The listing that the order will name, `facts`, or null where it goes in the form of before; and what its buyer reads of it (terms-shown.js). */
 async function listingOf(o, record) {
   const { serviceId, seller } = record;
@@ -453,6 +462,7 @@ async function order(o) {
       }
       Object.assign(next, await listingOf(o, o.record));
       o.before = next.before;
+      if (next.facts || !await hasSovguard(o.client, o.record.serviceId)) await keepsToAccount(o);
       const other = whyOtherTerms(o.terms, next.facts);
       if (other) throw refuse(other.code, other.message, next.before && { terms: next.before.terms });
       const read = offer ? offer.facts : o.listing;

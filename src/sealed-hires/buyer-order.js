@@ -19,8 +19,6 @@ const { takesNoneOfOurs } = require('./other-side');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
-/** A helper of one of one's own hires is ordered without Junction41's SovGuard on either side: whoever hired the sovagent was told that Junction41 doesn't read what helpers get. */
-const NOT_OURS = Object.freeze({ kind: 'off' });
 const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
 
 /**
@@ -161,9 +159,11 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep({ isNew: true });
     if (trouble) throw new HireError(trouble.code);
-    const { guard: chosen, isYesWaiting } = await sovguard.asBuyer(); // throws where what is entered or listed can't be read, or where they entered Junction41's and it isn't there
-    const guard = isForHelper && chosen.kind === 'j41' ? NOT_OURS : chosen;
-    const isEntered = Boolean(sovguard.entered('buying'));
+    // It throws where what is entered or what the account says can't be read, or where they entered Junction41's and it isn't there. A helper of one of one's own hires is ordered
+    // without Junction41's on either side: whoever hired the sovagent was told that Junction41 doesn't read what helpers get.
+    const { guard, why, isListedOnly } = await sovguard.asBuyer({ isNeverRead: isForHelper });
+    if (why) throw new HireError(why);
+    const entered = sovguard.entered('buying');
     refuseOurs(says.sovguard, isForHelper);
     if (wish.bounty && !await says.readsAward()) throw new HireError('SELLER_NO_BOUNTY');
     const listing = await says.listing(wish.service);
@@ -171,12 +171,12 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
     const asked = askedOf(listing.entry, wish.currency);
     if (!asked || satsOf(wish.amount) < asked) throw new HireError('SELLER_PRICE');
-    const makeIt = () => make(requestId, wish, says, { listing, guard, entered: isEntered ? chosen.kind : null });
+    const makeIt = () => make(requestId, wish, says, { listing, guard, entered: entered?.kind ?? null });
     return {
       isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
-      isYesWaiting,
-      isFirstByListing: guard.kind === 'j41' && !isEntered && !sealed.list().some((h) => h.role === 'buyer'),
+      isListedOnly,
+      isFirstByAccount: guard.kind === 'j41' && !entered && !sealed.list().some((h) => h.role === 'buyer'),
       make: makeIt, // signed and kept, and nobody has heard of it: an award sends all of them at once
       order: async () => send(await makeIt(), requestId),
     };

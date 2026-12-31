@@ -312,6 +312,7 @@ async function serveOrders(t, o = {}) {
       if (at === 'POST /auth/consent/verify') return void send(200, { data: { success: true } }, { 'Set-Cookie': `verus_session=${JSON.parse(raw).verusId}; Path=/` });
       const [, who] = /^GET \/v1\/identity\/([^/]+)\/keys$/.exec(at) ?? [];
       if (who) return void send(200, { data: { iaddress: who, primaryAddresses: [keys[who].address], minimumSignatures: 1, cachedAt: new Date().toISOString() } });
+      if (at === 'GET /v1/me/identity/raw') return void send(200, { data: { identity: { identityaddress: BUYER, name: 'buyer', contentmultimap: {} } } });
       if (/^GET \/v1\/agents\/[^/]+\/payment-address$/.test(at)) return void send(200, { data: { address: j.payTo, iAddress: SELLER } });
       if (at === 'GET /v1/jobs/message/request') {
         const p = url.searchParams;

@@ -32,6 +32,8 @@ const FAULTS = Object.freeze({
 const FOR_OWNER = Object.freeze({
   HELPERS_OFF: 'helpers aren\'t allowed for this hire, or are switched off', HELPERS_UNPAID: 'the payment of this hire can\'t be seen in a block', HELPERS_HIRE_OVER: 'this hire isn\'t worked on now',
   HELPERS_TIME: 'it wouldn\'t be done before this hire ends', HELPERS_LIMIT: 'it costs more than your sums still allow for this hire or for today', SOVGUARD_OTHER_SIDE: 'Junction41 could read what it gets',
+  ACCOUNT_ASKS_FOR_SOVGUARD: 'the account that pays it asks on its VerusID for Junction41\'s SovGuard, and helpers are hired without it (change it: j41-dispatcher account sovguard <account> none)',
+  ACCOUNT_SOVGUARD_UNREADABLE: 'what the account that pays it says about SovGuard on its VerusID can\'t be read (write it anew: j41-dispatcher account sovguard <account> none)',
 });
 /** Why one wasn't hired, in words for its owner, or null where the code has none. Nothing of the hire stands in them. */
 const ownerWords = ({ cause, fault }) => (cause === 'HELPERS_SELLER' ? FAULTS[fault] : FOR_OWNER[cause]) ?? null;

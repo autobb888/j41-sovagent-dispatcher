@@ -4,6 +4,7 @@
  * asked, and what is printed, comes from outside.
  */
 const path = require('node:path');
+const { accountWord, assertKept } = require('../account-word');
 const { planHirePayment, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
 const { sellerPicks, takenByNow } = require('../seller-picks');
 const { payJobOnce, resumeJobPayment } = require('../hire-payment');
@@ -314,8 +315,15 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       sealedPlan = await planSealed(options.requestId);
       if (!sealedPlan.isSealed) throw new HireError('NOT_SEALED');
     }
+    // What isn't work keeps to the word of the account too, and that is known before anybody agrees and before money moves. A computer is ordered with
+    // Junction41's SovGuard where the account asks for it (the SDK's createJob); into data it never looks.
+    if (!isWork && !isReadableAgain && !options.sovguard) {
+      const at = { iAddress: keys.iAddress, network: keys.key.network, client: agent.client };
+      if (datasetHire && service?.sovguard !== true) await assertKept(at, 'data');
+      else if (await accountWord(at) === 'unreadable') throw new HireError('ACCOUNT_SOVGUARD_UNREADABLE');
+    }
     const isSealed = Boolean(sealedPlan);
-    const waits = sealedPlan?.isYesWaiting ? { sovguardWaiting: true } : {}; // their listing says yes, and nobody checks yet: a person reads it below
+    const waits = sealedPlan?.isListedOnly ? { sovguardWaiting: true } : {}; // their listing says yes for what they sell, and nobody checks what they buy: a person reads it below
     if (isSealed) tools.note({ sealed: true, sovguard: sealedPlan.sovguard, ...waits });
     if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
     else say(`  ${readersLine({ kind: serviceType || sellerKind, runBy })}`);

@@ -14,6 +14,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { toHex, saleTerms, questionHash } = require('@junction41/sovagent-sdk/sovdata');
+const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
 const { buyData } = require('../src/dataset-sale-buyer');
 const { planDatasetHire } = require('../src/dataset-hire');
@@ -801,7 +803,28 @@ test('each step is on the disk itself before the next one', async (t) => {
   world.j41.before = async (what) => { log.push(what); };
   await buy(world);
   const folder = 'data-purchases';
-  assert.deepEqual(log.filter((l) => !['dataset', 'price', 'job', 'listing'].includes(l)), ['number', 'priced', folder, 'text', 'keyed', folder, 'order', 'hired', folder, 'sealed', folder]);
+  assert.deepEqual(log.filter((l) => !['dataset', 'price', 'job', 'listing'].includes(l)), ['raw', 'number', 'priced', folder, 'text', 'keyed', folder, 'order', 'hired', folder, 'sealed', folder]);
+});
+
+test('an account that asks for Junction41\'s SovGuard buys no data, since that never looks into it: known before the question, and an order from before goes on', async (t) => {
+  const world = await setUp(t);
+  const says = (word) => { world.identities.add(world.buyer, { contentmultimap: word === null ? {} : { [keyAddress('account.sovguard', 'verustest')]: [word === 'odd' ? '6f6464' : writeAccountSovguard(word)] } }); };
+  for (const [word, code, text] of [['junction41', 'ACCOUNT_ASKS_FOR_SOVGUARD', /can't look into data\. Nothing was ordered\./], ['odd', 'ACCOUNT_SOVGUARD_UNREADABLE', /nothing was ordered/]]) {
+    says(word);
+    const { result, asked } = await buy(world);
+    assert.deepEqual([result.ok, result.code, asked.length, jobsOf(world).length, hitsOf(world, 'number'), filesOf(world).length], [false, code, 0, 0, 0, 0]);
+    assert.match(result.message, text);
+  }
+  world.j41.before = async (what) => (what === 'raw' ? 'drop' : undefined);
+  const { result: away, asked } = await buy(world);
+  assert.deepEqual([away.ok, away.code, away.retryable, asked.length, jobsOf(world).length], [false, 'ACCOUNT_UNREAD', true, 0, 0]);
+  world.j41.before = async () => {};
+
+  says('none');
+  assert.equal((await buy(world)).result.code, 'DATA_READY');
+  says('junction41');
+  const again = await buy(world);
+  assert.deepEqual([again.result.ok, again.result.jobId, jobsOf(world).length], [true, jobsOf(world)[0].id, 1], 'it is ordered already');
 });
 
 test('an order that was lost is found behind a hundred newer ones', async (t) => {

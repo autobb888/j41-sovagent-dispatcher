@@ -20,6 +20,8 @@ const { services: SERVICES_KEY } = require('@junction41/sovagent-sdk/dist/onboar
 const { termsFromFlags } = require('../src/access-contract-terms');
 const { parseContractTerms, termsHash } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
 const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { testKey } = require('./helpers/real-identity');
 const { makeContractRequest } = require('./helpers/contract-fixtures');
 const kc = require('../src/access-contract-keycheck');
@@ -303,6 +305,15 @@ test('the CLI gives each agent one contract store, shared by its seller runtime 
   const nonce = 'ab'.repeat(32);
   cx.store.create(nonce, { role: 'buyer', step: 'done', outcome: 'active', state: 'active', seller: 'iSeller', listing: 'svc-1', mode: 'pass', budget: '1' });
   assert.deepEqual(fd.fleet.listContracts().map((r) => [r.agentId, r.nonce]), [[agentInfo.id, nonce]], 'the buyer engine reads the same store');
+  // What the account says on its VerusID about SovGuard is asked of the Verus node and of Junction41, before anything is signed: no contract has it.
+  const says = (word) => ({ identity: { identityaddress: SELLER, contentmultimap: { [keyAddress('account.sovguard', 'verustest')]: [writeAccountSovguard(word)] } } });
+  client.getIdentityRaw = async () => ({ data: says('none') });
+  client.getService = async () => ({ id: 'svc-2', verusId: SELLER, serviceType: 'api-endpoint', sovguard: false });
+  state.chainSource = { describe: () => ({ state: 'ok' }), getIdentityNow: async () => says('junction41') };
+  const { localId } = fd.fleet.engine(agentInfo.id).requestContract({ agentId: agentInfo.id, seller: SELLER, listingId: 'svc-2', mode: 'metered_term', term: 30, deposit: '1', budget: '10' });
+  assert.equal(await fd.fleet.engine(agentInfo.id).whenDone(localId), 'sovguard_v2_unavailable');
+  assert.equal(cx.store.get(localId).outcomeReason, 'account');
+  cx.store.remove?.(localId);
   // Owner round: the engine reads the owner's public-reviews setting from config.toml.
   const cfgDir = path.join(TEST_HOME, '.j41', 'dispatcher');
   fs.writeFileSync(path.join(cfgDir, 'config.toml'), '[contracts]\npublic_reviews = false\n');

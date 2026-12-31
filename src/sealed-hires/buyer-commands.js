@@ -16,18 +16,18 @@ const { readersLine, whoReads } = require('../who-can-read');
 const { markOf, runnerLines, warningFields } = require('../warning-mark');
 const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
-const { listedLine, waitingLine } = require('./sovguard-command');
+const { accountLine, onlyListedLine } = require('./sovguard-command');
 
 const WAIT_MS = 180_000;
 const EVERY_MS = 3000;
 
 /** What a buyer hears before they order. `runBy`: who runs the seller for its owner. */
-const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByListing, isYesWaiting }, { runBy } = {}) => [
+const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByAccount, isListedOnly }, { runBy } = {}) => [
   `  ${readersLine({ isSealed, sovguard, runBy })}`,
   ...(isSealed ? [`  ${SHOWN_IN_DISPUTE}`] : []),
   ...(isSovguardOther ? ['  The seller\'s listing says something else about SovGuard than the key that they signed. The key counts.'] : []),
-  ...(isFirstByListing ? [`  ${listedLine('buying')}`] : []),
-  ...(isYesWaiting ? [`  ${waitingLine}`] : []),
+  ...(isFirstByAccount ? [`  ${accountLine}`] : []),
+  ...(isListedOnly ? [`  ${onlyListedLine}`] : []),
 ];
 
 /**

@@ -558,6 +558,8 @@ function createBuyerEngine({
   publicReviews = () => true,
   // 2B Task 4 fix round 2: QUIET_WAIT_MS (tests shorten it).
   quietWaitMs = QUIET_WAIT_MS,
+  // Whether this account asks on its VerusID for Junction41's SovGuard on all that comes in when it buys (account-word.js): no contract has that.
+  asksForSovguard = async () => false,
 }) {
   const running = new Map();
   /** Renewals whose switch is being made (switchDue never runs one twice at once). */
@@ -734,6 +736,7 @@ function createBuyerEngine({
     // It takes the kind from the listing too: a data contract is bought on a dataset listing, a model one on a model listing.
     if ((KIND_OF_SERVICE[svc.serviceType || 'agent'] || 'agent') !== kind) return finish(nonce, 'kind_not_available');
     if (svc.sovguard === true || rec.sovguard === true) return finish(nonce, 'sovguard_v2_unavailable');
+    if (await asksForSovguard()) return finish(nonce, 'sovguard_v2_unavailable', 'account');
     let offer = { currency: svc.currency, termsHash: svc.termsHash, terms: svc.contractTerms || {} };
     if (kind === 'data') {
       const d = await dataOffer(rec);

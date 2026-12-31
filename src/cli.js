@@ -6666,7 +6666,8 @@ program
       console.log(`\n  Next: j41-dispatcher start`);
     }
     console.log(`  Verify: j41-dispatcher inspect ${agentId}`);
-    const isMoved = await profileAgent.client.getIdentityRaw().then((is) => hasMoved(is.data ?? is), () => false);
+    const onChain = await profileAgent.client.getIdentityRaw().then((is) => is.data ?? is, () => null);
+    const isMoved = Boolean(onChain) && hasMoved(onChain);
     console.log(`  ${require('./terms-shown').promiseLine(doneKind, { agentId, isMoved })}`);
     if (sealedAreOn() && doneKind === 'agent' && services.length > 0) console.log(`  ${require('./sealed-hires/show').SHOWN_IN_DISPUTE}`);
     let sovguard = null; // whose reads what buyers send it sealed, as soon as the dispatcher runs. Null: it takes no sealed hires then
@@ -6678,7 +6679,8 @@ program
       const said = sovguardNotesOf(agentId);
       const listing = says(require('./listing-local-state').readPublishedBaseline(agentDir)?.services ?? services); // as it was published just now
       const ask = process.stdin.isTTY && !options.yes ? (question) => askLine(`\n${question}`) : null;
-      for (const line of await setupSays({ agentId, network, listing, said, ask })) console.log(`  ${line}`);
+      const account = onChain?.identity ? require('./account-word').wordIn(onChain.identity, network) : null;
+      for (const line of await setupSays({ agentId, network, listing, account, said, ask })) console.log(`  ${line}`);
       if (doneKind === 'agent' && services.length > 0) {
         try { sovguard = needThere(sellersChoice(readSettings(), agentId, { last: said.said(), wasEntered: said.wasEntered(), isListed: countsOn(listing === 'yes', network) }), network).kind; } catch { /* the lines above and \`sovguard\` say why */ }
       }
@@ -19280,6 +19282,7 @@ function doorPartsOf(state) {
  */
 function createHarnessFrontDoor(state, busEmit) {
   const { createFrontDoor } = require('./harness-frontdoor');
+  const { accountWord, whyNotKept } = require('./account-word');
   const { createBuyerEngine } = require('./access-contract-buyer');
   const { createBuyerContractSigner } = require('./sign-broker');
   let frontDoor = null;
@@ -19306,6 +19309,7 @@ function createHarnessFrontDoor(state, busEmit) {
         log: (line) => console.log(`[Harness] ${agentId}: ${line}`),
         // Owner round: [contracts] public_reviews in config.toml (on unless set false); read at each review.
         publicReviews: () => require('./config-loader.js').loadDispatcherConfig().contracts.public_reviews !== false,
+        asksForSovguard: async () => Boolean(whyNotKept(await accountWord({ iAddress: agentInfo.iAddress, network: J41_NETWORK, client: agentClientProxy(state, agentInfo), node: chainSourceOf(state) }), false)),
       });
     },
     publicClient: require('./session-client').sessionClient(async () => {
@@ -23236,7 +23240,7 @@ program
 
 program
   .command('sovguard [choice]')
-  .description('Who checks what comes in, where work is hired: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: your listing\'s yes (--service-sovguard) counts for both sides; its no, or no listing, is off. Not for data, computers and models: there the listing decides')
+  .description('Who checks what comes in, where work is hired: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: for what buyers send you your listing\'s yes (--service-sovguard) counts; its no, or no listing, is off. Not for data, computers and models: there the listing decides. For what sellers send you the word of your account counts: j41-dispatcher account sovguard <account>')
   .option('--agent <id>', 'Only for this sovagent')
   .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
   .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')

@@ -132,7 +132,10 @@ function createSaleRoutes(identities) {
   const routes = [
     ['GET', /^\/v1\/tx\/info$/, 'info', () => ({ data: { blockHeight: identities.height } })],
     ['GET', /^\/v1\/identity\/([^/]+)\/history/, 'history', (id, _, req) => ({ data: { history: identities.historyOf(id, Number(new URL(req.url, 'http://loopback').searchParams.get('heightEnd') || Infinity)) } })],
-    ['GET', /^\/v1\/me\/identity\/raw$/, 'raw', () => ({ data: { identity: identities.get(j41.seller), content: contentNow({ contentmultimap: {}, ...identities.get(j41.seller) }) } })],
+    ['GET', /^\/v1\/me\/identity\/raw$/, 'raw', (_, body, req) => {
+      const is = { contentmultimap: {}, ...identities.get(JSON.stringify(req.headers).includes('seller-session') || !j41.buyer ? j41.seller : j41.buyer.iAddress) };
+      return { data: { identity: is, content: contentNow(is) } };
+    }],
     ['GET', /^\/v1\/jobs\/([^/]+)$/, 'job', (id) => (j41.jobs.has(id) ? { data: viewOf(j41.jobs.get(id)) } : refusal(404, 'NOT_FOUND'))],
     ['PUT', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'part', putPart],
     ['GET', /^\/v1\/jobs\/([^/]+)\/sealed\/([12]\/parts\/[1-8])$/, 'get', givePart],
@@ -772,7 +775,7 @@ async function openSale(job) {
 
 /** What createSaleSeller is given in the program, for one agent. */
 function sellerOptions({ agent, agentDir, j41Url, chainUrl, maxRetries = 1 }) {
-  const client = new J41Client({ apiUrl: j41Url, sessionToken: 'test-session', maxRetries });
+  const client = new J41Client({ apiUrl: j41Url, sessionToken: 'seller-session', maxRetries });
   const keyChecker = createKeyChecker({ j41: j41Source(client), chainvue: rpcChainSource({ url: chainUrl, network: NETWORK }), client, state: null, network: NETWORK });
   return {
     agents: () => [agent], agentDir: () => agentDir, client: () => client, keyChecker: () => keyChecker,

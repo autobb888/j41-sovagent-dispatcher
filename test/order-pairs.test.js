@@ -9,6 +9,8 @@ process.env.J41_ALLOW_INSECURE = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { isHireV1, readDisputeAnswerV1, readHireV1, readReworkYesV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { textAdditions } = require('../src/onchain-listing');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { READABLE, readableIn } = require('./helpers/order-scene');
@@ -114,6 +116,19 @@ test('the same with a person: they read what is different and are asked again', 
   const dearer = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'yes'] });
   assert.match(dearer.stdout + dearer.stderr, /price: 1 → 2[\s\S]*Pass --amount of at least that/);
   assert.equal(j.jobs.size, 1);
+});
+
+test('what isn\'t work is ordered with Junction41\'s SovGuard where the buyer\'s account asks for it, and not at all where nobody can read what it asks for', async (t) => {
+  const { x, j } = await scene(t, { isModel: true });
+  const says = (value) => { x.s.j41.identities.get(BUYER).contentmultimap = value === null ? {} : { [keyAddress('account.sovguard', 'verustest')]: [value] }; };
+  says('6f6464');
+  const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
+  assert.deepEqual([out.code, out.ordered, j.jobs.size], ['ACCOUNT_SOVGUARD_UNREADABLE', false, 0], JSON.stringify(out));
+  for (const [word, guard] of [['junction41', 'j41'], ['none', null]]) {
+    says(writeAccountSovguard(word));
+    assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE])).out.code, 'HIRED');
+    assert.equal(readHireV1(j.took.at(-1)[1].line).sovguardToBuyer, guard, word);
+  }
 });
 
 test('the answer to an order is lost: the hire is found by its number, and there is one', async (t) => {

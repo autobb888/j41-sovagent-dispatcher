@@ -116,6 +116,15 @@ test('without a binding, the pay address must be the seller\'s own on chain', as
   assert.equal(bad.signed.length, 0);
 });
 
+test('no contract has Junction41\'s SovGuard, so an account that asks for it on its VerusID makes none: nothing is signed or paid', async () => {
+  const asks = await buyerWorld({ engine: { asksForSovguard: async () => true } });
+  const { localId } = ask(asks);
+  assert.equal(await asks.engine.whenDone(localId), 'sovguard_v2_unavailable');
+  assert.deepEqual([asks.engine.listContracts()[0].outcomeReason, asks.textCalls.length + asks.signed.length + asks.posts.length + asks.sends.length], ['account', 0]);
+  const not = await buyerWorld({ engine: { asksForSovguard: async () => false } });
+  assert.equal(await not.engine.whenDone(ask(not).localId), 'active');
+});
+
 test('a compute kind, a model request on a data listing, a SovGuard switch and another seller\'s listing are refused before anything is signed (I8)', async () => {
   for (const [opts, over, outcome] of [
     // 2B Task 4: data contracts open (contract-data-query.test.js); compute still waits, and a model request is never

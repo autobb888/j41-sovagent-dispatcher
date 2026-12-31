@@ -10,7 +10,7 @@ const { createBuyerScene, LISTING } = require('./helpers/sealed-buyer-scene');
 async function guarded(t, entered, o) {
   const s = await createBuyerScene(t, o);
   const noted = [];
-  Object.assign(s.sovguard, { asBuyer: async () => ({ guard: OURS, isYesWaiting: false }), entered: () => entered, noteBought: (kind) => { noted.push(kind); } });
+  Object.assign(s.sovguard, { asBuyer: async ({ isNeverRead = false } = {}) => ({ guard: isNeverRead ? OFF : OURS, why: null, isListedOnly: false }), entered: () => entered, noteBought: (kind) => { noted.push(kind); } });
   return { s, noted };
 }
 
@@ -29,7 +29,7 @@ test('the wallet has Junction41\'s SovGuard on: a helper is ordered without it, 
 test('a SovGuard of one\'s own stays on for what a helper sends', async (t) => {
   const s = await createBuyerScene(t);
   const own = { kind: 'own', address: 'https://guard.example.org', key: 'A'.repeat(43) };
-  Object.assign(s.sovguard, { asBuyer: async () => ({ guard: own, isYesWaiting: false }), entered: () => own });
+  Object.assign(s.sovguard, { asBuyer: async () => ({ guard: own, why: null, isListedOnly: false }), entered: () => own });
   assert.equal((await s.me.plan({ ...s.wish, isForHelper: true })).sovguard.mine, 'own');
 });
 

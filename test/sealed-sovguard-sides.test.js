@@ -8,6 +8,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { HireError } = require('../src/sealed-hires/errors');
 const { readSettings, OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
@@ -271,20 +273,22 @@ test('a seller takes no order when its SovGuard can\'t work, isn\'t chosen, can\
   await until(() => job.accepted);
 });
 
-/** A buyer whose settings and whose own identity a test changes. `listing(…)`: what their content map has, by the node and by Junction41; `entered(…)`: what stands in config.toml. */
+/** What an account can say of it on its VerusID, as its content map has it. `odd`: a word that nobody knows. */
+const saying = (word) => (word === null ? {} : { [keyAddress('account.sovguard', 'verustest')]: [word === 'odd' ? '6f6464' : writeAccountSovguard(word)] });
+/** A buyer whose settings and whose own identity a test changes. `says(…)`: what their VerusID says by the node and by Junction41, and with `services` what it sells; `entered(…)`: what stands in config.toml. */
 async function buyerWith(t, o = {}) {
   const s = await createBuyerScene(t, o);
   const dir = path.join(s.root, 'buyer');
   let settings = setting();
   let passed = 0;
   s.entered = (is) => { settings = is; };
-  s.listing = (services, { node = true, j41 = true } = {}) => {
-    const { contentmultimap } = services ? identityOf(services) : { contentmultimap: {} };
+  s.says = (word, { node = true, j41 = true, services = null } = {}) => {
+    const contentmultimap = { ...(services && identityOf(services).contentmultimap), ...saying(word) };
     const is = { identityaddress: BUYER, name: 'buyer', primaryaddresses: ['RBuyer'], minimumsignatures: 1, flags: 0, contentmultimap };
     if (node) s.chain[BUYER] = is;
     if (j41) s.j41.identities.set(BUYER, is);
   };
-  s.listing(null);
+  s.says(null);
   s.said = createSaid({ dir, epochs: () => [] });
   s.sovguard = createSovguard({
     agentId: 'buyer', network: 'verustest', client: () => s.client, node: () => s.node, dir: s.root, said: s.said, settings: () => (settings instanceof Error ? (() => { throw settings; })() : settings),
@@ -300,30 +304,61 @@ async function buyerWith(t, o = {}) {
   return s;
 }
 
-test('a buyer goes by their own content map: yes in a listing that is on is Junction41\'s, a no or nothing is off', async (t) => {
+test('a buyer goes by what their account says on its VerusID; a listing of theirs speaks for what they sell, and that is said once more here', async (t) => {
   noneOfOurs(t);
   const s = await buyerWith(t);
-  assert.equal(await s.mine(), 'off', 'nothing there, and Junction41\'s not there either: they order');
-  s.listing([LISTING]);
-  assert.equal(await s.mine(), 'off', 'a listing that says nothing of it');
-  s.listing([{ ...LISTING, sovguard: false }]);
+  assert.equal(await s.mine(), 'off', 'nothing there');
+  s.says('none');
   assert.equal(await s.mine(), 'off');
-  s.listing([{ ...GUARDED, status: 'inactive' }]);
-  assert.equal(await s.mine(), 'off', 'one that isn\'t on says nothing');
-  s.listing([GUARDED]);
+  s.says('junction41');
+  await s.refuses('ACCOUNT_ASKS_FOR_SOVGUARD'); // Junction41's isn't there yet: it is never off by itself
+  s.says(null, { services: [GUARDED] });
   const early = await s.me.plan(s.wish);
-  assert.deepEqual([early.sovguard.mine, early.isYesWaiting], ['off', true], 'yes, but Junction41\'s isn\'t there yet: they order, and read that nobody checks it');
+  assert.deepEqual([early.sovguard.mine, early.isListedOnly], ['off', true]);
   asOurs(t, await madeUpSovguard(t, { isOurs: true }), { chains: [s.chain], j41: s.j41 });
+  const listed = await s.me.plan(s.wish);
+  assert.deepEqual([listed.sovguard.mine, listed.isListedOnly, listed.isFirstByAccount], ['off', true, false], 'also once it is there');
+  s.says(null, { services: [LISTING] });
+  assert.equal((await s.me.plan(s.wish)).isListedOnly, false, 'a listing that says nothing of it');
+  s.says('none', { services: [GUARDED] });
+  assert.equal((await s.me.plan(s.wish)).isListedOnly, false, 'the account has said it');
+
+  s.says('junction41', { services: [LISTING] });
   const first = await s.me.plan(s.wish);
-  assert.deepEqual([first.sovguard, first.isFirstByListing, first.isYesWaiting], [{ toBuyer: 'j41', toSeller: null, mine: 'j41', theirs: 'off' }, true, false]);
+  assert.deepEqual([first.sovguard, first.isFirstByAccount, first.isListedOnly], [{ toBuyer: 'j41', toSeller: null, mine: 'j41', theirs: 'off' }, true, false]);
   const { hire } = await first.order();
   assert.equal(hire.facts().sovguardToBuyer, 'j41', 'and it stands in what they sign');
-  assert.equal((await s.me.plan(s.wish)).isFirstByListing, false, 'it is said with the first one');
-  s.entered(setting({ buying: OFF }));
-  assert.equal(await s.mine(), 'off', 'what is entered counts more');
+  assert.equal((await s.me.plan(s.wish)).isFirstByAccount, false, 'it is said with the first one');
 });
 
-test('where the content map can\'t be read, a buyer with a listing waits, and one without orders', async (t) => {
+test('an order can ask for more than the account, never for less; a word that nobody can read lets through only what asks for all', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const s = await buyerWith(t);
+  const isHelper = { isForHelper: true };
+  for (const [word, code] of [['junction41', 'ACCOUNT_ASKS_FOR_SOVGUARD'], ['odd', 'ACCOUNT_SOVGUARD_UNREADABLE']]) {
+    s.says(word);
+    for (const buying of [OFF, own]) {
+      s.entered(setting({ buying }));
+      await s.refuses(code);
+    }
+    s.entered(setting({ buying: OURS }));
+    assert.equal(await s.mine(), 'j41');
+    await s.refuses(code, isHelper); // a helper is ordered without it, whatever is entered
+    s.entered(setting());
+    if (word === 'odd') await s.refuses(code);
+    await s.refuses(code, isHelper);
+  }
+  for (const word of ['none', null]) {
+    s.says(word);
+    s.entered(setting({ buying: OURS }));
+    assert.equal(await s.mine(), 'j41', 'more than the account asks for');
+    assert.equal(await s.mine(isHelper), 'off');
+    s.entered(setting({ buying: own }));
+    assert.equal(await s.mine(), 'own');
+  }
+});
+
+test('the Verus node says what the account asks for; Junction41 alone doesn\'t, and of two answers the one counts that asks for more', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   const s = await buyerWith(t);
   const { getIdentityNow } = s.node;
@@ -332,30 +367,32 @@ test('where the content map can\'t be read, a buyer with a listing waits, and on
   const j41IsAway = (is) => { s.client.getIdentityRaw = is ? async () => { throw Object.assign(new Error('busy'), { statusCode: 429 }); } : real; };
 
   j41IsAway(true);
-  assert.equal(await s.mine(), 'off', 'the node shows that there is no listing');
-  for (const list of [[GUARDED], [LISTING]]) {
-    s.listing(list);
-    await s.refuses('SOVGUARD_LISTING_UNREAD');
-  }
-  s.listing(null);
-  s.said.note({ said: 'j41' });
-  await s.refuses('SOVGUARD_LISTING_UNREAD'); // it sold sealed work with Junction41's: there was a listing, and one source alone doesn't take it away
-  s.said.note({ said: null });
+  assert.equal(await s.mine(), 'off');
+  s.says('junction41');
+  assert.equal(await s.mine(), 'j41');
   j41IsAway(false);
   nodeIsAway(true);
-  await s.refuses('SOVGUARD_LISTING_UNREAD'); // Junction41 alone doesn't say that there is none
+  for (const word of [null, 'none', 'junction41']) {
+    s.says(word);
+    await s.refuses('ACCOUNT_UNREAD');
+    s.entered(setting({ buying: OFF }));
+    await s.refuses('ACCOUNT_UNREAD'); // it may ask for more than what is entered
+    s.entered(setting({ buying: OURS }));
+    assert.equal(await s.mine(), 'j41', 'nothing asks for more than this');
+    s.entered(setting());
+  }
+  await assert.rejects(s.me.plan(s.wish), (e) => /Nothing|nothing was ordered/.test(e.message) && e.laterMs > 0);
   nodeIsAway(false);
-  s.listing([GUARDED], { j41: false });
-  await s.refuses('SOVGUARD_LISTING_UNREAD');
-  s.listing([GUARDED], { node: false });
-  s.listing(null, { j41: false });
-  await s.refuses('SOVGUARD_LISTING_UNREAD');
-  await assert.rejects(s.me.plan(s.wish), (e) => /j41-dispatcher sovguard off \| junction41 \| <address> --buying/.test(e.message) && e.why === 'HIRE_LISTING_UNSURE' && e.laterMs > 0);
-  s.entered(setting({ buying: OFF }));
-  assert.equal(await s.mine(), 'off', 'and whoever has chosen isn\'t held up by any of it');
+  for (const [node, j41] of [['none', 'junction41'], ['junction41', 'none'], ['junction41', null]]) {
+    s.says(node, { j41: false });
+    s.says(j41, { node: false });
+    assert.equal(await s.mine(), 'j41', `${node} at the node, ${j41} at Junction41`);
+  }
+  s.says('odd', { node: false });
+  await s.refuses('ACCOUNT_SOVGUARD_UNREADABLE');
 });
 
-test('a choice of a buyer that is gone from config.toml is asked for, unless the content map gives the same; taken back, it is gone', async (t) => {
+test('a choice of a buyer that is gone from config.toml is asked for, unless the account gives the same; taken back, it is gone', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   const s = await buyerWith(t);
   const orders = async (requestId) => { await s.orders({ requestId }); };
@@ -367,20 +404,20 @@ test('a choice of a buyer that is gone from config.toml is asked for, unless the
   await orders('r-2');
   s.entered(setting());
   assert.equal(await s.mine(), 'off', 'off before, and off now');
-  s.listing([GUARDED]);
+  s.says('junction41');
   await s.refuses('SOVGUARD_BUYING_NEEDED');
   s.entered(setting({ buying: OURS }));
   await orders('r-3');
   s.entered(setting());
   assert.equal(await s.mine(), 'j41');
-  s.listing(null);
+  s.says(null);
   await s.refuses('SOVGUARD_BUYING_NEEDED'); // they had wanted it checked: not off in silence
   s.said.noteBought(null);
   assert.equal(await s.mine(), 'off');
-  // What the listing alone gave was never a choice: the listing may say something else the next time.
-  s.listing([GUARDED]);
+  // What the account alone gave was never entered here: it may say something else the next time.
+  s.says('junction41');
   await orders('r-4');
-  s.listing(null);
+  s.says('none');
   assert.equal(await s.mine(), 'off');
 });
 
@@ -397,5 +434,5 @@ test('a buyer orders nothing when their SovGuard can\'t work or can\'t be read, 
   await s.refuses('SOVGUARD_SETTINGS_WRONG');
   s.entered(setting({ buying: own }));
   const plan = await s.me.plan(s.wish);
-  assert.deepEqual([plan.sovguard, plan.isFirstByListing], [{ toBuyer: null, toSeller: 'j41', mine: 'own', theirs: 'j41' }, false]);
+  assert.deepEqual([plan.sovguard, plan.isFirstByAccount], [{ toBuyer: null, toSeller: 'j41', mine: 'own', theirs: 'j41' }, false]);
 });

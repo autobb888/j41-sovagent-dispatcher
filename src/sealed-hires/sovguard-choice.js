@@ -111,14 +111,14 @@ function readSettings({ file = CONFIG_FILE() } = {}) {
 /** What is entered for this sovagent on that side: { kind: 'off' | 'j41' | 'own', address, key }, or null for nothing. */
 const entered = (settings, agentId, side) => settings.agents.get(agentId)?.[side] ?? settings[side];
 /**
- * What a buyer has. `last`: what was entered here for their last order, 'off', 'own', 'j41', or null for nothing; `isListed`: a listing of
- * theirs asks for SovGuard. A choice that is gone from the file isn't replaced in silence: they are asked, unless the listing gives the same.
- * What only the listing gave was no choice, so it may change with the listing.
+ * What a buyer has. `last`: what was entered here for their last order, 'off', 'own', 'j41', or null for nothing; `isAsked`: their account asks for
+ * Junction41's on its VerusID (account-word.js). A choice that is gone from the file isn't replaced in silence: they are asked, unless the account
+ * gives the same. What a listing of theirs says is for what they sell.
  */
-function buyersChoice(settings, agentId, { last, isListed }) {
+function buyersChoice(settings, agentId, { last, isAsked }) {
   const is = entered(settings, agentId, 'buying');
   if (is) return is;
-  const now = isListed ? OURS : OFF;
+  const now = isAsked ? OURS : OFF;
   if (last && last !== now.kind) throw new HireError('SOVGUARD_BUYING_NEEDED');
   return now;
 }

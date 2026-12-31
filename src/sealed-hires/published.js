@@ -16,6 +16,7 @@ const { payeesOf } = require('../hosting/runner');
 const { hasMoved, valuesOf } = require('../key-names');
 const { offerNamed } = require('../offers');
 const { readOnChainServices, serviceTypeOf, valueText } = require('../onchain-listing');
+const { accountWord } = require('../account-word');
 const { HireError } = require('./errors');
 
 const KEPT_MS = 60_000;
@@ -145,6 +146,8 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
     async sovguard() {
       return agreed(await read(), (i) => servicesOf(i).some(sovguardOn)) ? 'j41' : null;
     },
+    /** What its account says of who checks what comes in when it buys (account-word.js), asked anew each time. */
+    accountWord: () => accountWord({ iAddress: me.iAddress, network, node: node(), client: client() }),
     /** By the node alone: is no listing of its work on? False where the node doesn't answer. For what this sovagent buys: nobody who lists nothing waits for Junction41's word on it. */
     async isUnlistedAtNode() {
       try {

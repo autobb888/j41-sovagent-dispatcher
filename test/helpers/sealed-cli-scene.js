@@ -6,7 +6,7 @@
  *
  * `x.ours`: a made-up SovGuard (made-up-sovguard.js) that the commands' SDK names as Junction41's, or what noneOfOurs() gives: then it names none.
  * Without it the commands go by the SDK as it is shipped.
- * `x.lists(services)`: the listings in the buyer's own content map, as the node and Junction41 show them.
+ * `x.lists(services)`: the listings in the buyer's own content map, as the node and Junction41 show them. `x.says(word)`: the word of their account about SovGuard.
  * `x.names`: what the node calls an identity that isn't one of the two.
  * `x.sellsAtOnce`: the seller has taken an order, or agreed to more, before its buyer hears that it arrived. `x.front(req)` may answer a request before anybody else does, or change the answer: { status, data } / { status, code }.
  */
@@ -16,7 +16,9 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('../../src/access-contract-keycheck');
 const { contentAnswer } = require('./offers');
@@ -148,6 +150,12 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     const { contentmultimap } = identityOf(services);
     if (node) s.chain[BUYER] = { contentmultimap };
     if (j41) s.j41.identities.set(BUYER, { ...s.j41.identities.get(BUYER), contentmultimap });
+  };
+
+  /** What the buyer's account says on its VerusID of who checks what comes in, by both. Null: nothing. After `lists`, which writes all of it anew. */
+  x.says = (word) => {
+    const held = [s.chain[BUYER] ??= { contentmultimap: {} }, s.j41.identities.get(BUYER)];
+    for (const is of held) is.contentmultimap = { ...is.contentmultimap, [keyAddress('account.sovguard', 'verustest')]: word === null ? [] : [writeAccountSovguard(word)] };
   };
 
   const server = http.createServer((req, res) => {

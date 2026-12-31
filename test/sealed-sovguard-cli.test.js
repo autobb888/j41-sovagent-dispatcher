@@ -14,6 +14,7 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { createCliScene } = require('./helpers/sealed-cli-scene');
 const { madeUpSovguard, asOurs, noneOfOurs } = require('./helpers/made-up-sovguard');
 const { onboardingRig } = require('./helpers/onboarding-j41');
@@ -30,10 +31,10 @@ test('entered with the command, it counts from the next order on; a mistake in t
   x.ours = noneOfOurs(t);
   x.lists([{ ...LISTING, sovguard: true }]);
   const first = await x.hire();
-  assert.deepEqual([first.status, first.out.code, first.out.sovguard.mine, orders(x)], [0, 'HIRED', 'off', 1], 'the listing says yes, this version knows none of Junction41\'s, and nobody is stopped');
+  assert.deepEqual([first.status, first.out.code, first.out.sovguard.mine, orders(x)], [0, 'HIRED', 'off', 1], 'the listing says yes for what is sold, and the account nothing for what is bought');
   assert.equal(first.out.sovguardWaiting, true, 'a program hears it too');
   const asked = await x.hire([], { typed: 'n\n' });
-  assert.match(asked.stdout, /Your listing says yes to SovGuard, but Junction41's doesn't run for sealed hires yet: nobody checks what the seller sends you/);
+  assert.match(asked.stdout, /Your listing says yes to SovGuard\. That is for what buyers send you, so nobody checks what the seller sends you\. To have it checked: j41-dispatcher account sovguard <account> junction41/);
   await x.run(['sovguard', 'junction41', '--buying']);
   const chosen = await x.hire();
   assert.deepEqual([chosen.status, chosen.out.code, orders(x)], [1, 'SOVGUARD_NOT_THERE', 1], 'whoever entered it themselves is told that there is none');
@@ -68,7 +69,7 @@ test('entered with the command, it counts from the next order on; a mistake in t
 test('the help says for what the listing decides, and what a no in it means', async (t) => {
   const x = await createCliScene(t);
   const help = (await x.run(['sovguard', '--help'], { typed: '' })).stdout.replace(/\s+/g, ' ');
-  assert.match(help, /its no, or no listing, is off\. Not for data, computers and models: there the listing decides/);
+  assert.match(help, /its no, or no listing, is off\. Not for data, computers and models: there the listing decides\. For what sellers send you the word of your account counts: j41-dispatcher account sovguard <account>/);
   assert.doesNotMatch(help, /always follow the listing/);
 });
 
@@ -89,21 +90,27 @@ test('nobody is stopped who has nothing in their content map: the hire goes out,
   assert.deepEqual([shown.out.agents[0].buying, shown.out.agents[0].selling.why], [{ is: 'off', why: 'nothing', isEntered: false, code: null }, 'nothing']);
 });
 
-test('a yes in the content map is Junction41\'s for the next order; what can\'t be read stops it, and says how to go on', { timeout: 180_000 }, async (t) => {
+test('an account that asks for Junction41\'s SovGuard on its VerusID has it with the next order; what nobody can read stops it, and says how to go on', { timeout: 180_000 }, async (t) => {
   const x = await createCliScene(t);
   x.ours = asOurs(t, await madeUpSovguard(t, { isOurs: true }), { chains: [x.s.chain], j41: x.j41 });
-  x.lists([{ ...LISTING, sovguard: true }]);
+  x.lists([LISTING]);
+  x.says('junction41');
   const says = await x.hire([], { typed: 'n\n' });
   assert.match(says.stdout, /Who reads it: Junction41's SovGuard reads what comes in to the buyer\./);
-  assert.match(says.stdout, /SovGuard is on for what sellers send you in sealed hires, because your listing says yes: [^\n]*sovguard off --buying/);
+  assert.match(says.stdout, /SovGuard is on for what sellers send you, because your account says so on its VerusID: [^\n]*account sovguard <account> none/);
   const { out } = await x.hire();
   assert.deepEqual([out.code, out.sovguard.toBuyer, out.sovguard.mine], ['HIRED', 'j41', 'j41']);
-  x.lists([LISTING], { j41: false });
+  const less = await x.run(['sovguard', 'off', '--buying']);
+  assert.equal(less.out.agents[0].buying.code, 'ACCOUNT_ASKS_FOR_SOVGUARD', JSON.stringify(less.out));
   const no = await x.hire();
-  assert.deepEqual([no.status, no.out.code, no.out.retryable, orders(x)], [1, 'SOVGUARD_LISTING_UNREAD', true, 1]);
-  assert.match(no.out.message, /j41-dispatcher sovguard off \| junction41 \| <address> --buying/);
+  assert.deepEqual([no.status, no.out.code, no.out.ordered, orders(x)], [1, 'ACCOUNT_ASKS_FOR_SOVGUARD', false, 1], 'less than the account asks for');
+  assert.match(no.out.message, /j41-dispatcher sovguard unset --buying[^]*j41-dispatcher account sovguard <account> none/);
+  await x.run(['sovguard', 'unset', '--buying']);
+  x.s.chain[BUYER].contentmultimap[keyAddress('account.sovguard', 'verustest')] = ['6f6464'];
+  const odd = await x.hire();
+  assert.deepEqual([odd.status, odd.out.code, orders(x)], [1, 'ACCOUNT_SOVGUARD_UNREADABLE', 1]);
   const shown = await x.run(['sovguard']);
-  assert.deepEqual([shown.out.agents[0].buying.is, shown.out.agents[0].buying.code], [null, 'SOVGUARD_LISTING_UNREAD']);
+  assert.deepEqual([shown.out.agents[0].buying.is, shown.out.agents[0].buying.code], [null, 'ACCOUNT_SOVGUARD_UNREADABLE']);
 });
 
 test('the command shows a seller of whom nothing notes a choice what to do, and "unset" gives them what their listing says', { timeout: 120_000 }, async (t) => {
@@ -169,14 +176,14 @@ test('setup without a terminal, or with --yes, asks nobody: it is off, and says 
     const x = await setUp(t, o);
     const out = await x.run();
     assert.doesNotMatch(out, ASKS);
-    assert.match(out, /SovGuard is off for what sellers send you in sealed hires[^\n]*j41-dispatcher sovguard junction41 --buying/);
+    assert.match(out, /SovGuard is off for what sellers send you in sealed hires[^\n]*j41-dispatcher account sovguard <account> junction41[^\n]*j41-dispatcher sovguard junction41 --buying/);
     assert.equal(x.config(), null);
   }
   const listed = await setUp(t, { answer: 'y', args: ['--service-name', 'Reviews', '--service-price', '1', '--service-description', 'Reviews of code', '--service-sovguard'] });
   const out = await listed.run();
   assert.doesNotMatch(out, ASKS);
   assert.match(out, /SovGuard is on for what buyers send you in sealed hires, because your listing says yes/);
-  assert.match(out, /SovGuard is on for what sellers send you in sealed hires, because your listing says yes/);
+  assert.match(out, /SovGuard is off for what sellers send you in sealed hires: nobody checks it\. To have Junction41's: j41-dispatcher account sovguard <account> junction41/);
   assert.equal(listed.config(), null);
 });
 

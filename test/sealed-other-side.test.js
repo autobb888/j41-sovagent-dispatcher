@@ -136,7 +136,7 @@ test('a buyer who has Junction41\'s is told before anything is signed or asked f
   const s = await createBuyerScene(t, { services: [{ ...REVIEW, buyerSovguard: NOT_OURS }] });
   s.wish = { ...s.wish, service: 'code-review', amount: '1.5' };
   let guard = OURS;
-  s.sovguard.asBuyer = async () => ({ guard, isYesWaiting: false });
+  s.sovguard.asBuyer = async () => ({ guard, why: null, isListedOnly: false });
   s.me = s.makeBuyer();
   await assert.rejects(s.me.plan(s.wish), (e) => e.code === 'SELLER_TAKES_NO_SOVGUARD' && /Nothing was ordered[^]*sovguard off --buying/.test(e.message));
   assert.equal(s.j41.jobs.size, 0);
