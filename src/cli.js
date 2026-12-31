@@ -9559,6 +9559,8 @@ program
           dataAgents: () => state.agents.filter(isDataAgent),
           clientOf: async (dataAgent) => (await getAgentSession(state, dataAgent)).client,
         }),
+        // What opens a question that Junction41 can't read: the keys that this seller has for sealed orders.
+        intakeKeys: (iAddress) => sealedHiresOf(state).of(state.agents.find((a) => a.iAddress === iAddress))?.announcer.keys() ?? null,
         // One door serves every data agent; a catalog route picks the agent by its i-address.
         sellers: () => state.agents.filter((a) => isDataAgent(a) && a.iAddress)
           .map((a) => ({ iAddress: a.iAddress, agentId: a.id, agentDir: path.join(AGENTS_DIR, a.id) })),
@@ -18156,6 +18158,7 @@ function sealedHiresOf(state) {
   if (!state.sealedHires) {
     const { createSealedService } = require('./sealed-hires/service');
     const { areOn } = require('./sealed-hires/announce');
+    const { createDataWay } = require('./sealed-hires/data-way');
     state.sealedHires = createSealedService({
       sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
       clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
@@ -18171,6 +18174,7 @@ function sealedHiresOf(state) {
       keepPayer: (agentInfo, { jobId, who, amount, line, offer }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line }, terms: { text: offer } }),
       keepSeller: (jobId, o) => keepSeller(DISPATCHER_DIR, jobId, o), sellersIn: DISPATCHER_DIR,
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
+      ways: { data: createDataWay({ sales: () => datasetSalesOf(state), complained: (agentInfo, job) => tellSaleDispute(state, agentInfo, job) }) },
       checkPayment: (agentInfo, job, hire) => paymentLookOf(state).atStart(agentInfo, job, { ...hire, isData: false }),
       onFailed: (agentInfo, { jobId, code, job, seller }) => {
         const { amount, currency, who, to } = require('./sealed-hires/disputes').paidForFailed({ seller, job });
@@ -19258,6 +19262,7 @@ function datasetSalesOf(state) {
       keyChecker: (agentInfo) => (chainSourceOf(state).describe().state === 'not_configured' ? null : contractContextsOf(state).for(agentInfo.id).keyChecker),
       fitsListing: (agentInfo, order) => hireChecksOf(state).listed(agentInfo, order),
       sign: (agentInfo, message) => agentInfo.key.signMessage(message),
+      hiresOf: (agentInfo) => { const its = sealedHiresOf(state).of(agentInfo); return its && { open: its.sealed.open, sign: its.sign }; },
       network: IS_MAINNET ? 'verus' : J41_NETWORK,
       scanGate,
       pickCache,
@@ -19319,12 +19324,14 @@ function tellSaleDispute(state, agentInfo, job) {
   if (state._saleDisputesTold.has(`${job.id} ${found}`)) return;
   state._saleDisputesTold.add(`${job.id} ${found}`);
   const answer = `j41-dispatcher respond-dispute ${job.id} --agent ${agentInfo && agentInfo.id} --message "..."`;
+  // In a sealed hire nobody but the seller can read what the buyer wrote.
+  const isSealed = Boolean(job.sealed);
   const words = {
     open: `Junction41 is checking it with the buyer's key, which takes a few minutes. Wait for that: if the data is wrong, this program sends it again by itself. You can give back the whole amount at any time: ${answer} --action refund --refund-percent 100`,
     failed: `Junction41 checked it, and it isn't what was sold${deliveryNumber > 1 ? ', for the second time' : ''}. What follows comes by itself: ${deliveryNumber > 1 ? 'you owe the buyer the whole amount, and `j41-dispatcher refunds list` shows it for you to approve' : 'the data is asked for again, and this program sends it'}. You can give back the whole amount at any time: ${answer} --action refund --refund-percent 100`,
     passed: `Junction41 checked it, and it is what was sold. Answer the buyer: ${answer} --action rejected, or with --action refund --refund-percent <1-100>`,
   };
-  console.log(`[Dispute] The buyer complained about the data of job ${job.id}. ${words[found] || `Look at it on Junction41, and answer: ${answer} --action rejected, or with --action refund --refund-percent <1-100>`}`);
+  console.log(`[Dispute] The buyer complained about the data of job ${job.id}. ${words[found] || `${isSealed ? `They showed nothing with it that Junction41 could check. Read what they wrote: j41-dispatcher sealed show ${job.id}   Then answer:` : 'Look at it on Junction41, and answer:'} ${answer} --action rejected, or with --action refund --refund-percent <1-100>`}`);
 }
 
 /** An agent's signed-in Junction41 client, followed lazily (re-login included): src/session-client.js. */

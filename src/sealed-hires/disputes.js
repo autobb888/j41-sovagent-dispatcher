@@ -10,6 +10,7 @@
  */
 const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sameCurrency } = require('../dataset-price');
+const { isDefaultedSale } = require('../dispute-sweep');
 const { HireError, sentenceOf } = require('./errors');
 const { satsOf } = require('./order-check');
 
@@ -92,10 +93,11 @@ function paidForFailed({ seller, job }) {
 
 /**
  * What the buyer gets back for an answered dispute: { isSure, code, amount, percent, to }. Not sure: a person has to look, and nothing
- * is paid by itself. An order whose signed line isn't there any more, or that another computer answered, isn't sure either.
+ * is paid by itself. An order whose signed line isn't there any more, or that another computer answered, isn't sure either. For data that was found wrong and
+ * for which the right data didn't come, all of it is owed, whatever was answered before.
  */
 function refundOwed({ seller, job, dispute }) {
-  const said = seller.book.answer(job.jobHash);
+  const said = isDefaultedSale(job) ? { action: 'refund', refundPercent: 100 } : seller.book.answer(job.jobHash);
   const line = lineOf(job);
   const percent = Number(dispute?.refund_percent ?? dispute?.refundPercent);
   if (!line || said?.action !== 'refund' || said.refundPercent !== percent || job.buyerVerusId !== line.from || line.to !== seller.me.iAddress || !sameCurrency(job.currency, line.currency)) {

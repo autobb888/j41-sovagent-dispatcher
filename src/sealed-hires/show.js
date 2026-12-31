@@ -9,6 +9,7 @@ const { markOf } = require('../warning-mark');
 
 const STAGES = {
   taken: 'taken, not paid yet', queued: 'paid, waits for a free place', working: 'in work', over: 'over', failed: 'failed: no worker brought the work', lost: 'its keys are lost',
+  preparing: 'its data is being made ready', ready: 'its data is stored, not paid yet', sold: 'paid, and the buyer has the data',
   elsewhere: 'another dispatcher has it', not_taken: 'not taken: this dispatcher takes no new sealed hires now', declined: 'declined: the buyer reads that you said no',
 };
 

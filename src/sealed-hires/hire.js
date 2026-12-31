@@ -65,6 +65,7 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
   const h = {
     ref,
     role,
+    kind,
     folder,
     junction41,
     lookAt,
@@ -135,6 +136,14 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       if (role !== 'seller') throw new HireError('HIRE_WRONG_SIDE');
       return { v: 2, ...folder.facts().accept, signature: folder.facts().more.signature ?? null };
     },
+    /** Seller: the same with this side's signature, which is made once and kept before it goes. */
+    async signedAnswer(sign) {
+      if (!folder.facts().more.signature) {
+        const signature = await sign(this.answer().text);
+        await this.change((kept) => { kept.signature ??= signature; });
+      }
+      return this.answer();
+    },
     /** The text of the order, out of the folder. It lies readable nowhere. */
     orderText() {
       const { order, kHire } = folder.facts();
@@ -187,6 +196,9 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
 
     say: sender.say,
     said: sender.said,
+    /** Seller of data: the message with what was sold, { hash, frame }, which goes with its step and not by itself; and the same once more when Junction41 has another one with its number. */
+    ready: sender.ready,
+    sealAgain: sender.sealAgain,
     sendFiles: files.sendFiles,
     getFile: files.getFile,
     bringHere: files.bringHere,

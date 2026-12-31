@@ -26,6 +26,10 @@
  * Junction41 isn't trusted with the address, the price or the question: they count as the buyer signed them, and whose
  * signature it is says the Verus node that this computer asks.
  *
+ * Two forms of an order come here. One that Junction41 can read is all in the job, and everything in it is looked at here. A sealed one is in this side's folder of
+ * the hire (sealed-hires/), which was made when its line, its buyer and the listing had been looked at. Here it is held against the catalog, and nobody else can do
+ * that. Its delivery is a sealed message, and goes with the yes to the order in one call. From the checks to the upload the two are the same.
+ *
  * Only what is read and wrong, or isn't there, is a reason to decline. What can't be read, and what Junction41 or the
  * chain don't say, may be different in an hour: the sale waits.
  *
@@ -36,7 +40,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { saleTerms, saleAmount, checkQuestion, manifestHash, toHex, MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
+const { saleTerms, saleAmount, saleSize, checkQuestion, manifestHash, manifestText, toHex, MAX_SALE_BYTES } = require('@junction41/sovagent-sdk/sovdata');
+const { buildDeliver, checkSaleOrder } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { recordsNow, recordsBefore, publishedCopy, publishedEditions, editionDir, isThere } = require('./dataset-editions');
@@ -46,7 +51,7 @@ const { questionKey, within } = require('./dataset-question-count');
 const { DONE, JOB_ID, salesDir, namesIn, pathsOf, readSale } = require('./dataset-sale-files');
 const { holdFile } = require('./file-lock');
 const { isOwnName, jobHashOf: hireHashOf, misfits, readOrder: readSigned } = require('./signed-order');
-const { isSealedSale } = require('./job-payment');
+const { isSealedOrder, isSealedSale } = require('./job-payment');
 const { hashes } = require('./sovdata-hashes');
 
 /** Where data is sealed. On mainnet only after the outside review. */
@@ -80,8 +85,11 @@ const TELL_OF_WORKERS = 3;
 
 // ── declining and waiting ───────────────────────────────────────────────────
 
-/** This sale can't be. `note` goes to the buyer word for word: only sentences that stand in this file. */
-const decline = (reason, note) => Object.assign(new Error(reason), { decline: { reason, note } });
+/**
+ * This sale can't be. `note` goes to the buyer word for word: only sentences that stand in this file. A sealed order has none, because Junction41 would read
+ * it too; `field` says which part of it was wrong, for the log here and nobody else.
+ */
+const decline = (reason, note, field) => Object.assign(new Error(reason), { decline: { reason, note, field } });
 /** Not now. `after`, in seconds, is the least to wait; `quiet`: the seller needn't know, unless it happens again. */
 const wait = (why, more) => Object.assign(new Error(why), { why, ...more });
 
@@ -112,6 +120,7 @@ const WAITING = {
   SALE_PART_DAMAGED: () => 'the prepared data was damaged on the disk. Look at the disk',
   SALE_SELF_CHECK_FAILED: (id, detail) => `the prepared data didn't pass the check that the buyer's program makes (${detail}), so nothing was sent. ${REPAIR(id)}. If it stays, tell support`,
   SALE_WORKER_FAILED: (id, detail) => `preparing the data was cut short ${detail === 1 ? 'once' : `${detail} times`}. This computer may be out of memory, or its disk may not answer`,
+  HIRE_CLOSED: (id, detail) => `the order can't be opened on this computer just now (${detail}). If this lasts, see what is wrong: j41-dispatcher doctor`,
   SALE_LOCKED: () => 'another program on this computer is answering it. If there is none, delete the file that ends in .lock in the folder datasets/sales',
   SALE_PROGRAM_ERROR: (id, detail) => `this program made a mistake (${detail}). Please tell support`,
   STORAGE_FULL: () => 'Junction41 has no room for the data at the moment. Nothing to do',
@@ -148,7 +157,7 @@ function refusedCall(e) {
   if (code === 'IDENTITY_REVOKED') return wait('SELLER_REVOKED', more);
   if (code === 'AGENT_SUSPENDED' || code === 'SELLER_SUSPENDED') return wait('SELLER_SUSPENDED', more);
   // Another seal stands already, or an answer was lost: the job says which.
-  if (code === 'SALE_SEALED') return wait('JUNCTION41_UNAVAILABLE', { ...more, quiet: true });
+  if (['SALE_SEALED', 'ACCEPT_EXISTS', 'FRAME_NUMBER_TAKEN'].includes(code)) return wait('JUNCTION41_UNAVAILABLE', { ...more, quiet: true });
   if (code === 'STORAGE_FULL' || code === 'STORAGE_ALLOWANCE' || code === 'INVALID_TIMESTAMP') return wait(code, more);
   if (['PARTS_MISSING', 'PARTS_DIFFER', 'PART_EXISTS'].includes(code)) return wait('PARTS_LOST', more);
   const isNoAnswer = !status || status >= 500 || [401, 408, 429].includes(status) || ['RESPONSE_INVALID', 'PARSE_ERROR', 'HTTP_ERROR', 'PART_INCOMPLETE'].includes(code);
@@ -210,11 +219,8 @@ const isAtPrice = (record, { buy, price }, currency) => {
 };
 
 /** Is the order for this record, as far as its text says before it is checked? */
-function isFor(record, job) {
-  let terms;
-  try { terms = JSON.parse(job.datasetTerms.canonical); } catch { return false; }
-  return Boolean(terms) && terms.edition === record.edition.number && isAtPrice(record, terms, job.currency);
-}
+const isFor = (record, { terms, currency }) => Boolean(terms) && terms.edition === record.edition.number && isAtPrice(record, terms, currency);
+const readTerms = (text) => { try { return JSON.parse(text); } catch { return null; } };
 
 /** What the checks need of a job. Where one is missing, Junction41 has answered by half. */
 const NEEDED = ['jobHash', 'buyerVerusId', 'amount', 'currency', 'datasetTerms.datasetId', 'datasetTerms.canonical', 'sale.hire.text', 'sale.hire.signature',
@@ -358,6 +364,8 @@ function hiredAt({ job, state: { since } }) {
  * @param {(agentInfo: object, order: object) => Promise<null|{code: string, message: string, isLater?: boolean}>} o.fitsListing - whether a whole
  *   order is for the listing as it is on the chain now: createListingCheck (hire-listing.js)
  * @param {(agentInfo: object, message: string) => string|Promise<string>} o.sign - as `verus signmessage` signs
+ * @param {(agentInfo: object) => {open: (ref: string) => object|null, sign: (text: string) => Promise<string>}|null} [o.hiresOf] - its sealed hires
+ *   (sealed-hires/service.js), and what signs the seller's lines in them
  * @param {string} o.network - 'verustest' or 'verus'
  * @param {{acquire: Function}} o.scanGate - the one that the door and the contracts use
  * @param {{get: Function, set: Function}} [o.pickCache] - createPickCache, which the door fills
@@ -365,7 +373,7 @@ function hiredAt({ job, state: { since } }) {
  * @param {(line: string) => void} [o.log]
  */
 function createSaleSeller({
-  agents, agentDir, client, keyChecker, fitsListing, sign, network, scanGate, pickCache = { get() {} },
+  agents, agentDir, client, keyChecker, fitsListing, sign, hiresOf = () => null, network, scanGate, pickCache = { get() {} },
   bus = {}, log = console.log, now = () => new Date(),
   sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); }), workerMaxMs = {}, countMaxMs = COUNT_MAX_MS,
 }) {
@@ -382,6 +390,32 @@ function createSaleSeller({
   const ask = async (sale, call) => {
     try { return await call(client(sale.agentInfo)); } catch (e) { throw refusedCall(e); }
   };
+
+  // ── a sealed order ──────────────────────────────────────────────────────────
+
+  /** The hire that this sale is, and what signs in it. */
+  function hireOf({ agentInfo, jobId, job }) {
+    const hires = hiresOf(agentInfo);
+    let hire = null;
+    try { hire = hires?.open(job.jobHash) ?? null; } catch (e) { throw wait('HIRE_CLOSED', { detail: shownCode(e.code) }); }
+    if (hire?.jobId !== jobId) throw wait('HIRE_CLOSED', { detail: hire ? 'HIRE_OTHER_JOB' : 'HIRE_FOLDER_NONE' });
+    return { hire, sign: hires.sign };
+  }
+
+  /** The message with what was sealed for this delivery. Another list of parts is another message. */
+  const messageOf = ({ state }) => ({
+    id: `sale-${deliveryOf(state)}-${manifestHash(state.manifest, hashes).slice(0, 16)}`, kind: 'delivery', text: manifestText(state.manifest), about: { manifest: null },
+  });
+
+  /** Was it this program that made what Junction41 has now? */
+  async function isMadeHere(sale) {
+    const { state: { manifest }, job } = sale;
+    if (!manifest) return false;
+    if (!isSealedOrder(job)) return manifestHash(manifest, hashes) === job.sale.manifestHash;
+    let hire = null;
+    try { hire = hiresOf(sale.agentInfo)?.open(job.jobHash) ?? null; } catch { return true; } // nobody can say it now, and nothing hangs on it
+    return hire !== null && (await hire.said(messageOf(sale).id))?.hash === job.sale.manifestHash;
+  }
 
   // ── the checks ──────────────────────────────────────────────────────────────
 
@@ -491,20 +525,35 @@ function createSaleSeller({
    * what is on sale needs editions.json.
    */
   function takeRecords(sale) {
-    const { agentInfo, job, state: { records } } = sale;
-    const { datasetId } = (job && job.datasetTerms) || {};
-    if (!datasetId || records) return;
+    const { agentInfo, state: { records } } = sale;
+    if (records) return;
+    const { datasetId, ...wanted } = wantedIn(sale);
+    if (!datasetId) return;
     const dir = agentDir(agentInfo);
     const onSale = recordsNow(dir, datasetId);
     if (!onSale) throw wait('CATALOG_UNREADABLE');
-    const earlier = onSale.some((r) => isFor(r, job)) ? [] : recordsBefore(dir, datasetId, { now: () => hiredAt(sale) });
-    sale.state = { ...sale.state, records: [...onSale, ...earlier] };
+    const earlier = onSale.some((r) => isFor(r, wanted)) ? [] : recordsBefore(dir, datasetId, { now: () => hiredAt(sale) });
+    // While it waits its edition is kept. Of a sealed order only its text says which one that is.
+    sale.state = { ...sale.state, dataset: datasetId, edition: wanted.terms?.edition ?? sale.state.edition, records: [...onSale, ...earlier] };
+  }
+
+  /** What is ordered, as the order says it before anything of it is checked: { datasetId, terms, currency }. No `datasetId` where it says none. */
+  function wantedIn(sale) {
+    const { job } = sale;
+    if (isSealedOrder(job)) {
+      const { hire } = hireOf(sale);
+      const terms = readTerms(hire.orderText());
+      return { datasetId: terms?.dataset, terms, currency: hire.facts().currency };
+    }
+    const { datasetId, canonical } = job?.datasetTerms || {};
+    return { datasetId, terms: readTerms(canonical), currency: job?.currency };
   }
 
   async function check(sale) {
     const { agentInfo, jobId, job } = sale;
     const dir = agentDir(agentInfo);
     if (network !== SEAL_NETWORK) throw decline('seller_cannot_sell');
+    if (isSealedOrder(job)) return checkSealed(sale);
     const missing = missingIn(job);
     if (missing) throw wait('JUNCTION41_UNAVAILABLE', { detail: `its answer has no ${missing}` });
     takeRecords(sale);
@@ -516,6 +565,29 @@ function createSaleSeller({
       sale.found = await rowsOf(sale, order, record);
       if (!await inWorker('canSealTo', { address: order.terms.sealTo })) throw decline('address_unusable');
       return { step: 'checked', dataset: order.terms.dataset, edition: order.terms.edition, order, record };
+    });
+  }
+
+  /**
+   * A sealed order. Junction41 knows neither what it is for nor whether the amount is the price of that, so this is the only place where the two are held
+   * against each other before the data goes out. How many rows it is comes from the copy here, and never from anybody else.
+   */
+  async function checkSealed(sale) {
+    const { agentInfo, jobId } = sale;
+    const { hire } = hireOf(sale);
+    const text = hire.orderText();
+    takeRecords(sale);
+    return checks(async () => {
+      claim(agentDir(agentInfo), hire.ref, jobId);
+      const count = async (terms, record) => {
+        const size = saleSize(terms, record);
+        sale.found = await rowsOf(sale, { terms, ...size }, record);
+        return size;
+      };
+      const is = await checkSaleOrder({ line: hire.line, order: text, records: sale.state.records ?? [], count });
+      if (!is.ok) throw decline(is.reason, undefined, is.field);
+      const { terms, hash: termsHash, record, rows, bytes } = is;
+      return { step: 'checked', dataset: terms.dataset, edition: terms.edition, order: { jobHash: hire.ref, termsHash, terms, rows, bytes }, record };
     });
   }
 
@@ -534,11 +606,13 @@ function createSaleSeller({
 
   async function storeParts(sale, numbers) {
     const { parts } = sale.state.manifest;
+    // Of a sealed order Junction41 doesn't know how much room it needs: the first part says it.
+    const allBytes = isSealedOrder(sale.job) ? parts.reduce((sum, p) => sum + p.bytes, 0) : undefined;
     for (const no of numbers) {
       const part = parts[no - 1];
       await uploads(async () => {
         const bytes = await inWorker('readPart', { folder: sale.paths.folder, no, part });
-        await ask(sale, (j41) => j41.putSealedPart(sale.jobId, deliveryOf(sale.state), no, bytes, part.sha256));
+        await ask(sale, (j41) => j41.putSealedPart(sale.jobId, deliveryOf(sale.state), no, bytes, part.sha256, no === 1 ? { allBytes } : {}));
       });
     }
   }
@@ -557,17 +631,34 @@ function createSaleSeller({
     return { step: 'uploaded' };
   }
 
+  /** Signs with a new time and sends. `signIt` names what can't be signed, as a reason to wait. */
+  async function sendReadable({ agentInfo, jobId, state: { order, manifest } }, timestamp, signIt) {
+    const signature = await signIt(() => sign(agentInfo, buildDeliverMessage({ jobHash: order.jobHash, deliveryHash: manifestHash(manifest, hashes), timestamp })));
+    return (j41) => j41.sealSale(jobId, { manifest, timestamp, signature });
+  }
+
+  /**
+   * The same for a sealed order: the list of the parts as a sealed message, the line that names it, and with the first delivery the yes to the order. The message
+   * and the yes are made once and are on the disk before they go, so a program that is killed here sends the same ones.
+   */
+  async function sendSealed(sale, ts, signIt) {
+    const { jobId, state } = sale;
+    const { hire, sign: signLine } = hireOf(sale);
+    const { hash, frame } = await hire.ready(messageOf(sale));
+    if (!frame) throw wait('JUNCTION41_UNAVAILABLE', { detail: 'its answer doesn\'t say that it has this delivery', quiet: true });
+    const accept = isAgain(state) ? undefined : await signIt(() => hire.signedAnswer(signLine));
+    const text = buildDeliver({ ref: hire.ref, delivery: hash, ts });
+    const signature = await signIt(() => signLine(text));
+    return (j41) => j41.deliverSealedSale(jobId, { accept, frame, deliver: { text, signature }, parts: state.manifest.parts.length });
+  }
+
   async function post(sale) {
-    const { agentInfo, jobId, state: { order, manifest } } = sale;
+    const signIt = async (make) => {
+      try { return await make(); } catch (e) { throw wait('SIGNING_FAILED', { detail: shownCode(e.code || e.name) }); }
+    };
     const sendSeal = async () => {
-      const timestamp = Math.floor(now().getTime() / 1000);
-      let signature;
-      try {
-        signature = await sign(agentInfo, buildDeliverMessage({ jobHash: order.jobHash, deliveryHash: manifestHash(manifest, hashes), timestamp }));
-      } catch (e) {
-        throw wait('SIGNING_FAILED', { detail: shownCode(e.code || e.name) });
-      }
-      await ask(sale, (j41) => j41.sealSale(jobId, { manifest, timestamp, signature }));
+      const send = await (isSealedOrder(sale.job) ? sendSealed : sendReadable)(sale, Math.floor(now().getTime() / 1000), signIt);
+      await ask(sale, send);
       return { step: 'posted' };
     };
     try {
@@ -580,6 +671,8 @@ function createSaleSeller({
       } else if (code === 'PARTS_MISSING') {
         const missing = allParts(sale).filter((no) => details && Array.isArray(details.parts) && details.parts.includes(no));
         await storeParts(sale, missing.length > 0 ? missing : allParts(sale));
+      } else if (code === 'FRAME_NUMBER_TAKEN') {
+        await hireOf(sale).hire.sealAgain(); // this folder is an old copy: Junction41 has another message with that number
       } else if (code !== 'INVALID_TIMESTAMP') {
         throw e;
       }
@@ -656,7 +749,7 @@ function createSaleSeller({
       log(`[Sale] ${jobId}: the data is stored and signed for, and the buyer can pay now.`);
     } else if (state.step === 'declined') {
       bus.emitEvent?.('job.declined', { jobId, agentId: agentInfo.id, reason: state.reason });
-      log(`[Sale] ${jobId}: declined (${state.reason}). The buyer reads why.`);
+      log(`[Sale] ${jobId}: declined (${state.reason}${state.field ? `, ${state.field}` : ''}). The buyer reads why.`);
     } else if (state.step === 'over') {
       log(`[Sale] ${jobId}: it ended before the data was ready. Nothing to do.`);
     }
@@ -694,8 +787,7 @@ function createSaleSeller({
   /** The end that the sale has come to, or null as long as it waits for its seller. */
   async function endOf(sale) {
     const end = await endAtJunction41(sale, sale.state);
-    const { manifest } = sale.state;
-    if (end && end.step === 'posted' && !(manifest && manifestHash(manifest, hashes) === sale.job.sale.manifestHash)) {
+    if (end && end.step === 'posted' && !await isMadeHere(sale)) {
       log(`[Sale] ${sale.jobId}: another program has ${isAgain(sale.state) ? `sent the data again with the key of ${sale.agentInfo.id}. The buyer has what that one stored.` : `answered this hire with the key of ${sale.agentInfo.id}. The buyer pays for what that one stored.`}`);
     }
     return end;
