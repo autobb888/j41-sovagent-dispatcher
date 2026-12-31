@@ -32,7 +32,7 @@ const SENTENCES = {
   HIRE_ORDER_NOT_MINE: 'This order is for another sovagent, or its buyer is the sovagent itself. It wasn\'t taken',
   HIRE_ORDER_LISTING: 'This sovagent has no listing with the name in the order that is on. Look at its listings: j41-dispatcher inspect',
   HIRE_ORDER_TERMS: 'The listing isn\'t what it was when the buyer ordered. The buyer can order again',
-  HIRE_ORDER_PRICE: 'The order pays less than the listing asks, or in another currency. It wasn\'t taken',
+  HIRE_ORDER_PRICE: 'The order doesn\'t pay what the listing asks, or pays in another currency. It wasn\'t taken',
   HIRE_ORDER_PAYMENT: 'The order isn\'t paid before the work begins, and this sovagent takes no other. It wasn\'t taken',
   HIRE_ORDER_PAYTO: 'The order names an address to pay that isn\'t this sovagent\'s. It wasn\'t taken',
   HIRE_ORDER_SOVGUARD: 'The order says something else about SovGuard than this sovagent does now. The buyer can order again',
@@ -43,6 +43,7 @@ const SENTENCES = {
   HIRE_ORDER_DEADLINE: 'The day until which the buyer wanted the work is past. It wasn\'t taken',
   HIRE_ORDER_USED: 'This order was here before, and each counts once. It wasn\'t taken. The buyer can order again',
   HIRE_KIND_NOT_HERE: 'This program doesn\'t know this kind of hire, so nothing is done for it here. Update it, or go on with the program that took the hire',
+  HIRE_ORDER_FORM: 'What stands in the order isn\'t an order for this kind of listing. It wasn\'t taken. The buyer can order again',
   HIRE_ORDER_REFUSED: 'You refused this order, so it isn\'t taken',
   HIRE_ORDERS_DAMAGED: 'The list of the orders that were here can\'t be read, so no sealed hire is taken. Take sealed-orders.json in the sovagent\'s folder back from a copy, or delete it: then an order of the last day could count twice',
   // The award of a bounty, at who posted it
@@ -119,6 +120,13 @@ const SENTENCES = {
   HIRE_FAILED: 'Three workers ended without the work of this hire, so no more is started by itself. The buyer was told',
   WORKER_ASK_WRONG: 'The worker for this hire asked for something in a form that isn\'t taken. It got nothing for that, and the hire goes on',
   WORKER_FOLDER_WRONG: 'In the folder of this hire\'s worker lies something else than a plain file, or one that is too large. It isn\'t read',
+  // A rented computer
+  HIRE_COMPUTER_NO_TIME: 'This listing doesn\'t say how long one payment holds the computer, so no order for it is taken. Say it: j41-dispatcher rental-setup <sovagent> --hours <n>',
+  HIRE_COMPUTER_TAKEN: 'No computer is free now: it is rented out, or an order before this one waits for its payment. This one is looked at again every minute',
+  HIRE_COMPUTER_UNREADY: 'This sovagent can\'t give a computer now, so its orders wait. What is missing: j41-dispatcher doctor',
+  HIRE_COMPUTER_WAITS: 'It is paid, and the computer can\'t be started yet. It is tried again',
+  HIRE_COMPUTER_NOT_STARTED: 'The computer didn\'t start. The buyer was told, and it is tried again. Look at the lines before this one, and at: j41-dispatcher doctor',
+  HIRE_COMPUTER_NO_MORE: 'The buyer paid for more time, and it couldn\'t be added: the computer\'s time was over already, or the payment buys no whole period. If the buyer opens a dispute, you can give the money back there: j41-dispatcher respond-dispute',
   HIRE_NO_JAILBOX: 'A sealed hire has no JailBox: all that goes through a JailBox passes Junction41 readable. The buyer can send files in the hire',
   // Messages
   HIRE_ID_USED: 'This number was used for another message of this hire. Nothing was sent',

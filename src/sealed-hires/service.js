@@ -187,7 +187,7 @@ function createSealedService({
   });
 
   /** What a person sees of one hire. No text, no key and no name of a file. */
-  function shown(p, { job, line, guard, ...is }) {
+  function shown(p, { job, line, guard, isRunning, ...is }) {
     const sovguard = line && { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role: 'seller', line, guard }) };
     const timeOf = (s) => (s ? new Date(s * 1000).toISOString() : null);
     return {

@@ -13,7 +13,7 @@ const work = require('./promised-work');
 const BODIES = {
   accept: ['v', 'text', 'signature', 'swrap', 'sellerSigKey', 'confirm'], deliver: ['v', 'text', 'signature'], 'dispute/respond': ['action', 'refundPercent', 'reworkCost', 'timestamp', 'signature', 'text'],
   'dispute/rework-accept': ['timestamp', 'signature', 'text'], 'dispute/rework-decline': [], 'dispute/withdraw': ['timestamp', 'signature'], 'reject-delivery': [], 'end-session': [], cancel: [], 'worker-attached': [],
-  'worker-attach-failed': ['reason'], pause: [], reconnect: [], extensions: ['amount', 'estimatedTokens', 'text', 'signature'], 'budget-request': ['amount', 'currency', 'text', 'signature', 'estimatedTokens'],
+  'worker-attach-failed': ['reason'], 'compute-edge/attach': ['timestamp', 'signature'], pause: [], reconnect: [], extensions: ['amount', 'estimatedTokens', 'text', 'signature'], 'budget-request': ['amount', 'currency', 'text', 'signature', 'estimatedTokens'],
   'token-usage': ['promptTokens', 'completionTokens', 'totalTokens', 'llmCalls'],
 };
 
@@ -155,7 +155,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
       job.usage = Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v + (job.usage?.[k] ?? 0)]));
     },
     async extensions(job, who, b) {
-      if (!['in_progress', 'paused'].includes(job.status)) throw new No(400, 'INVALID_STATE');
+      if (!['in_progress', 'paused', ...(job.serviceType === 'gpu-rental' ? ['delivered'] : [])].includes(job.status)) throw new No(400, 'INVALID_STATE');
       const row = { id: crypto.randomUUID(), jobId: job.id, requester: who, reason: null, status: 'pending', estimatedTokens: b.estimatedTokens ?? null, grantedTokens: null, kind: 'extension', createdAt: iso(), ...await askOf(job, who, b, 'time', job.extensions) };
       job.extensions.push(row);
       return row;

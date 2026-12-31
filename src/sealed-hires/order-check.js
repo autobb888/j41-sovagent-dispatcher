@@ -7,7 +7,7 @@
  * here before in orders-book.js.
  */
 const { hireAmount, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { chainPriceIn } = require('@junction41/sovagent-sdk/dist/hires/price.js');
+const { askedFor, chainPriceIn } = require('@junction41/sovagent-sdk/dist/hires/price.js');
 const { satsOf, viewDiffers } = require('@junction41/sovagent-sdk/dist/hires/view.js');
 const { feeOf } = require('../platform-fee');
 const { HireError } = require('./errors');
@@ -26,6 +26,18 @@ function askedOf(entry, currency) {
   const asked = chainPriceIn(entry, currency);
   if (!asked.ok || asked.price === 0) return null;
   try { return satsOf(asked.price); } catch { return null; }
+}
+
+/**
+ * Does an order with this line pay what the listing asks? Work and a model at least that, a computer exactly that, because it is the price of its time. A model that names no price
+ * is paid as it is used, so what is paid in advance is anything from the least that Junction41 asks. What data costs hangs on what is ordered: whoever makes it ready holds the two
+ * against each other (data-way.js).
+ */
+function paysPrice(kind, listing, { amount, currency }) {
+  if (kind === 'data') return true;
+  const asked = askedFor(listing, currency);
+  if (asked?.kind !== kind) return false;
+  return kind === 'computer' ? satsOf(amount) === satsOf(asked.amount) : satsOf(amount) >= satsOf(asked.amount);
 }
 
 const isAmount = (shown, line) => { try { return hireAmount(shown) === line; } catch { return false; } };
@@ -52,8 +64,7 @@ function orderOf(job) {
  * @param {string} o.me - this sovagent's i-address
  * @param {{form: string, termsHash: string, entry: object, payTo: string[]}|null} o.listing - the listing of that name as it stands on the chain now (published.js), or null
  * @param {'j41'|null} o.sovguard - what this sovagent's signed binding says about SovGuard now
- * @param {string} [o.kind] - of what is ordered (kinds.js). Only work has its price in the listing: what the others cost hangs on what is ordered, which stands in the sealed
- *   part, so whoever does that kind holds the two against each other (seller.js: `ways`)
+ * @param {string} [o.kind] - of what is ordered (kinds.js)
  * @param {boolean} [o.isOursRefused] - this sovagent doesn't want Junction41's SovGuard to read what it sends
  * @param {number} o.now - in seconds
  */
@@ -68,8 +79,7 @@ function checkOrder(job, { me, listing, kind = 'work', sovguard, isOursRefused =
   const { entry, payTo } = listing;
   if (listing.termsHash !== line.termsHash) throw new HireError('HIRE_ORDER_TERMS');
   const paid = satsOf(line.amount);
-  const asked = kind === 'work' ? askedOf(entry, line.currency) : 1;
-  if (!asked || paid < asked) throw new HireError('HIRE_ORDER_PRICE');
+  if (!paysPrice(kind, listing, line)) throw new HireError('HIRE_ORDER_PRICE');
   if (line.payment !== 'prepay') throw new HireError('HIRE_ORDER_PAYMENT');
   if (!payTo.includes(line.payTo)) throw new HireError('HIRE_ORDER_PAYTO');
   if (line.sovguardToSeller !== sovguard) throw new HireError('HIRE_ORDER_SOVGUARD');
@@ -79,4 +89,4 @@ function checkOrder(job, { me, listing, kind = 'work', sovguard, isOursRefused =
   return { line, text, order };
 }
 
-module.exports = { askedOf, checkOrder, checkView, isAmount, orderOf, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };
+module.exports = { askedOf, checkOrder, checkView, isAmount, orderOf, paysPrice, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };

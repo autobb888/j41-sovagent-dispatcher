@@ -12293,6 +12293,7 @@ async function failJobForPayment(state, agentInfo, jobId, reason, deps = {}) {
     active._paymentFailed = true;
     const stop = deps.stopJob || (RUNTIME === 'docker' ? stopJobContainer : stopJobLocal);
     try { await stop(state, jobId); } catch (e) { console.error(`[Payment] stop failed for ${jobId.substring(0, 8)}: ${e.message}`); }
+    if (active.isSealed) { console.log(`[Payment] Job ${jobId.substring(0, 8)} payment ${reason || 'failed'} — its computer is stopped. It is started again once it is paid`); return true; }
   }
   if (rq.has(state.reactivationQueue, jobId)) {
     rq.removeJob(state.reactivationQueue, jobId);
@@ -17460,6 +17461,10 @@ async function handleCrashRecovery(state) {
         continue;
       }
       const shareOf = (job) => termsFor(state, orphan.agentInfoId, jobId, job).refundPercent;
+      if (orphan.isSealed) {
+        console.log('    ⏭️  A computer in a sealed hire — it goes on from its own folder');
+        continue;
+      }
       if (!agentInfo) {
         console.log(`    ⚠️  Agent ${orphan.agentInfoId} not found — classifying from the saved row`);
         applyCrashDecision(jobId, orphan, classifyCrashOrphan({
@@ -18159,14 +18164,21 @@ function sealedHiresOf(state) {
     const { createSealedService } = require('./sealed-hires/service');
     const { areOn } = require('./sealed-hires/announce');
     const { createDataWay } = require('./sealed-hires/data-way');
+    const { createComputerWay } = require('./sealed-hires/computer-way');
+    const { createRentals } = require('./sealed-hires/rentals');
+    const rentals = createRentals({
+      state, settings: loadDispatcherConfig, clientOf: (agentInfo) => agentClientProxy(state, agentInfo), agentCfgOf: (agentInfo) => loadAgentConfig(agentInfo.id),
+      refused: (agentInfo, job, e) => skipRefusedRentalStart(state, job, agentInfo, agentClientProxy(state, agentInfo), e),
+    });
     state.sealedHires = createSealedService({
       sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
       clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
       rules: (agentInfo, job, line, kind) => sealedHireRules(state, agentInfo, job, line, kind),
       hasRoom: (agentInfo) => !setAside.fullForNewHires(state, MAX_AGENTS) && !guestIsFull(state, agentInfo) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
-      mayExtend: () => {
+      mayExtend: (hire, { amount }) => {
         const cfg = loadConfig();
         if (cfg.extensionAutoApprove === false) return 'no';
+        if (hire.kind === 'computer') return rentals.mayExtend(hire.jobId, amount); // how busy this computer is says nothing of one that runs already
         const { queueEmpty, slotsOpen, cpuOk, memOk } = roomForMore(state, cfg);
         return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
       },
@@ -18174,7 +18186,7 @@ function sealedHiresOf(state) {
       keepPayer: (agentInfo, { jobId, who, amount, line, offer }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line }, terms: { text: offer } }),
       keepSeller: (jobId, o) => keepSeller(DISPATCHER_DIR, jobId, o), sellersIn: DISPATCHER_DIR,
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
-      ways: { data: createDataWay({ sales: () => datasetSalesOf(state), complained: (agentInfo, job) => tellSaleDispute(state, agentInfo, job) }) },
+      ways: { data: createDataWay({ sales: () => datasetSalesOf(state), complained: (agentInfo, job) => tellSaleDispute(state, agentInfo, job) }), computer: createComputerWay(rentals) },
       checkPayment: (agentInfo, job, hire) => paymentLookOf(state).atStart(agentInfo, job, { ...hire, isData: false }),
       onFailed: (agentInfo, { jobId, code, job, seller }) => {
         const { amount, currency, who, to } = require('./sealed-hires/disputes').paidForFailed({ seller, job });
@@ -18819,6 +18831,10 @@ async function pollForJobs(state) {
       if (activeInfo.kind === 'gpu-rental' && activeInfo.edgeRetry) {
         await retryRentalEdgeFromPoll(state, jobId, activeInfo, agentSession.client, currentJob);
       }
+      if (activeInfo.isSealed) { // every step of its hire is the business of the sealed hires (sealed-hires/computer-way.js)
+        if (currentJob.status === 'completed') await stopRentalJob(state, jobId);
+        continue;
+      }
       // Fix round 3 (#2): the converse — a rework payment leg reads late while its webhook was
       // missed or arrived out of order: hold as job.payment.late (kind rework) would have.
       if (!activeInfo.paymentHoldAt && reworkHoldDue(currentJob)) {
@@ -18959,7 +18975,7 @@ async function pollForJobs(state) {
       const extensions = await agentSession.client.getExtensions(jobId);
       // What this job's own sovagent asked for is the buyer's to answer.
       const { iAddress, identity } = activeInfo.agentInfo;
-      const pending = (extensions || []).filter((e) => e.status === 'pending' && e.requester !== iAddress && e.requester !== identity);
+      const pending = activeInfo.isSealed ? [] : (extensions || []).filter((e) => e.status === 'pending' && e.requester !== iAddress && e.requester !== identity);
       if (pending?.length > 0) {
         for (const ext of pending) {
           if (state._lastExtensionCheck.has(ext.id)) continue;
@@ -18981,13 +18997,13 @@ async function pollForJobs(state) {
         if (ext.status !== 'paid' && state.heldHires?.get(jobId)?.part?.id === ext.id) clearHeldHire(state, jobId); // Junction41 took it back
         if (ext.status === 'unpaid' || ext.status === 'closed') {
           await reverseExtensionGrant(state, jobId, ext.id);
-        } else if (activeInfo.kind !== 'gpu-rental') {
+        } else if (activeInfo.isSealed) { continue; } else if (activeInfo.kind !== 'gpu-rental') {
           if (ext.status === 'paid' && isPaidDue(activeInfo, String(ext.id)) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
           const brings = extensionGrantFromList(activeInfo, ext);
           if (brings) sendToJobAgent(activeInfo, budgetMessage('budget_increased', brings, ext.id));
         }
       }
-      if (activeInfo.kind === 'gpu-rental') {
+      if (activeInfo.kind === 'gpu-rental' && !activeInfo.isSealed) {
         for (const ext of (extensions || []).filter((e) => e && e.status === 'paid' && !isReworkExtension(e))) {
           if (!isRentalExtensionApplied({ state, jobId, extensionId: ext.id }) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
           const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount });
@@ -19774,7 +19790,12 @@ async function handleWebhookEvent(state, agentId, payload) {
   if (String(event).startsWith('order.')) { await packOrdersOf(state).heard(agentInfo, event, data); return; }
 
   if (jobId) state._frontDoor?.heard(jobId, event);
-  if (await sealedHiresOf(state).heard(agentInfo, event, jobId, data)) return;
+  if (await sealedHiresOf(state).heard(agentInfo, event, jobId, data)) {
+    // A rented computer is held for its payment, goes on with it, and ends without it, also in a sealed hire.
+    const rented = state.active.get(jobId);
+    if (rented?.isSealed && rented.agentInfo?.id === agentInfo.id && String(event).startsWith('job.payment.') && data?.kind !== 'rework') await handlePaymentSignal(state, agentInfo, event, jobId, data);
+    return;
+  }
   if (jobId && dataPurchasesOf(state).heard(agentInfo, event, jobId, data)) return;
   const heard = { ...data, id: jobId };
   switch (event) {

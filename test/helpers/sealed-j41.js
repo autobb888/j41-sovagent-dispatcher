@@ -101,7 +101,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, bountyId: job.bountyId ?? null, ...(job.runBy && { runBy: job.runBy }), ...(job.terms && { terms: job.terms }), description: '', createdAt: job.at, declined: job.declined ? { ...job.declined, message: `The seller said no: ${job.declined.reason}.`, note: null } : null,
       reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, textsRemovedAt: job.removedAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
       ...(line && {
-        serviceId: 'service-1', serviceType: job.sale ? 'dataset' : 'agent', datasetTerms: null, sale: job.sale ?? null, amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
+        serviceId: 'service-1', serviceType: job.serviceType, ...(job.leaseHours && { leaseHours: job.leaseHours }), datasetTerms: null, sale: job.sale ?? null, amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
         ...(job.removedAt ? {} : { hire: { text: job.text, signature: job.signature, form: job.form ?? 'signmessage', amount: Number(line.amount) } }), dataTerms: line.dataTerms,
         payment: {
           address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
@@ -360,13 +360,15 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     /** POST /v1/jobs and what the checks there leave. */
     addJob({ ref, buyer, seller, order, text = null, signature = null, form = 'signmessage', id = crypto.randomUUID(), bountyId = null, isSale = false }) { // `form`: signdata of a phone
       const line = text && parseHireLine(text);
-      const job = { id, ref, buyer, seller, bountyId, order, text, signature, form, line, at: at(), amount: line && Number(line.amount), currency: line?.currency, signedSteps: api.signedSteps, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
+      const job = { id, ref, buyer, seller, bountyId, order, text, signature, form, line, serviceType: isSale || api.salesOf.has(line?.service) ? 'dataset' : api.typeOf.get(line?.service) ?? 'agent', at: at(), amount: line && Number(line.amount), currency: line?.currency, signedSteps: api.signedSteps, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
       if (isSale || api.salesOf.has(line?.service)) Object.assign(job, { sale: sales.news(), stored: {}, room: {} });
       jobs.set(id, job);
       return job;
     },
     /** The names of the listings that sell data. */
     salesOf: new Set(),
+    /** Of a listing with another kind of service than work: its name -> 'gpu-rental' or 'api-endpoint'. */
+    typeOf: new Map(),
     release: (id) => sales.release(jobs.get(id)),
     askAgain: (id, codes) => sales.askAgain(jobs.get(id), codes),
     accept(id, accept) { Object.assign(jobs.get(id), { accept, accepted: true, status: 'in_progress' }); },
