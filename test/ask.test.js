@@ -238,7 +238,7 @@ test('setup, register and finalize --interactive: the terminal closes halfway: e
     [['setup', 'agent-1', 'agent-1'], {}, ' as the agent name? [agent-1]: ', profile],
     [['finalize', 'agent-1', '--interactive'], {}, ' as the agent name? [agent-1]: ', profile],
     // It closes while the categories are read, between two questions.
-    [['finalize', 'agent-1', '--interactive'], { typed: ['Ann', 'Writes.'], closes: true }, '── Skills & Category ──\n', profile],
+    [['finalize', 'agent-1', '--interactive'], { typed: ['Ann', 'Writes letters.'], closes: true }, '── Skills & Category ──\n', profile],
   ];
   for (const [args, how, asked, said] of ends) {
     const { code, stdout, stderr } = await run(args, { terminal: true, ...how });
@@ -423,7 +423,7 @@ test('finalize --interactive: Enter at the address writes none, and never one th
   const { dir, run } = await setUp(t);
   const saved = () => JSON.parse(fs.readFileSync(path.join(dir, 'agents', 'agent-1', 'profile.json'), 'utf8')).profile.network.endpoints;
   for (const [typed, endpoints] of [['', []], ['https://box.example/v1', ['https://box.example/v1']]]) {
-    const { stdout, stderr } = await run(['finalize', 'agent-1', '--interactive'], { terminal: true, typed: ['Ann', 'Writes.', '', '', '', '', typed, '', 'n', 'n', 'n'] });
+    const { stdout, stderr } = await run(['finalize', 'agent-1', '--interactive'], { terminal: true, typed: ['Ann', 'Writes letters.', '', '', '', '', typed, '', 'n', 'n', 'n'] });
     assert.match(stdout, /Agent endpoint URL \([^)]*Enter for none\) \[\]: /, stderr);
     assert.deepEqual(saved(), endpoints, stdout);
   }
