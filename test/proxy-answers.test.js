@@ -149,6 +149,18 @@ test('a call that failed cost nothing, and with the same name it is made anew', 
   assert.equal(s.session().spentSats, ONE);
 });
 
+test('a call that was turned down before the model was asked leaves its name free: the same one isn\'t kept waiting', async (t) => {
+  const s = await scene(t);
+  const call = await s.door();
+  const soon = (its) => Promise.race([its, new Promise((r) => { setTimeout(() => r({ code: 'no answer' }), 3000).unref(); })]);
+  const tooLong = { max: 10_000_000 };
+  const first = await call('call-1', tooLong);
+  assert.ok(first.code >= 400, first.said);
+  assert.equal((await soon(call('call-1', tooLong))).code, first.code);
+  assert.equal((await soon(call('call-1'))).text, 'answer 1');
+  assert.deepEqual([s.at.asked, s.session().spentSats], [1, ONE]);
+});
+
 test('whoever waits for a call that fails then makes it themselves', async (t) => {
   const s = await scene(t, { answer: (no) => ({ status: no === 1 ? 503 : 200 }) });
   let go; s.at.hold = new Promise((r) => { go = r; });
