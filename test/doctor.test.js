@@ -27,6 +27,7 @@ const {
   identityNext,
   pickNext,
 } = require('../src/doctor');
+const { notNow } = require('../src/sealed-hires/can-take');
 
 function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'j41-doctor-'));
@@ -1090,6 +1091,26 @@ test('listingAdvertiseRefusal skips labour; refuses LAN compute and model withou
   } finally {
     if (prev === undefined) delete process.env.J41_ALLOW_LAN_RENTAL;
     else process.env.J41_ALLOW_LAN_RENTAL = prev;
+  }
+});
+
+test('each reason why start leaves a sovagent out is a sentence with what to do, and never a code', () => {
+  const home = tmpHome();
+  const agentsDir = path.join(home, '.j41', 'dispatcher', 'agents');
+  const publicUrl = 'https://proxy.example.com';
+  for (const [id, kind, agentCfg, says, more] of [
+    ['model-1', 'model', {}, /it has none on the internet.*tunnel-setup model-1/],
+    ['model-2', 'model', { publicUrl }, /was started without an address for them.*start --webhook-url/],
+    ['model-3', 'model', { publicUrl }, /older version.*build-image/, { webhookUrl: publicUrl, canonicalizeStatus: 'fail' }],
+    ['data-1', 'data', {}, /no address on the internet.*data-setup data-1/],
+    ['data-2', 'data', { website: 'http://192.168.1.4/x' }, /only at home, or only for a while.*data-setup data-2/],
+    ['data-3', 'data', { website: 'https://data.example/x', dataEndpointLocalOnly: true }, /only on this computer yet.*data-setup data-3, without --no-register/],
+  ]) {
+    writeAgentConfig(home, id, agentCfg);
+    const refusal = listingAdvertiseRefusal({ agentId: id, keys: { identity: `${id}.agentplatform@`, kind }, cfg: {}, agentsDir, ...more });
+    const text = notNow(id, refusal.kind, refusal.why);
+    assert.match(text, says);
+    assert.doesNotMatch(text, /[A-Z]{2,}_[A-Z]/, id);
   }
 });
 

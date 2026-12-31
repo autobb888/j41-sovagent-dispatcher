@@ -35,6 +35,7 @@ test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of 
   assert.deepEqual(readersOf({ kind: 'constructor' }), [short('hire')]);
   assert.deepEqual(readersOf({ kind: 'dataset' }), readersOf({ kind: 'data', isSealed: false }));
   assert.match(readersOf({ kind: 'data' }).join('. '), /^Junction41 can read this order, but not its data\. Junction41 reads the question .* key$/);
+  for (const kind of ['data', 'skill']) assert.deepEqual(readersOf({ kind, isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), readersOf({ kind, isSealed: true }), 'Junction41\'s never looks into what is bought');
   for (const [kind, name] of [['gpu-rental', 'sealed-computer'], ['compute', 'sealed-computer'], ['api-endpoint', 'sealed-model'], ['model', 'sealed-model']]) {
     const sealed = (sovguard) => readersOf({ kind, isSealed: true, sovguard });
     assert.deepEqual(sealed(), [whoCanRead(name).short, whoCanRead(name).aside.replace(/\.$/, '')], kind);
