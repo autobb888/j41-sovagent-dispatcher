@@ -40,6 +40,17 @@ function termsOf(listing, { isSkill = false, ...o } = {}) {
   return isSkill ? { ...terms, lines: terms.lines.map((line) => line.replace(/\bthe data\b/g, 'the skill')) } : terms;
 }
 
+/** What is rented by the time or by use. The rules have other lines for these than for work: nothing is sent back, and there is no delivery to look at. */
+const RENTED = { 'gpu-rental': 'compute', 'api-endpoint': 'model' };
+function ofRented(kind, { sellerSays, refundHours, listing }) {
+  const its = offers.termsOf(kind, silent);
+  const lines = offers.termsLines({ ...its, refundPercent: sellerSays ? undefined : its.refundPercent, refundHours: refundHours === silent.refundHours ? its.refundHours : { value: refundHours, by: 'seller' } });
+  return {
+    edition: editionId, complainMinutes: null, rework: null, redoHours: null, refundPercent: silent.refundPercent, refundHours, judge: silent.judge, feeComesBack: 'never', sellerSays, givesNothingBack: false,
+    lines: [...(sellerSays ? [WORDS.refundSaid] : []), ...lines, ...WORDS.after.agent, ...picksLines(listing)],
+  };
+}
+
 function termsAsWritten(listing, { isData = false, facts = null }) {
   const offer = offerIn(facts?.value);
   if (offer) return ofOffer(offer, isData, listing);
@@ -49,6 +60,7 @@ function termsAsWritten(listing, { isData = false, facts = null }) {
   // `resolutionWindow` is how long the seller has for a refund. Less than Junction41's own time doesn't count.
   const theirs = typeof resolutionWindow === 'number' && resolutionWindow > 0 ? Math.min(resolutionWindow / 60, lastRefundHours) : 0;
   const numbers = { ...silent, refundHours: Math.max(theirs, silent.refundHours) };
+  if (RENTED[listing.serviceType]) return ofRented(RENTED[listing.serviceType], { sellerSays, refundHours: numbers.refundHours, listing });
   const lines = Object.entries(WORDS[kind]).filter(([name]) => name !== 'refundPercent' || !sellerSays).map(([name, line]) => {
     const text = line.replace('{}', () => (name === 'rework' ? timesInWords : hoursInWords)(numbers[name]));
     return numbers[name] === silent[name] ? `${text} ${WORDS.rule}` : text;
