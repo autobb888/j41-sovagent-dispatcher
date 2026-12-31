@@ -54,8 +54,10 @@ function serviceAmountCeiling(servicePrice, markupPct) {
   return { ceiling, adjustedPrice };
 }
 
+/** The seller's percent for more time: an offer says it itself, and one that names none asks for none. */
 function listingMarkup(service) {
   if (!service || typeof service !== 'object') return null;
+  if (service.says) return service.says.extensionPercent ?? 0;
   for (const key of ['markupPct', 'markup_pct', 'sellerMarkupPct', 'markup']) {
     if (service[key] != null && service[key] !== '') return service[key];
   }

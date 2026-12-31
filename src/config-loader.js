@@ -42,20 +42,12 @@ const DEFAULTS = Object.freeze({
     default_max_tokens: 512,
     estimated_input_tokens: 4000,
     estimated_output_tokens: 2000,
-    // Worst-case reservation (audit H3): the buyer is admitted only if their
-    // balance covers the MAX they could consume — estimated_input + the larger
-    // of estimated_output and the request's declared max_tokens. A malicious
-    // huge max_tokens is bounded by this ceiling so it can't deny service by
-    // demanding an absurd reservation; the actual settle refunds back down to
-    // real usage.
-    max_output_tokens_cap: 200000,
-    // Per-buyer in-flight concurrency cap (audit H3): N concurrent requests
-    // can't collectively over-commit a thin balance past the single-request
-    // worst-case reservation. Exceeding this returns 429.
-    max_inflight_per_buyer: 4,
-    // NEW (2.1.14):
-    rate_limit_rps: 10,             // tokens-per-second per buyer
-    rate_limit_burst: 30,           // max bucket size per buyer
+    // What a buyer may use at a time says the listing, and no buyer can read a number here. So 0: none. A number that a seller
+    // wrote here themselves holds for a listing in the form of before, where the listing says none (proxy-limits.js).
+    max_output_tokens_cap: 0,       // tokens in one answer
+    max_inflight_per_buyer: 0,      // calls at once
+    rate_limit_rps: 0,              // calls a second
+    rate_limit_burst: 0,            // calls in one go; 0: as many as in a second
     rate_limit_max_buckets: 10000,  // LRU cap on # of distinct buyers tracked
     circuit_threshold: 3,           // consecutive_failures before circuit opens
     circuit_open_ms: 30000,         // how long the circuit stays open after tripping

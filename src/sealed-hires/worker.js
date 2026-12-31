@@ -18,8 +18,8 @@ const FINISH_MS = 18_000;
  * @param {object} o
  * @param {{launch: (o: {hire: object, work: string, way: string}) => Promise<{ended: Promise<object>, end: () => Promise<void>}>, box: string}} o.launcher -
  *   launch.js. `ended` resolves when it has ended, whatever the reason, with { code, said }; `end` ends it
- * @param {(agentId: string, jobId: string, terms: object|null) => object} o.termsOf - { soul, disputePolicy, agentMarkup } of that sovagent for this hire: the text that says who it is, its
- *   rules, and what more time costs on top. `terms`: what was said at the hire, as Junction41 has it
+ * @param {(agentId: string, jobId: string, terms: object|null, paid: {amount: string|number, currency: string}) => object} o.termsOf - { soul, disputePolicy, agentMarkup, tokens } of that sovagent for this hire: the text that says who it is, its
+ *   rules, what more time costs on top, and for how many tokens the price is, where its offer says a number. `terms`: what was said at the hire, as Junction41 has it
  */
 function createStartWork({ launcher, termsOf = () => ({}), log = (line) => console.log(line), now = Date.now, ...times }) {
   async function startWork(hire, sealed) {
@@ -30,10 +30,10 @@ function createStartWork({ launcher, termsOf = () => ({}), log = (line) => conso
     let why = null;
     const way = createWay({ dir, sealed, say, now, ...times, onStuck: () => { why = 'WORKER_STUCK'; box?.end().catch(() => {}); } });
 
-    const { soul = '', disputePolicy = null, agentMarkup = 0 } = termsOf(agentId, jobId, terms);
+    const { soul = '', disputePolicy = null, agentMarkup = 0, tokens = null } = termsOf(agentId, jobId, terms, { amount, currency });
     const at = way.start({
       v: 1, ref, jobId, service, text, amount: String(amount), currency, buyer, deadline, session, lifecycle, round, by, reworks, reworkCost, isAgain, flagged, check, mayHire,
-      disputePolicy, agentMarkup, soul,
+      disputePolicy, agentMarkup, tokens, soul,
     });
     box = await launcher.launch({ hire: { ref, jobId, agentId, session, lifecycle }, ...at });
     way.run();

@@ -182,7 +182,7 @@ test('an old [deposit] table still loads', withTmpHome(async (t, tmp) => {
   fs.writeFileSync(path.join(dir, 'config.toml'), '[deposit]\npoll_interval_ms = 60000\n');
   const cfg = loadDispatcherConfig({ skipMigration: true });
   assert.strictEqual(cfg.deposit.poll_interval_ms, 60000);
-  assert.strictEqual(cfg.proxy.max_inflight_per_buyer, 4);
+  assert.deepEqual([cfg.proxy.max_inflight_per_buyer, cfg.proxy.rate_limit_rps, cfg.proxy.max_output_tokens_cap], [0, 0, 0], 'no limit of ours');
 }));
 
 test('owner round: contracts.public_reviews defaults to true; config.toml turns it off', withTmpHome(async () => {

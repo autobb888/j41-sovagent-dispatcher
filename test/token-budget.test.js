@@ -13,6 +13,8 @@ const {
   getVrscUsdRate,
   vrscToUsd,
   initialTokenBudget,
+  reworkBudget,
+  tokensForMore,
   priceExtension,
   MIN_TOKEN_BUDGET,
   DEFAULT_FALLBACK_TOKEN_BUDGET,
@@ -335,10 +337,21 @@ test('rateContainerEnv: no rate at all forwards only the limit (container falls 
 });
 
 test('a rework has the room that the work had; a listing of before that names a share of the price has that', () => {
-  const { reworkBudget, initialTokenBudget } = require('../src/token-budget.js');
   const env = { J41_VRSC_USD_RATE: '1', J41_VRSC_USD_RATE_AT: String(Date.now()) };
   const hire = { model: 'claude-sonnet-4.6', amountVrsc: 2 };
   assert.deepEqual(reworkBudget(hire, env), initialTokenBudget(hire, env));
   assert.equal(reworkBudget({ ...hire, percent: 30 }, env).tokens, initialTokenBudget({ ...hire, amountVrsc: 0.6, spendFraction: 1 }, env).tokens);
   assert.ok(reworkBudget({ ...hire, percent: 0 }, env).tokens < 1001, 'a 0 is a word too');
+});
+
+test('an offer that names a number: that is the budget, the work again has it too, and more costs what the first tokens cost', () => {
+  const env = {}; // no rate of a coin, and no model that has a price: none of it is needed
+  const says = { model: 'no-such-model', hireTokens: 20_000 };
+  assert.deepEqual(initialTokenBudget({ ...says, amountVrsc: 2 }, env), { tokens: 20_000, basis: 'offer' });
+  assert.equal(initialTokenBudget({ ...says, hireTokens: 300, amountVrsc: 2 }, env).tokens, 300, 'also a small one');
+  assert.equal(reworkBudget({ ...says, amountVrsc: 2, percent: 50 }, env).tokens, 20_000);
+  const more = (additionalTokens, markupPercent) => priceExtension({ ...says, usage: null, additionalTokens, markupPercent, hireVrsc: '2' }, env);
+  assert.deepEqual([more(10_000, 0).amountVrsc, more(10_000, 10).amountVrsc, more(1, 0).amountVrsc], [1, 1.1, 0.001]);
+  const bought = (amountVrsc, markupPercent) => tokensForMore({ ...says, amountVrsc, hireVrsc: '2', markupPercent }, env);
+  assert.deepEqual([bought(1, 0), bought(1.1, 10), bought(0, 0), bought(0.3, 0)], [10_000, 10_000, 0, 3000]);
 });

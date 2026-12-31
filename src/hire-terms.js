@@ -17,6 +17,7 @@ const { offerHash, readOffer, termsOf } = require('@junction41/sovagent-sdk/dist
 const { parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { ifThere, replace, ownTmp } = require('./disk-files');
 const { partyOf } = require('./job-parties');
+const { agreedPriceOf, chainPriceIn } = require('./listing-price');
 const { silent } = require('./junction41-rules');
 const { hasMoved } = require('./key-names');
 const { orderTextOf, readOrder } = require('./signed-order');
@@ -43,6 +44,14 @@ const isItsText = (hex, hash) => typeof hex === 'string' && /^(?:[0-9a-f]{2})+$/
 /** What is noted of the offer, if anything is: a job with an id that no note can have has none. */
 const notedOffer = (dir, jobId) => { try { return partyOf(dir, 'taken', jobId)?.offer; } catch { return undefined; } };
 
+/** For how many tokens of work this hire's payment is, as its offer says it for its price, or null. Who pays more than the price gets as many more. */
+function tokensFor(offer, job) {
+  const said = (offer ? offer.agent?.tokens : job?.terms?.tokens) || null;
+  const price = offer ? chainPriceIn({ pricing: offer.price }, job?.currency).price : agreedPriceOf(job);
+  const paid = Number(job?.amount);
+  return said && price > 0 && paid > price ? Math.floor(Number((said * paid / price).toFixed(6))) : said;
+}
+
 /**
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder, with the notes
@@ -50,9 +59,9 @@ const notedOffer = (dir, jobId) => { try { return partyOf(dir, 'taken', jobId)?.
  * @param {object|null} [o.job] - as Junction41 shows it, where it does
  * @param {object|null} [o.policy] - what the seller's listings of before promise (policyOf)
  * @param {number} [o.markup] - what more time costs on top, in percent, as their VerusID says it now
- * @returns {{isOffer: boolean, refundPercent: number|null, promised: number|null, disputePolicy: object|null, agentMarkup: number}}
- *   `agentMarkup`: what more time costs on top, 0 where nobody said anything. `refundPercent`: what comes back after a breakdown, null where the seller has to say it. `promised`: the share that the offer itself names. The last two are for its worker. In a
- *   hire of an offer Junction41 counts how often the work can be sent back, and beyond that both agreed on it, so its worker has no limit
+ * @returns {{isOffer: boolean, refundPercent: number|null, promised: number|null, disputePolicy: object|null, agentMarkup: number, tokens: number|null}}
+ *   `agentMarkup`: what more time costs on top, 0 where nobody said anything. `refundPercent`: what comes back after a breakdown, null where the seller has to say it. `promised`: the share that the offer itself names. The last three are for its worker. In a
+ *   hire of an offer Junction41 counts how often the work can be sent back, and beyond that both agreed on it, so its worker has no limit. `tokens`: for how many tokens of work the price is, null where its offer promises no number
  */
 function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
   // What Junction41 told the buyer at the hire. What the listing says by now counts only where it says nothing of the hire at all.
@@ -60,12 +69,19 @@ function termsOfHire({ dir, jobId, job = null, policy = null, markup }) {
   const noted = notedOffer(dir, jobId);
   const ordered = noted?.text ? noted : offerOrdered(orderTextOf(job), job?.terms?.text) ?? noted ?? (job?.terms?.form === 'offer' ? {} : null); // a list shows no order
   if (ordered) {
-    const its = ordered.text ? termsOf(readOffer(ordered.text).offer, silent) : null;
+    const offer = ordered.text ? readOffer(ordered.text).offer : null;
+    const its = offer && termsOf(offer, silent);
     const promised = its?.refundPercent.by === 'seller' ? its.refundPercent.value : null;
-    return { isOffer: true, refundPercent: promised, promised, disputePolicy: null, agentMarkup: its?.extensionPercent?.value ?? agreed };
+    return { isOffer: true, refundPercent: promised, promised, disputePolicy: null, agentMarkup: its?.extensionPercent?.value ?? agreed, tokens: tokensFor(offer, job) };
   }
   const isOfToday = (job?.terms?.ruleVersion ?? FIRST_EDITION) === FIRST_EDITION;
-  return { isOffer: false, refundPercent: (isOfToday ? policy?.systemCrashRefund : null) ?? 100, promised: null, disputePolicy: policy, agentMarkup: agreed };
+  return { isOffer: false, refundPercent: (isOfToday ? policy?.systemCrashRefund : null) ?? 100, promised: null, disputePolicy: policy, agentMarkup: agreed, tokens: null };
+}
+
+/** What one buyer may use of a model at a time, in this hire: as the offer says that was ordered, whatever it says by now. Undefined where no offer is noted. */
+function limitsOfHire(dir, jobId) {
+  const text = typeof jobId === 'string' && jobId ? notedOffer(dir, jobId)?.text : undefined;
+  return text ? readOffer(text).offer.model?.limits ?? {} : undefined;
 }
 
 /**
@@ -118,4 +134,4 @@ function policyOf(identityData, agentDir, network) {
   return kept ? JSON.parse(kept).disputePolicy : null;
 }
 
-module.exports = { keepPolicyBefore, leastForOwn, offerOrdered, policyOf, shareToGive, termsOfHire };
+module.exports = { keepPolicyBefore, leastForOwn, limitsOfHire, offerOrdered, policyOf, shareToGive, termsOfHire };

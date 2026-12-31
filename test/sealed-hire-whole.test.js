@@ -139,6 +139,18 @@ test('more money: the worker asks when its tokens are nearly gone, and goes on w
   assert.equal(h.job.extensions.length, 1);
 });
 
+test('the offer says for how many tokens its price is: that many are there, and more is asked for at the same price for each', async (t) => {
+  const s = await createWorkScene(t, { terms: { tokens: 1000, agentMarkup: 10 } }); // a model without a price, and no rate of a coin
+  s.model.tokens = 340;
+  const h = await s.works('Translate this.');
+  await h.hears('Answer to: Translate this.');
+  await h.buyer.say({ id: '1', kind: 'chat', text: 'And this.' });
+  await s.goes(() => h.job.extensions.length === 1, 'it never asked');
+  const [{ amount, estimatedTokens }] = h.job.extensions;
+  assert.ok(estimatedTokens >= 500 && estimatedTokens <= 1000, String(estimatedTokens));
+  assert.ok(Math.abs(Number(amount) - 1.1 * Number(h.job.amount) * estimatedTokens / 1000) < 1e-5, `${amount} for ${estimatedTokens}`);
+});
+
 test('three hires at once, each with a worker of its own, and none hears of another', async (t) => {
   const s = await createWorkScene(t);
   const words = ['ALPHA', 'BRAVO', 'CHARLIE'];

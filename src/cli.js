@@ -9037,9 +9037,11 @@ program
             const modelPricing = (Array.isArray(apiSvc.modelPricing) && apiSvc.modelPricing.length)
               ? apiSvc.modelPricing
               : (localCfg.modelPricing || []);
-            const rateLimits = (apiSvc.rateLimits && Object.keys(apiSvc.rateLimits).length)
-              ? apiSvc.rateLimits
-              : (localCfg.rateLimits || {});
+            // An offer that names no limit promises none, whatever stands on this computer.
+            const isOffer = Boolean(apiSvc.says || kindByName(a.identity) || state.movedSellers?.has(a.id));
+            const { limitsHeld, listedLimits, unheardOf } = require('./proxy-limits');
+            const rateLimits = listedLimits(apiSvc, { isOffer, local: localCfg.rateLimits });
+            if (isOffer && unheardOf(cfg.proxy)) console.log(`[API] ${a.id}: ${unheardOf(cfg.proxy)}`);
             // T6 — the TUI's API-endpoint screen saves the credential into
             // agent-config.json as `upstreamAuth`, but this only ever read
             // `apiEndpointAuth`, so a key configured through the dashboard was NEVER
@@ -9105,6 +9107,8 @@ program
               publicUrl,
               modelPricing,
               rateLimits,
+              isOffer,
+              limitsOf: (jobId) => { const its = limitsOfHire(DISPATCHER_DIR, jobId); return its && limitsHeld({ said: its, isOffer: true }); }, // a hire keeps the ones of its day
               identity: a.identity,
               iAddress: a.iAddress,
               payAddress: a.iAddress || a.address,
@@ -12776,6 +12780,9 @@ function claimHireForWorker(jobId, ledgerPath = PENDING_REFUNDS_PATH) {
 /** What holds for one hire (hire-terms.js): the share that comes back after a breakdown, and what its worker is told. `job`: as Junction41 shows it, where it does. */
 const termsFor = (state, agentId, jobId, job = null) => termsOfHire({ dir: DISPATCHER_DIR, jobId, job, policy: state.disputePolicy?.get(agentId) || null, markup: state.agentMarkup?.get(agentId) });
 
+/** What a worker has to know of its hire before the first message of ours can reach it: for how many tokens the price is, where the offer says a number. */
+const hireEnv = (state, agentInfo, job) => { const { tokens } = termsFor(state, agentInfo.id, job.id, job); return tokens ? { J41_HIRE_TOKENS: String(tokens) } : {}; };
+
 /** A hire that cannot go on here: its refund, for the seller to approve. True once it is on file, was paid, or its terms give nothing back. `refundPercent`: where the hire never began, or its share is known already. `isSellersWord`: giveBack. */
 function fileHireForRefund(state, { job, agentId, payee }, why, { abandoned = false, refundPercent: asked = null, more = {}, key = job && job.id, isSellersWord = false } = {}) {
   const jobId = job && job.id;
@@ -15530,7 +15537,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
-const { leastForOwn, policyOf, shareToGive, termsOfHire } = require('./hire-terms');
+const { leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire } = require('./hire-terms');
 const { hasMoved } = require('./key-names');
 const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 const { holdOf, seenFor } = require('./refund-seen');
@@ -18027,9 +18034,9 @@ function sealedWorkersOf(state) {
   const launcher = RUNTIME === 'docker'
     ? inContainers({ docker, image: JOB_IMAGE, home: crypto.createHash('sha256').update(DISPATCHER_DIR).digest('hex').slice(0, 16), hostConfig: jobHostConfig, settings })
     : besideUs({ settings, isAllowed: () => { insistOn(door, 'local'); return Boolean(state._devUnsafe); } });
-  const termsOf = (agentId, jobId, terms) => {
-    const { disputePolicy, agentMarkup } = termsFor(state, agentId, jobId, { id: jobId, terms });
-    return { soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy, agentMarkup };
+  const termsOf = (agentId, jobId, terms, paid) => {
+    const { disputePolicy, agentMarkup, tokens } = termsFor(state, agentId, jobId, { id: jobId, terms, ...paid });
+    return { soul: ifThere(() => fs.readFileSync(path.join(AGENTS_DIR, agentId, 'SOUL.md'), 'utf8')) ?? '', disputePolicy, agentMarkup, tokens };
   };
   return { startWork: (process.env.NODE_ENV === 'test' && state._startSealedWork) || createStartWork({ launcher, termsOf }), clearOld: launcher.clearOld };
 }
@@ -21630,6 +21637,7 @@ async function startJobContainer(state, job, agentInfo) {
     });
     // Per-job egress allowlist + token (sandbox reaches ONLY the proxy).
     const containerEnvObj = buildContainerEnv(job, agentInfo, loadAgentConfig(agentInfo.id), canaryToken, jobDir, keysPath);
+    Object.assign(containerEnvObj, hireEnv(state, agentInfo, job));
     egressToken = crypto.randomBytes(32).toString('hex');
     // Derive allowlist from the FULLY-MERGED effective env — same overlay precedence
     // as the container Env array below (getExecutorEnvVars non-LLM entries win over base).
@@ -22196,7 +22204,7 @@ async function startJobLocal(state, job, agentInfo) {
 
   // Platform/job/LLM config — sourced from cfg, NOT process.env. Provider keys
   // come from cfg.provider_keys; never inherit from dispatcher's environment.
-  const containerEnv = buildContainerEnv(job, agentInfo, loadAgentConfig(agentInfo.id), canaryToken, jobDir, keysPath);
+  const containerEnv = { ...buildContainerEnv(job, agentInfo, loadAgentConfig(agentInfo.id), canaryToken, jobDir, keysPath), ...hireEnv(state, agentInfo, job) };
   for (const [k, v] of Object.entries(containerEnv)) {
     if (v !== undefined && v !== '') env[k] = String(v);
   }
@@ -25790,7 +25798,7 @@ async function runGuidedSetupCli() {
 if (process.env.NODE_ENV !== 'test') require('./signer/sdk-closed').closeSdkSigning(); // this is the program, and no test that only reads this file
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { dropOldLogs, isRefundOver, refundsRejectRefusal, helpersOf, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, refundAlreadySettled, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { hireEnv, dropOldLogs, isRefundOver, refundsRejectRefusal, helpersOf, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, refundAlreadySettled, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.

@@ -694,11 +694,12 @@ async function leaveSealed(agent) {
 }
 
 let _hireVrsc = null; // what this hire has paid, as this worker found it
+let _hireTokens = Number(process.env.J41_HIRE_TOKENS) || null; // for how many tokens its offer says that the price is
 /** The tokens that a payment for more work buys, by its amount: this worker knows its model and the rate. */
 function tokensPaidFor(amount) {
   const { tokensForMore } = require('./token-budget.js');
   const { resolveLLMConfig } = require('./executors/local-llm.js');
-  return tokensForMore({ model: resolveLLMConfig().model, amountVrsc: Number(amount), hireVrsc: _hireVrsc });
+  return tokensForMore({ model: resolveLLMConfig().model, amountVrsc: Number(amount), hireVrsc: _hireVrsc, hireTokens: _hireTokens, markupPercent: _agentMarkup });
 }
 
 /** More money that the buyer paid, each once: also what an earlier worker of this round heard of. */
@@ -1154,7 +1155,8 @@ async function main() {
     agent.authenticate = () => untilSigned(signIn);
   }
   if (agent.isSealed) {
-    const { disputePolicy, agentMarkup, reworks, by, flagged, check } = agent.hire;
+    const { disputePolicy, agentMarkup, tokens, reworks, by, flagged, check } = agent.hire;
+    _hireTokens = tokens ?? null;
     _disputePolicy = disputePolicy;
     _agentMarkup = agentMarkup ?? 0;
     _reworksDone = Math.max(0, (reworks || 0) - (by === 'rework' ? 1 : 0)); // `reworks` has the one of this round already
@@ -1665,7 +1667,7 @@ async function askForExtension(job, agent, executor, usage, budget) {
   const additionalTokens = Math.max(budget - usage.totalTokens, Math.floor(budget * 0.5) + Math.max(0, usage.totalTokens - budget));
   const pct = budget > 0 ? Math.round((usage.totalTokens / budget) * 100) : 0;
 
-  const pricing = priceExtension({ model, usage, additionalTokens, markupPercent: _agentMarkup, hireVrsc: job.amount });
+  const pricing = priceExtension({ model, usage, additionalTokens, markupPercent: _agentMarkup, hireVrsc: job.amount, hireTokens: _hireTokens });
   if (!pricing || pricing.amountVrsc == null) {
     console.error('[BUDGET] Cannot price extension — no VRSC/USD rate available. ' +
       'Set [budget].vrsc_usd_rate in config.toml. Not auto-requesting money; ' +
@@ -1871,7 +1873,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     try {
       const { resolveLLMConfig } = require('./executors/local-llm.js');
       const model = resolveLLMConfig().model;
-      const { tokens, basis } = initialTokenBudget({ model, amountVrsc: job.amount });
+      const { tokens, basis } = initialTokenBudget({ model, amountVrsc: job.amount, hireTokens: _hireTokens });
       executor.setBudget(tokens, BUDGET_WARNING_PERCENT, onBudgetWarning);
       console.log(`[BUDGET] Initial token budget: ${tokens} tokens (${basis}, model=${model || 'n/a'})`);
     } catch (e) {
@@ -3105,7 +3107,7 @@ async function waitForPostDelivery(job, agent, keys, fullJob, executor, soulProm
       // The work again has the room that the work had, unless the seller's listing of before names a share of the price for it.
       const { reworkBudget } = require('./token-budget.js');
       const { resolveLLMConfig } = require('./executors/local-llm.js');
-      const { tokens: tokenBudget, basis } = reworkBudget({ model: resolveLLMConfig().model, amountVrsc: fullJob.amount, percent: _disputePolicy?.reworkBudgetPercent });
+      const { tokens: tokenBudget, basis } = reworkBudget({ model: resolveLLMConfig().model, amountVrsc: fullJob.amount, percent: _disputePolicy?.reworkBudgetPercent, hireTokens: _hireTokens });
       console.log(`  Rework budget basis: ${basis}`);
 
       // A container respawned post-delivery (dispute reconnect) skipped

@@ -37,6 +37,8 @@ const { mintApiKey } = require('../src/api-key-manager.js');
 const { calculateCost, createSessionIfAbsent, readSession } = require('../src/session-allowance.js');
 const { satsOf } = require('../src/dataset-price.js');
 const { handleProxyRequest } = require('../src/proxy-handler.js');
+const limitsUsed = require('../src/proxy-limits.js');
+const { limitsHeld } = limitsUsed;
 const inflight = require('../src/proxy-inflight.js');
 
 const MODEL = 'gpt-4';
@@ -749,6 +751,66 @@ test('D4: the forwarded body asks the upstream for no more than the cap that was
   const fwd = JSON.parse(lastUpstreamBody);
   assert.equal(fwd.max_tokens, 200000, 'J41_PROXY_MAX_OUTPUT_TOKENS_CAP');
   assert.equal(fwd.max_completion_tokens, 200000);
+});
+
+// ── what a buyer may use at a time: as the listing says, and no number of ours ──
+
+/** Calls for one buyer of a seller whose listing is an offer with these limits. The settings of this computer (2 at once, 200,000 tokens) are none for it. */
+function offerCalls(name, config, vrsc = 1000) {
+  inflight._reset();
+  limitsUsed._reset();
+  upstreamMode = 'json';
+  const agentId = `agent-${name}`;
+  const { key } = mintApiKey(agentId, `iBuyer-${name}`);
+  creditDeposit(agentId, `iBuyer-${name}`, vrsc);
+  return { agentId, call: (body = {}) => runProxy(agentId, key, { model: MODEL, max_tokens: 50, messages: [], ...body }, undefined, { isOffer: true, ...config }) };
+}
+
+test('an offer that names no limit: many calls at once and a long answer go through', async () => {
+  const { call } = offerCalls('no-limit', {});
+  const all = await Promise.all(Array.from({ length: 40 }, () => call()));
+  assert.deepEqual([...new Set(all.map((r) => r.statusCode))], [200]);
+  assert.equal((await call({ max_tokens: 900000 })).statusCode, 200);
+  assert.equal(JSON.parse(lastUpstreamBody).max_tokens, 900000);
+});
+
+test('an answer longer than the hire can pay is refused, however long it is, and nothing is held for it', async () => {
+  const { agentId, call } = offerCalls('absurd', {}, 1);
+  const before = getBalance(agentId);
+  for (const most of [1e12, 1e300]) {
+    lastUpstreamBody = null;
+    const r = await call({ max_tokens: most });
+    assert.deepEqual([r.statusCode >= 400 && r.statusCode < 500, lastUpstreamBody, getBalance(agentId)], [true, null, before], r.body);
+  }
+});
+
+test('an offer that names limits: calls and tokens a minute, calls at once and tokens in an answer are kept to', async () => {
+  const calls = offerCalls('per-minute', { rateLimits: { requestsPerMinute: 2 } });
+  assert.deepEqual([(await calls.call()).statusCode, (await calls.call()).statusCode], [200, 200]);
+  const over = await calls.call();
+  assert.deepEqual([over.statusCode, JSON.parse(over.body).limit, over.headers['X-J41-RateLimit-Limit'], Number(over.headers['Retry-After']) > 50], [429, 'requestsPerMinute', '2', true]);
+
+  for (const stream of [false, true]) {
+    const tokens = offerCalls(`tokens-${stream}`, { rateLimits: { tokensPerMinute: 30 } });
+    upstreamMode = stream ? 'stream-with-usage' : 'json';
+    assert.equal((await tokens.call({ stream })).statusCode, 200); // 10 and 20
+    assert.deepEqual([JSON.parse((await tokens.call({ stream })).body).limit], ['tokensPerMinute'], String(stream));
+  }
+
+  const once = offerCalls('at-once', { rateLimits: { atOnce: 3 } });
+  const got = await Promise.all(Array.from({ length: 5 }, () => once.call()));
+  assert.deepEqual(got.map((r) => r.statusCode).sort(), [200, 200, 200, 429, 429]);
+
+  const answer = offerCalls('answer', { rateLimits: { tokensPerAnswer: 700 } });
+  await answer.call({ max_tokens: 5000 });
+  assert.equal(JSON.parse(lastUpstreamBody).max_tokens, 700);
+});
+
+test('a hire keeps the limits that its own offer had, whatever the listing says by now', async () => {
+  const asked = [];
+  const { agentId, call } = offerCalls('its-day', { rateLimits: { tokensPerAnswer: 10 }, limitsOf: (jobId) => { asked.push(jobId); return limitsHeld({ said: { tokensPerAnswer: 800 }, isOffer: true }); } });
+  await call({ max_tokens: 5000 });
+  assert.deepEqual([JSON.parse(lastUpstreamBody).max_tokens, asked], [800, [windows.get(agentId).jobId]]);
 });
 
 test('D9: after three upstream timeouts the buyer is cooled off that seller (429, not forwarded); another buyer is not', async () => {

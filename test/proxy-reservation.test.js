@@ -4,20 +4,25 @@ const assert = require('node:assert/strict');
 const { worstCaseOutputTokens, reservedInputTokens, boundForwardedOutput } = require('../src/proxy-handler');
 
 // D4 (payment-gaming review 2026-12-04): the reservation must cover what the upstream may serve.
-const cfg = { proxy: { estimated_input_tokens: 500, estimated_output_tokens: 2000, max_output_tokens_cap: 100000 } };
+const cfg = { proxy: { estimated_input_tokens: 500, estimated_output_tokens: 2000 } };
+const MOST = 100000; // tokens in one answer, as the listing says
 
 test('max_completion_tokens is reserved, not just max_tokens', () => {
-  assert.equal(worstCaseOutputTokens({ max_tokens: 32, max_completion_tokens: 90000 }, cfg), 90000);
-  assert.equal(worstCaseOutputTokens({ max_completion_tokens: 500000 }, cfg), 100000);
+  assert.equal(worstCaseOutputTokens({ max_tokens: 32, max_completion_tokens: 90000 }, cfg, MOST), 90000);
+  assert.equal(worstCaseOutputTokens({ max_completion_tokens: 500000 }, cfg, MOST), 100000);
+  assert.equal(worstCaseOutputTokens({ max_completion_tokens: 500000 }, cfg), 500000, 'the listing names none, so there is none');
   assert.equal(worstCaseOutputTokens({}, cfg), 2000);
 });
 
 test('the forwarded body cannot ask the upstream for more than was reserved', () => {
   const body = { max_tokens: 32, max_completion_tokens: 500000 };
-  boundForwardedOutput(body, cfg);
+  boundForwardedOutput(body, MOST);
   assert.equal(body.max_tokens, 100000);
   assert.equal(body.max_completion_tokens, 100000);
-  assert.equal(worstCaseOutputTokens(body, cfg), 100000);
+  assert.equal(worstCaseOutputTokens(body, cfg, MOST), 100000);
+  const free = { max_tokens: 500000 };
+  boundForwardedOutput(free);
+  assert.equal(free.max_tokens, 500000);
 });
 
 test('input reservation scales with the prompt (≥ 1 token per 3 bytes)', () => {

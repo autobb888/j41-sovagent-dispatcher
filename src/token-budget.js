@@ -231,8 +231,10 @@ function vrscToUsd(amountVrsc, env = process.env) {
  * budget applies, so a job can never run unmetered (audit fix #2). An unknown
  * model isn't priced as the most expensive one: that made a hire of 0.05 a
  * 1200-token budget (2.40.0). It is only the floor for a large payment.
+ * `hireTokens`: the number that the hire's offer promises for its price. Then that is it, and nothing here is reckoned.
  */
-function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.env) {
+function initialTokenBudget({ model, amountVrsc, spendFraction, hireTokens = null }, env = process.env) {
+  if (hireTokens > 0) return { tokens: hireTokens, basis: 'offer' };
   const fullFallback = Math.max(
     parseInt(env.J41_FALLBACK_TOKEN_BUDGET) || DEFAULT_FALLBACK_TOKEN_BUDGET,
     MIN_TOKEN_BUDGET
@@ -275,12 +277,16 @@ function initialTokenBudget({ model, amountVrsc, spendFraction }, env = process.
   };
 }
 
+const percentIn = (percent) => Math.min(Math.max(parseFloat(percent) || 0, 0), MAX_MARKUP_PERCENT);
+/** The hire's price once more, with the seller's percent for more time on top: as the website reckons it. */
+const priceWithMore = (hireVrsc, percent) => parseFloat(hireVrsc) * (1 + percentIn(percent) / 100);
+
 /**
  * What a rework may use: as much as the hire had for its price, for it is the same work again. `percent`: the share of the price that a
  * listing of before names for it. There is no share of ours.
  */
-function reworkBudget({ model, amountVrsc, percent = null }, env = process.env) {
-  if (percent == null) return initialTokenBudget({ model, amountVrsc }, env);
+function reworkBudget({ model, amountVrsc, percent = null, hireTokens = null }, env = process.env) {
+  if (percent == null || hireTokens > 0) return initialTokenBudget({ model, amountVrsc, hireTokens }, env);
   return initialTokenBudget({ model, amountVrsc: (percent / 100) * amountVrsc, spendFraction: 1 }, env); // the share is the seller's own, so nothing is taken off it
 }
 
@@ -288,10 +294,12 @@ function reworkBudget({ model, amountVrsc, percent = null }, env = process.env) 
  * How many tokens a payment for more work buys, where no request of this sovagent's own says a number. Who pays may write any
  * number beside it, so the amount decides: what a hire of that amount gets, and never more for each coin than this hire got. Without
  * the second, a small payment would buy the whole fallback budget once more wherever nothing can be priced.
+ * Where the offer names a number for the price, each new token costs what the first ones did, and the seller's percent on top.
  */
-function tokensForMore({ model, amountVrsc, hireVrsc }, env = process.env) {
+function tokensForMore({ model, amountVrsc, hireVrsc, hireTokens = null, markupPercent = 0 }, env = process.env) {
   const vrsc = parseFloat(amountVrsc);
   if (!Number.isFinite(vrsc) || vrsc <= 0) return 0;
+  if (hireTokens > 0 && parseFloat(hireVrsc) > 0) return Math.floor(round6(hireTokens * vrsc / priceWithMore(hireVrsc, markupPercent)));
   const alone = initialTokenBudget({ model, amountVrsc: vrsc }, env).tokens;
   const paid = parseFloat(hireVrsc);
   if (!Number.isFinite(paid) || paid <= 0) return alone;
@@ -311,11 +319,16 @@ function tokensForMore({ model, amountVrsc, hireVrsc }, env = process.env) {
  * the hire paid) the buyer pays for each new token what the hire paid for each of
  * its first ones.
  */
-function priceExtension({ model, usage, additionalTokens, markupPercent, hireVrsc }, env = process.env) {
+function priceExtension({ model, usage, additionalTokens, markupPercent, hireVrsc, hireTokens = null }, env = process.env) {
   const tokens = parseInt(additionalTokens);
   if (!Number.isFinite(tokens) || tokens <= 0) return null;
+  if (hireTokens > 0 && parseFloat(hireVrsc) > 0) { // the offer's own price for each token: no rate of a coin is needed
+    const vrsc = Math.max(round6(priceWithMore(hireVrsc, markupPercent) * tokens / hireTokens), MIN_EXTENSION_VRSC);
+    const rate = getVrscUsdRate(env);
+    return { amountUsd: rate ? vrsc * rate.rate : null, amountVrsc: vrsc, model: String(model), assumedModel: false, basis: 'offer', inputShare: null, markupPercent: percentIn(markupPercent) };
+  }
 
-  const markup = Math.min(Math.max(parseFloat(markupPercent) || 0, 0), MAX_MARKUP_PERCENT);
+  const markup = percentIn(markupPercent);
 
   // Observed ratio; before any usage exists, assume an even split.
   const pt = usage?.promptTokens || 0;

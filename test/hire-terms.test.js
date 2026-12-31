@@ -9,7 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { silent } = require('../src/junction41-rules');
-const { keepPolicyBefore, leastForOwn, policyOf, shareToGive, termsOfHire } = require('../src/hire-terms');
+const { keepPolicyBefore, leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire } = require('../src/hire-terms');
 const { keepBuyer } = require('../src/refund-payee');
 const { partyOf } = require('../src/job-parties');
 const { textAdditions } = require('../src/onchain-listing');
@@ -232,4 +232,41 @@ test('a dispatcher that runs writes the offers of a seller anew after 150 update
   const wait = setInterval(() => chain.mine(), 50);
   try { await quiet(() => cli.renewOffers(state)); } finally { clearInterval(wait); }
   assert.deepEqual([chain.sent.length, chain.content().updates, Object.keys(chain.offers())], [1, 1, ['code-review']]);
+});
+
+test('for how many tokens a hire is, its own offer says: as many for the price, more for who pays more, and no number of ours where it says none', (t) => {
+  const dir = folder(t);
+  const [{ currency, amount }] = REVIEW.price;
+  const of = (offer, more) => { const job = hireOf(offer, { currency, ...more }); return termsOfHire({ dir, jobId: job.id, job, markup: 9 }).tokens; };
+  const says = offerWith(null, { agent: { ...REVIEW.agent, tokens: 30_000 } });
+  assert.deepEqual([of(says, { amount: Number(amount) }), of(says, { amount: 3 * amount }), of(says, { amount: 0 })], [30_000, 90_000, 30_000], 'never less than what is promised');
+  assert.equal(of(offerWith(null)), null);
+  // The text isn't there, only what Junction41 says of the hire.
+  const bare = newJob({ buyer, terms: { form: 'offer', tokens: 7000 }, currency, amount: 2, pricing: { servicePrice: 1, currency } });
+  assert.equal(termsOfHire({ dir, jobId: bare.id, job: bare }).tokens, 14_000);
+  assert.equal(termsOfHire({ dir, jobId: 'job-8', job: { id: 'job-8', amount: 1, terms: { ruleVersion: '0', tokens: null } }, policy: OLD }).tokens, null, 'a listing of before');
+  // The seller says another number now: the hire keeps the one of its day, from the note of its order.
+  const job = hireOf(says, { currency, amount: Number(amount) });
+  keepBuyer(dir, job);
+  assert.equal(termsOfHire({ dir, jobId: job.id, job: { ...job, terms: { ...job.terms, tokens: 5 } } }).tokens, 30_000);
+});
+
+test('a worker of a readable hire is told that number before its first call of the model, whichever way it runs', () => {
+  const { hireEnv } = require('../src/cli.js');
+  const [{ currency, amount }] = REVIEW.price;
+  const envOf = (offer) => hireEnv({}, { id: 'seller' }, hireOf(offer, { currency, amount: Number(amount) }));
+  assert.deepEqual([envOf(offerWith(null, { agent: { ...REVIEW.agent, tokens: 30_000 } })), envOf(offerWith(null))], [{ J41_HIRE_TOKENS: '30000' }, {}]);
+  const cli = require('./helpers/cli-source').cliSource();
+  assert.equal(cli.match(/buildContainerEnv\(job, agentInfo[^\n]*\n?[^\n]*hireEnv\(state, agentInfo, job\)/g).length, 2, 'in a container and beside this program');
+});
+
+test('the limits of a model: a hire has the ones of the offer that was ordered, and an offer without any has none', (t) => {
+  const dir = folder(t);
+  const { agent, ...rest } = REVIEW;
+  const model = (limits) => ({ ...rest, model: { models: [{ model: 'm', in: '1', out: '2' }], currency: REVIEW.price[0].currency, ...(limits && { limits }) } });
+  for (const [id, limits] of [['m-1', { atOnce: 3 }], ['m-2', undefined]]) {
+    keepBuyer(dir, hireOf(model(limits), { id }));
+    assert.deepEqual(limitsOfHire(dir, id), limits ?? {}, id);
+  }
+  assert.deepEqual([limitsOfHire(dir, 'm-3'), limitsOfHire(dir, undefined), limitsOfHire(dir, '../x')], [undefined, undefined, undefined], 'then the listing says it');
 });

@@ -2,12 +2,9 @@
 /**
  * Per-(agent,buyer) in-flight concurrency cap for the proxy hot path (audit H3).
  *
- * The worst-case credit reservation (reserve the max the request could consume)
- * only protects a SINGLE request: N concurrent requests each pass the balance
- * check against the *current* balance, so without a concurrency bound a buyer
- * could fan out many requests that collectively over-commit a thin balance and
- * settle deeply negative (the seller eats the overage). This module caps how
- * many requests a buyer may have in flight against a given seller at once.
+ * How many requests a buyer may have in flight against a given seller at once,
+ * where the seller's listing says a number (proxy-limits.js). Where it says none,
+ * they are only counted.
  *
  * Keyed by `agentId\0buyerVerusId` so a buyer's concurrency to one seller can't
  * influence another seller. In-memory only — reset on process restart is
@@ -26,12 +23,12 @@ function _key(agentId, buyerVerusId) {
  * Try to reserve an in-flight slot for (agentId, buyerVerusId).
  * @param {string} agentId
  * @param {string} buyerVerusId
- * @param {number} cap - Max concurrent in-flight requests for this buyer.
+ * @param {number|null} cap - Max concurrent in-flight requests for this buyer. null: no limit.
  * @returns {boolean} true if a slot was granted (caller MUST release in finally);
  *                    false if the cap is already reached (caller returns 429).
  */
 function acquire(agentId, buyerVerusId, cap) {
-  const limit = Number.isFinite(cap) && cap >= 1 ? Math.floor(cap) : 1;
+  const limit = cap === null ? Infinity : Number.isFinite(cap) && cap >= 1 ? Math.floor(cap) : 1;
   const k = _key(agentId, buyerVerusId);
   const cur = _counts.get(k) || 0;
   if (cur >= limit) return false;

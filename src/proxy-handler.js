@@ -9,6 +9,7 @@ const dns = require('dns').promises;
 const net = require('net');
 const { findKeyOwner, recordUsage } = require('./api-key-manager');
 const { acquire: acquireInflight, release: releaseInflight } = require('./proxy-inflight.js');
+const { limitsHeld, noteTokens, overLimit } = require('./proxy-limits');
 const { loadDispatcherConfig } = require('./config-loader.js');
 const { networkCurrency } = require('./wallet.js');
 const { completionText, settleTokenCounts } = require('./proxy-settle');
@@ -35,25 +36,21 @@ const {
  *
  * The buyer must have balance covering the MAX they could consume, not a flat
  * 2000-token estimate. We take the larger of the configured output estimate and
- * the request's declared max_tokens, then bound a malicious huge max_tokens at
- * proxy.max_output_tokens_cap so it can't be used to demand an absurd
- * reservation (DoS) — the actual settle refunds back down to real usage anyway.
+ * the request's declared max_tokens, bounded by `most`, the tokens in one answer that the seller promises
+ * (proxy-limits.js; null: no limit). A request that asks for more than its hire has left is refused.
  *
  * @returns {number} output-token count to reserve against.
  */
-function worstCaseOutputTokens(parsedBody, cfg) {
+function worstCaseOutputTokens(parsedBody, cfg, most = null) {
   const estOut = cfg.proxy.estimated_output_tokens;
-  const cap = Number.isFinite(cfg.proxy.max_output_tokens_cap) && cfg.proxy.max_output_tokens_cap > 0
-    ? cfg.proxy.max_output_tokens_cap
-    : 200000;
   // D4 (payment-gaming review 2026-12-04): OpenAI-style upstreams honor
   // max_completion_tokens as well as max_tokens; reserving on max_tokens alone let a
   // buyer reserve 32 tokens and be served 200k. Take the larger declared value.
   const raw = declaredOutputTokens(parsedBody);
   // No / invalid limit declared → fall back to the flat estimate (the buyer
-  // didn't ask for more than the default). A declared value is bounded by cap.
+  // didn't ask for more than the default). A declared value is bounded.
   if (!Number.isFinite(raw) || raw <= 0) return estOut;
-  return Math.max(estOut, Math.min(raw, cap));
+  return Math.max(estOut, Math.min(raw, most ?? Infinity));
 }
 
 function endSessionError(res, releaseOnce, code, extra) {
@@ -119,12 +116,9 @@ function reservedInputTokens(bodyText, cfg) {
  * carry the capped value, so the upstream cannot produce more than the buyer paid to
  * reserve. Mutates parsedBody (it is re-serialized as the forwarded body).
  */
-function boundForwardedOutput(parsedBody, cfg) {
-  const cap = Number.isFinite(cfg.proxy.max_output_tokens_cap) && cfg.proxy.max_output_tokens_cap > 0
-    ? cfg.proxy.max_output_tokens_cap
-    : 200000;
+function boundForwardedOutput(parsedBody, most = null) {
   const declared = declaredOutputTokens(parsedBody);
-  const bound = Number.isFinite(declared) ? Math.min(declared, cap) : null;
+  const bound = Number.isFinite(declared) ? Math.min(declared, most ?? Infinity) : null;
   if (bound !== null) {
     parsedBody.max_tokens = bound;
     if (parsedBody.max_completion_tokens !== undefined) parsedBody.max_completion_tokens = bound;
@@ -555,7 +549,8 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     res.end(JSON.stringify({ error: 'n must be 1: one completion per request' }));
     return;
   }
-  boundForwardedOutput(parsedBody, cfg);
+  const limits = config.limitsOf?.(jobIdRaw) ?? limitsHeld({ said: config.rateLimits, isOffer: config.isOffer, proxy: cfg.proxy });
+  boundForwardedOutput(parsedBody, limits.tokensPerAnswer);
 
   // Reject unpriced models up front. calculateCost returns 0 for unknown models, which would
   // let requests through for free — the seller explicitly declared which models they serve by
@@ -572,18 +567,16 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     return;
   }
 
-  // Per-(agent,buyer) rate limit. Token bucket keyed by agentId+buyerVerusId so
-  // a buyer's traffic to one seller can't influence/evict another seller's bucket.
+  // What the seller promises in the listing, for each buyer and each seller by itself.
   {
-    const { checkRate } = require('./proxy-rate-limiter.js');
-    const rate = checkRate(agentId, record.buyerVerusId, cfg.proxy);
-    if (!rate.allowed) {
+    const over = overLimit(agentId, record.buyerVerusId, limits);
+    if (over) {
       res.writeHead(429, {
         'Content-Type': 'application/json',
-        'Retry-After': String(rate.retryAfterSec),
-        'X-J41-RateLimit-Limit': String(cfg.proxy.rate_limit_rps),
+        'Retry-After': String(over.retryAfterSec),
+        'X-J41-RateLimit-Limit': String(over.most),
       });
-      res.end(JSON.stringify({ error: 'Rate limit exceeded', retryAfter: rate.retryAfterSec }));
+      res.end(JSON.stringify({ error: 'Rate limit exceeded', limit: over.limit, most: over.most, retryAfter: over.retryAfterSec }));
       return;
     }
   }
@@ -614,12 +607,9 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     }
   }
 
-  // Per-buyer in-flight concurrency cap (audit H3). The worst-case reservation
-  // below only protects a SINGLE request; without a concurrency bound N parallel
-  // requests each pass the balance check against the current balance and can
-  // collectively over-commit, settling deeply negative. Acquire a slot now and
-  // release it on EVERY terminal path via releaseOnce().
-  const inflightCap = cfg.proxy.max_inflight_per_buyer;
+  // So many calls at once as the listing says. What they cost is held against the hire's own sum for each one by itself, so many at once can't
+  // spend more than was paid. A slot is taken now and given back on EVERY way out, by releaseOnce().
+  const inflightCap = limits.atOnce;
   if (!acquireInflight(agentId, record.buyerVerusId, inflightCap)) {
     res.writeHead(429, {
       'Content-Type': 'application/json',
@@ -651,7 +641,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   // until settle. There is no buyer balance and no deposit top-up.
   const estimatedInput = reservedInputTokens(body, cfg); // D4: scales with the prompt
   const estimatedOutput = cfg.proxy.estimated_output_tokens;
-  const reserveOutput = worstCaseOutputTokens(parsedBody, cfg);
+  const reserveOutput = worstCaseOutputTokens(parsedBody, cfg, limits.tokensPerAnswer);
   const jobIdCheck = assertSessionJobId(typeof jobIdRaw === 'string' ? jobIdRaw : '');
   if (!jobIdCheck.ok) {
     endSessionError(res, releaseOnce, 'SESSION_JOB_ID', {});
@@ -1033,6 +1023,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
           jobAmountSats: jobAmountHeld,
         });
         recordUsage(agentId, key, inputTok, outputTok);
+        noteTokens(agentId, record.buyerVerusId, inputTok + outputTok);
         releaseOnce();
         const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
         const left = spent.remainingSats == null ? '—' : (spent.remainingSats / 1e8).toFixed(4);
@@ -1129,6 +1120,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
           jobAmountSats: jobAmountHeld,
         });
         recordUsage(agentId, key, inputTok, outputTok);
+        noteTokens(agentId, record.buyerVerusId, inputTok + outputTok);
         releaseOnce();
 
         const remainingNow = remainingHeader(settled.remainingSats);
