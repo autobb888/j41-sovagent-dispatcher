@@ -1,0 +1,101 @@
+'use strict';
+/** A computer that somebody rents in a sealed hire, with the buyer's own commands: the way in, more time, and the end (helpers/sealed-way-cli.js). */
+process.env.NODE_ENV = 'test';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createComputerScene } = require('./helpers/sealed-computer-scene');
+const { createWayCli } = require('./helpers/sealed-way-cli');
+
+const scene = (t, o, more) => createWayCli(t, () => createComputerScene(t, o), { kind: 'compute', ...more });
+const HOUR = 3_600_000;
+const seen = (x) => x.j41.seen.join('\n');
+
+test('the way in comes out of the seller\'s message: a command that works as it is, and two files that nobody else here can read', async (t) => {
+  const x = await scene(t);
+  const hired = await x.has({ note: 'For a day of rendering.' });
+  assert.equal(hired.job.status, 'delivered');
+  const { status, out, stderr } = await x.run(['rental-access', 'one', hired.job.id]);
+  assert.deepEqual([status, out.code, out.sealed], [0, 'RENTAL_ACCESS', true], JSON.stringify(out) + stderr);
+  const { keyFile, hostFile, command, host, port, user, fingerprint } = x.s.files(hired, (await x.s.told(hired)).at(-1));
+  assert.deepEqual([out.command, out.host, out.port, out.user, out.fingerprint], [command, host, port, user, fingerprint]);
+  assert.match(out.command, /^ssh -F none /);
+  for (const { name, text } of [keyFile, hostFile]) {
+    const file = path.join(out.folder, name);
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  }
+  assert.deepEqual([out.files, fs.statSync(out.folder).mode & 0o777], [[keyFile.name, hostFile.name], 0o700]);
+  assert.ok(!JSON.stringify(out).includes(keyFile.text.split('\n')[1]), 'the key is only in its file');
+
+  const mine = path.join(x.root, 'my computer');
+  const shown = await x.run(['rental-access', 'one', hired.job.id, '--out', mine], { typed: '' });
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.ok(shown.stdout.includes(`cd '${mine}' && ${command}`), shown.stdout);
+  assert.deepEqual(fs.readdirSync(mine).sort(), [keyFile.name, hostFile.name].sort());
+  for (const word of ['rendering', user, keyFile.text.split('\n')[1]]) assert.ok(!seen(x).includes(word), word);
+});
+
+test('before it is there, and once the hire is over, that is said in a sentence and no file is written', async (t) => {
+  const x = await scene(t);
+  const hired = await x.s.taken();
+  const early = await x.run(['rental-access', 'one', hired.job.id]);
+  assert.deepEqual([early.status, early.out.code, early.out.retryable], [1, 'WAY_IN_NONE', true], JSON.stringify(early.out));
+  x.j41.pay(hired.job.id);
+  await x.s.until(() => hired.job.status === 'delivered');
+  assert.equal((await x.run(['complete', 'one', hired.job.id])).out.status, 'completed');
+  const late = await x.run(['rental-access', 'one', hired.job.id]);
+  assert.deepEqual([late.status, late.out.code], [1, 'WAY_IN_OVER']);
+  assert.equal(fs.existsSync(path.join(x.agentDir, 'computers')), false);
+});
+
+test('through Junction41\'s relay the port is the one of now, and a computer that is reached in another way than before is named', async (t) => {
+  const x = await scene(t, { relay: true });
+  let port = 40100;
+  x.front = ({ at }) => (at.endsWith('/compute-edge/attach') ? port ? { status: 200, body: { host: 'edge.example.com', port, dial: `tcp://edge.example.com:${port}`, token: 'ab'.repeat(32) } } : { status: 409, code: 'COMPUTE_EDGE_NOT_OPEN' } : undefined);
+  const hired = await x.has();
+  const first = (await x.run(['rental-access', 'one', hired.job.id])).out;
+  assert.deepEqual([first.host, first.port, first.relay, first.changed], ['edge.example.com', 40100, true, false], JSON.stringify(first));
+  port = 40101;
+  assert.deepEqual((({ port: p, changed }) => [p, changed])((await x.run(['rental-access', 'one', hired.job.id])).out), [40101, false], 'another port is the same computer');
+  port = null;
+  const away = (await x.run(['rental-access', 'one', hired.job.id])).out;
+  assert.deepEqual([away.code, away.retryable], ['WAY_IN_AWAY', true]);
+  await x.s.relayed(false);
+  await x.s.look(hired);
+  assert.equal((await x.s.told(hired)).length, 2);
+  const now = (await x.run(['rental-access', 'one', hired.job.id])).out;
+  assert.deepEqual([now.relay, now.changed, now.host === 'edge.example.com'], [false, true, false]);
+  assert.equal((await x.run(['rental-access', 'one', hired.job.id])).out.changed, false, 'said once');
+});
+
+test('more time is asked for and paid while the computer runs, which Junction41 calls delivered: its end moves', async (t) => {
+  const x = await scene(t);
+  const hired = await x.has();
+  assert.equal(hired.job.status, 'delivered');
+  const until = x.s.lease(hired).expiresAt;
+  const stop = x.selling();
+  const { status, out } = await x.run(['extend', 'one', hired.job.id, '--amount', '0.5', '--reason', 'It renders still.']);
+  assert.deepEqual([status, out.code, out.paid, out.gpu, x.broadcasts.length], [0, 'EXTENDED', true, true, 1], JSON.stringify(out));
+  x.s.paid(hired, hired.job.extensions.at(-1));
+  await x.goes(() => x.s.lease(hired).expiresAt > until);
+  stop();
+  assert.ok(Math.abs(x.s.lease(hired).expiresAt - until - 2 * HOUR) < 60_000);
+  assert.equal(x.s.docker.containers.length, 1, 'the same computer');
+  assert.ok(!seen(x).includes('It renders still'));
+});
+
+test('a yes ends the rent at once, also with time left: that is said before, and that nobody has to. The seller\'s program takes the computer away', async (t) => {
+  const x = await scene(t);
+  const hired = await x.has();
+  const no = await x.run(['complete', 'one', hired.job.id], { typed: 'n\n' });
+  assert.match(no.stdout, /ends? .*at once/i);
+  assert.match(no.stdout, /by itself/);
+  assert.doesNotMatch(no.stdout, /Confirm that job/);
+  assert.equal(hired.job.status, 'delivered');
+  const { out } = await x.run(['complete', 'one', hired.job.id]);
+  assert.deepEqual([out.status, hired.job.status], ['completed', 'completed'], JSON.stringify(out));
+  assert.deepEqual(x.s.docker.containers.map((c) => c.isRemoved), [false], 'the seller has heard nothing yet');
+  await x.goes(() => x.s.docker.containers.every((c) => c.isRemoved));
+});

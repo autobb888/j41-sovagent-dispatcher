@@ -1,0 +1,68 @@
+'use strict';
+/**
+ * The way into a rented computer, for whoever rents it.
+ *
+ * The key they come with is made for this one hire, from its secrets, and stands in the order. The seller answers with the way in: a sealed message with the address, the name and the
+ * key that the computer shows. The last one of these counts. Junction41 can read none of it. Where the way goes through its relay it says the port, and `ssh` refuses a computer that
+ * shows another key, whoever is between.
+ */
+const { extraKey, orderText, readAccess, sshFiles, sshLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { ed25519 } = require('@noble/curves/ed25519');
+const fs = require('node:fs');
+const path = require('node:path');
+const { makeFolder, replace } = require('../disk-files');
+const { HireError } = require('./errors');
+const { OVER } = require('./steps');
+
+const AGAIN_MS = 10_000;
+
+/** What `sealed.order` needs for the order of a computer, with the buyer's words. The seed of the key stays with the hire: once the seller has answered it can't be made again. */
+const computerOrder = (note) => ({
+  kind: 'computer',
+  text: ({ jobSecret }) => orderText('computer', { note, ssh: sshLine(ed25519.getPublicKey(extraKey(jobSecret, 'ssh'))) }),
+  keepToo: ({ jobSecret }) => ({ sshSeed: Buffer.from(extraKey(jobSecret, 'ssh')).toString('hex') }),
+});
+
+/** A message that says how the computer is reached is kept in the hire: Junction41 deletes the messages some time after the end. Gives 'first', 'other' or null, where nothing is new. */
+const noteWayIn = (hire, { no, text }) => hire.change((kept) => {
+  const was = kept.wayIn;
+  if (was && was.no >= no) return null;
+  kept.wayIn = { ...was, no, text };
+  return !was ? 'first' : was.text === text ? null : 'other';
+});
+
+/**
+ * @param {object} o
+ * @param {object} o.orders - buyer-order.js
+ * @param {object} o.reading - buyer-read.js
+ * @param {() => object} o.client
+ */
+function createWayIn({ orders, reading, client }) {
+  /**
+   * The computer of this hire as it is reached now: what sshFiles of the SDK gives, and `isOther`: it is reached in another way than when somebody asked here before. Asked anew each
+   * time, because the relay gives another port whenever the seller's program connects.
+   */
+  return async function wayIn(hire) {
+    if (hire.kind !== 'computer') throw new HireError('WAY_IN_KIND');
+    const job = await orders.view(hire);
+    if (OVER.has(job.status)) throw new HireError('WAY_IN_OVER');
+    const stopped = await reading.catchUp(hire, job);
+    const { wayIn: is, sshSeed } = hire.kept();
+    if (!is) throw stopped ? new HireError(stopped) : new HireError('WAY_IN_NONE', { laterMs: AGAIN_MS });
+    const access = readAccess(is.text);
+    const relay = access.at === 'relay' ? await client().getComputerRelay(hire.jobId) : undefined;
+    if (relay === null) throw new HireError('WAY_IN_AWAY', { laterMs: AGAIN_MS });
+    const files = sshFiles({ secret: new Uint8Array(Buffer.from(sshSeed, 'hex')), ref: hire.ref, access, ...(relay && { relay }) });
+    await hire.change((kept) => { kept.wayIn.shown = is.text; });
+    return { ...files, isRelayed: Boolean(relay), isOther: Boolean(is.shown) && is.shown !== is.text };
+  };
+}
+
+/** Writes the two files that `ssh` needs, so that nobody else on this computer can read them. */
+function saveWayIn(folder, { keyFile, hostFile }) {
+  makeFolder(folder);
+  for (const { name, text } of [keyFile, hostFile]) replace(path.join(folder, name), text);
+  return fs.realpathSync(folder);
+}
+
+module.exports = { computerOrder, createWayIn, noteWayIn, saveWayIn };

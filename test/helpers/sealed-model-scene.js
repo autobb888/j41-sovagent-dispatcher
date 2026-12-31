@@ -50,7 +50,7 @@ async function createModelScene(t, { listing = LISTING, door = {}, ...o } = {}) 
   });
   const about = { id, model, door: configs, port };
   s = await createWayScene(t, {
-    kind: 'model', type: 'api-endpoint', listing, id, service: o.service, program: o.program && ((scene) => o.program(Object.assign(scene, about))), textOf: ({ note }) => orderText('model', note),
+    kind: 'model', type: 'api-endpoint', listing, id, service: o.service, program: o.program && ((scene) => o.program(Object.assign(scene, about))), orderOf: ({ note }) => ({ text: orderText('model', note) }),
     parts(scene, p) {
       p.models = { ...createModels({ doorOf: (of) => configs.get(of) ?? null }), ...o.models };
       return { ways: { model: createModelWay(p.models) } };

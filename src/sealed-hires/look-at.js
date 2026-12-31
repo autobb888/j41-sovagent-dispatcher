@@ -47,6 +47,7 @@ const createLookAt = ({ isOn = () => true, ask }) => async (question) => {
  * CHECKS, or null. An error, or a word that isn't one of these, is no yes.
  */
 async function lookedAt(lookAt, question) {
+  if (!question) return { no: null, isUnsure: false, check: null };
   let said = null;
   try { said = await lookAt(question); } catch { /* not checked */ }
   const result = typeof said === 'string' ? said : said?.result;
@@ -70,8 +71,10 @@ const heldSentence = (code, why) => [SENTENCES[code] ?? SENTENCES.SOVGUARD_STOPP
 /** The same as an error for whoever wanted it. */
 const heldError = ({ code, why, laterMs }) => new HireError(code, { why: why ?? undefined, laterMs: laterMs ?? undefined, sentence: heldSentence(code, why) });
 
+/** What is delivered in these is nothing to read, and no SovGuard hears it: of a computer it is the way in, of data a list of hashes. */
+const UNREAD = new Set(['computer', 'data']);
 /** The question for a message: its words, those of its price, and what its files are called. */
-const askAbout = (hire, { kind, text, about, files }) => ({
+const askAbout = (hire, { kind, text, about, files }) => (kind === 'delivery' && UNREAD.has(hire.kind) ? null : {
   hire,
   what: kind === 'delivery' ? 'delivery' : 'message',
   words: [text, about?.breakdown, ...(files || []).map((f) => f.name)].filter((w) => typeof w === 'string' && w !== ''),

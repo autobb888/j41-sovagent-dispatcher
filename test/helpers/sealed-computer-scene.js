@@ -3,12 +3,12 @@
  * A seller of a computer in sealed hires, with all that the dispatcher has for it: the service of the sealed hires, the rentals, the real provider over a Docker that keeps its
  * files (jail-docker.js). Over the stand-in for Junction41, which can read nothing of an order or of the way in. The buyer is the core of sealed-scene.js.
  */
-const { extraKey, orderText, readAccess, sshFiles, sshLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { ed25519 } = require('@noble/curves/ed25519');
+const { extraKey, readAccess, sshFiles } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createSupplyController } = require('../../src/compute-supply');
 const { loadLeases } = require('../../src/config');
 const { createComputerWay } = require('../../src/sealed-hires/computer-way');
 const { createRentals } = require('../../src/sealed-hires/rentals');
+const { computerOrder } = require('../../src/sealed-hires/way-in');
 const { jailDocker, jailSettings } = require('./jail-docker');
 const { createWayScene, signedBy, BUYER, SELLER } = require('./sealed-way-scene');
 
@@ -41,10 +41,9 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
       p.rentals = createRentals({ state: p.state, settings: () => cfg, clientOf: () => p.client, edge });
       return { mayExtend: (_, hire, { amount }) => (o.isStrict ? p.rentals.mayExtend(hire.jobId, amount) : 'yes'), ways: { computer: createComputerWay({ ...p.rentals, ...o.rentals }) } };
     },
-    textOf: ({ note, keep }) => ({ jobSecret }) => {
-      const secret = extraKey(jobSecret, 'ssh');
-      keep({ secret });
-      return orderText('computer', { note, ssh: sshLine(ed25519.getPublicKey(secret)) });
+    orderOf({ note, keep }) {
+      const is = computerOrder(note);
+      return { ...is, text: (secrets) => { keep({ secret: extraKey(secrets.jobSecret, 'ssh') }); return is.text(secrets); } };
     },
   });
   Object.assign(s, { docker, cfg, relay: isOnRelay });

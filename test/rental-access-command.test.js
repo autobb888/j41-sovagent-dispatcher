@@ -5,13 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { rentalAccessView, rentalAccessPrintLines } = require('../src/ssh-host');
 
-test('rental-access prints host, port, and user and writes the key only with --yes', () => {
+test('a rental from before every hire was sealed: rental-access prints host, port, and user and writes the key only with --yes', () => {
   const cli = fs.readFileSync('src/cli.js', 'utf8');
   const start = cli.indexOf(".command('rental-access <buyer-agent-id> <job-id>')");
   const end = cli.indexOf(".command('complete <buyer-agent-id> <job-id>')", start);
   assert.ok(start > 0 && end > start);
   const block = cli.slice(start, end);
-  assert.match(block, /--out <file>/);
+  assert.match(block, /if \(options\.out === undefined\) fail\('RENTAL_OUT'/, 'its key goes only where the buyer says');
   assert.match(block, /getRentalAccess\(jobId\)/);
   assert.equal(/\$\{[^}]*privateKey/.test(block), false);
   assert.equal(/console\.log\([^)\n]*privateKey/.test(block), false);

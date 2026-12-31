@@ -8,7 +8,7 @@
  */
 const { randomUUID } = require('node:crypto');
 const { buildDispute, hireAmount, jobRef, parseDeliver, parseDispute, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { STEP_AT } = require('@junction41/sovagent-sdk/dist/hires/places.js');
+const { STEP_AT, stepAt = (step, kind) => STEP_AT[step === 'time' && kind === 'computer' ? 'budget' : step] } = require('@junction41/sovagent-sdk/dist/hires/places.js'); // SDK 2.27 has no `stepAt`
 const { buildCompleteMessage, buildDisputeWithdrawMessage, buildReworkAcceptMessage, buildReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { heldError } = require('./look-at');
@@ -37,6 +37,15 @@ const PLACES = {
   end: { at: STEP_AT.end, then: [] },
   extension: { at: STEP_AT.time, then: [] },
   budget: { at: STEP_AT.budget, then: [] },
+};
+
+/**
+ * The same for a hire of this kind (kinds.js). A rented computer is `delivered` from the moment it is there until its time is over, and more time is bought while it runs. The seller of
+ * a model delivers nothing: its hire is worked on until the buyer ends it.
+ */
+const statesFor = (what, kind) => {
+  if (what === 'extension') return stepAt('time', kind);
+  return what === 'complete' && kind === 'model' ? ['in_progress', ...PLACES.complete.at] : PLACES[what].at;
 };
 
 /** What is open is a complaint of the seller's own, and nobody has answered it, or they offer the work again: the buyer's takes its place. */
@@ -96,9 +105,9 @@ const buyerDo = (client) => ({ signed, stepOf, viewOf, disputeOf }) => {
  * @param {(text: string) => Promise<string>} o.sign
  */
 function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
-  /** Is this step possible where the hire stands? `seller`: whose hire it is, by the order that was signed. */
-  async function isAt(what, { id, status }, seller) {
-    if (PLACES[what].at.includes(status)) return true;
+  /** Is this step possible where the hire stands? `seller`: whose hire it is, by the order that was signed. `kind`: what was hired. */
+  async function isAt(what, { id, status, kind }, seller) {
+    if (statesFor(what, kind).includes(status)) return true;
     if (what !== 'dispute' || (status !== 'disputed' && status !== 'rework')) return false;
     const is = await steps.disputeOf(id);
     return status === 'disputed' ? isTheirsStill(is, seller) : isLate(is.until, now());
@@ -126,7 +135,7 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     const isOpen = Object.hasOwn(hire.kept().steps ?? {}, id);
     if (!isOpen) {
       const job = await orders.view(hire);
-      if (!await isAt(what, { id: hire.jobId, status: job.status }, hire.facts().to)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : await notNow(what, { id: hire.jobId, status: job.status });
+      if (!await isAt(what, { id: hire.jobId, status: job.status, kind: hire.kind }, hire.facts().to)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : await notNow(what, { id: hire.jobId, status: job.status });
       if (what !== 'cancel' && !await orders.look(hire, job)) throw new HireError('HIRE_NOT_ACCEPTED');
       await check(job);
     }
@@ -182,10 +191,11 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
       if (open) hash ??= open.words.about.delivery;
       return take(hire, 'send_back', { words: words('rejection_reason', text, { delivery: hash }) });
     },
-    /** The work is good. Without a delivery that the seller signed and sent there is nothing to accept. */
+    /** The work is good. Without a delivery that the seller signed and sent there is nothing to accept, except of a model that is used still: that ends the hire. */
     accept: (hire) => take(hire, 'complete', {}, {
       async check(job) {
         await reading.catchUp(hire, job);
+        if (hire.kind === 'model' && job.status === 'in_progress') return;
         const d = await reading.delivery(hire, job);
         if (d.code) throw heldError(d); // nobody has read it yet
       },

@@ -34,21 +34,21 @@ const wait = (ms) => new Promise((go) => { setTimeout(go, ms); });
  * @param {object} o.listing
  * @param {string} o.id - of the sovagent
  * @param {(s: object, p: object) => object} o.parts - what its program has besides, given to the service: { ways, … }. `p` gets what a test looks at
- * @param {(o: {note: string, keep: Function}) => string|Function} o.textOf - the order's text
+ * @param {(o: {note: string, keep: Function}) => {text: string|Function, keepToo?: Function}} o.orderOf - what `sealed.order` needs for one of this kind
  * @param {object} [o.service] - put in the place of what the service gets
  * @param {(s: object) => object} [o.program] - another program than the parts made here, with the same fields
  */
-async function createWayScene(t, { kind, type, listing, id, parts, textOf, service = {}, program }) {
+async function createWayScene(t, { kind, type, listing, id, parts, orderOf, service = {}, program }) {
   const root = fs.mkdtempSync(path.join(process.env.HOME, `sealed-${kind}-`));
   unlock(root);
   const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6 });
   Object.assign(j41, { sealedKinds: ['agent', type], signedSteps: true });
   j41.typeOf.set(listing.name, type);
   const agent = { id, identity: `${id}@`, iAddress: SELLER, ...testKey() };
-  const identity = identityOf([listing]);
+  const identity = { ...identityOf([listing]), primaryaddresses: [agent.address] };
   j41.identities.set(SELLER, identity);
   fs.mkdirSync(path.join(root, agent.id), { recursive: true });
-  const s = { root, j41, agent, identity, listing, lines: [], events: [] };
+  const s = { root, j41, agent, identity, listing, keys: { wif: agent.wif, address: agent.address }, chain: { [SELLER]: identity }, lines: [], events: [] };
 
   /** The program over its folder: made again, it is a restart. */
   s.make = program ? () => program(s) : async (moreOfService = {}) => {
@@ -95,7 +95,7 @@ async function createWayScene(t, { kind, type, listing, id, parts, textOf, servi
     const kept = {};
     const amount = line.amount ?? Number(listing.price);
     const mine = await buyer.order({
-      kind: text === undefined ? kind : 'work', to: SELLER, intakeKey: key.pub, text: text ?? textOf({ note, keep: (more) => Object.assign(kept, more) }),
+      ...(text === undefined ? { kind, ...orderOf({ note, keep: (more) => Object.assign(kept, more) }) } : { kind: 'work', text }), to: SELLER, intakeKey: key.pub,
       line: {
         service: listing.name, form: 'entry', termsHash: listingTermsHash(listing), amount, fee: Number(feeOf(satsOf(amount))) / 1e8, currency: 'VRSCTEST', payment: 'prepay', payTo: SELLER, sovguardToBuyer: null, sovguardToSeller: null, deadline: null,
         ts: Math.floor(Date.now() / 1000), ...line,

@@ -77,7 +77,7 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
       if (!folder.jobId) throw new HireError('HIRE_NOT_ACCEPTED');
       return folder.jobId;
     },
-    about: () => ({ ref, jobId: folder.jobId, role, line, guard }),
+    about: () => ({ ref, jobId: folder.jobId, role, line, guard, kind }),
     /** Whom the order pays where somebody runs the seller for them. What they answer to a dispute is the seller's answer. */
     owner: line.payTo.startsWith('i') && line.payTo !== line.to ? line.payTo : null,
     sideOf: (iAddress) => ({ [line.from]: 'buyer', ...(h.owner && { [h.owner]: 'seller' }), [line.to]: 'seller' }[iAddress] ?? null),

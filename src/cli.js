@@ -4210,7 +4210,7 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
   if (sealed && !already) { // work that isn't there isn't accepted, and nobody is asked to
     if (sealed.hire) {
       await sealed.buyer.catchUp(sealed.hire, job);
-      const delivery = await sealed.buyer.delivery(sealed.hire, job);
+      const delivery = isModelInUse ? {} : await sealed.buyer.delivery(sealed.hire, job);
       if (delivery.code) throw require('./sealed-hires/look-at').heldError(delivery);
     } else if (!options.withoutKeys) await sealedStep(sealed, options, null, 'accept');
   }
@@ -4223,9 +4223,11 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
       + `If you couldn't use it, don't confirm: j41-dispatcher dispute ${buyerAgentId} ${job.id}`);
   }
   if (!already && !options.yes) {
+    const isComputer = sealed?.hire ? sealed.hire.kind === 'computer' : await require('./buyer-extend').jobIsGpuRental(job, agent.client);
     const ok = await askYes((isModelInUse
       ? `End your use of this model, job ${job.id}? It takes no more calls then, what you haven't used up doesn't come back by itself, and it can't be disputed any more.`
-      : `Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`)
+      : isComputer ? `End the rent of this computer now, job ${job.id}? It goes away at once with all that is on it, and what is left of its time isn't paid back. After that it can't be disputed. You don't have to do this: the hire ends by itself when its time is over.`
+        : `Confirm that job ${job.id} is done? After that it can't be disputed, and a rental or paid access ends with it.`)
       + `${isShieldedHire(job) ? '' : ' Its record is then written to your identity on the chain, for a network fee.'} (y/N) `);
     if (!ok) { console.log('Cancelled.'); process.exit(0); }
   }
@@ -4276,9 +4278,9 @@ async function runBuyerComplete(keys, agent, jobId, options, buyerAgentId) {
 
 program
   .command('rental-access <buyer-agent-id> <job-id>')
-  .description('Print host, port, and user from GET /v1/jobs/:id/rental-access. The private key is written only to --out.')
-  .requiredOption('--out <file>', 'File that receives the private key when --yes is set')
-  .option('--yes', 'Write the private key to --out')
+  .description('How you get into a computer that you rent: the command for ssh, and the files that it needs')
+  .option('--out <folder>', 'Where the files go. Without it: into this dispatcher\'s own folder. For a rental from before 3.2 it is the file for the private key, and has to be given')
+  .option('--yes', 'For a rental from before 3.2: write the private key. Without it only the address is shown')
   .option('--json', 'One JSON object on stdout. Requires --yes. The key is not included.')
   .action(buyerAction('RENTAL_ACCESS_FAILED', async (at, buyerAgentId, jobId, options) => {
     at.jobId = jobId;
@@ -4287,6 +4289,13 @@ program
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     if (!/^[0-9a-f-]{36}$/i.test(String(jobId || ''))) fail('RENTAL_JOB', 'Job id is not a uuid.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    if (sealed) {
+      const is = await sealed.commands.wayIn(needKeys(sealed), options.out ?? path.join(AGENTS_DIR, buyerAgentId, 'computers', jobId));
+      if (options.json) emitBuyerJson({ ok: true, ...is });
+      return;
+    }
+    if (options.out === undefined) fail('RENTAL_OUT', 'This rental is from before 3.2: say with --out into which file its private key goes. Nothing was written.');
     const job = await agent.client.getJob(jobId);
     if (!job || !job.id) fail('RENTAL_JOB', `Job ${jobId} not found.`);
     if (!buyerOwnsJob(keys, job)) fail('RENTAL_NOT_BUYER', 'This identity is not the buyer on that job.');
@@ -18212,6 +18221,7 @@ function canTakeOf(state) {
   state.canTake ??= require('./sealed-hires/can-take').createCanTake({
     sells: ({ id }) => (state.capabilities?.get(id)?.services ?? []).map((service) => service?.serviceType),
     trouble: { computer: (agentInfo) => rentalsOf(state).trouble(agentInfo), model: (agentInfo) => modelsOf(state).trouble(agentInfo) },
+    log: (line) => console.log(line),
   });
   return state.canTake;
 }

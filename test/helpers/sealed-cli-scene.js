@@ -47,8 +47,8 @@ const idOf = (rawhex) => {
   return createHash('sha256').update(once).digest().reverse().toString('hex');
 };
 
-/** @param {object} [o] - as createBuyerScene's; `isOn`: false is one where they are switched off, as on mainnet; `sellerIsOn`: false is a seller without a key for sealed ones; `work`: the real worker does the work, as realWorker of sealed-work-scene.js: { env, terms } */
-async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', work = null, ...o } = {}) {
+/** @param {object} [o] - as createBuyerScene's; `isOn`: false is one where they are switched off, as on mainnet; `sellerIsOn`: false is a seller without a key for sealed ones; `work`: the real worker does the work, as realWorker of sealed-work-scene.js: { env, terms }; `base`: makes another seller than that of sealed-buyer-scene.js, with the same fields (sealed-way-cli.js) */
+async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', work = null, base = null, ...o } = {}) {
   const [me, shop] = [testKey(), { wif: null, address: null }];
   const addressOf = (by) => (by === BUYER ? me.address : shop.address);
   const checkSigned = async ({ by, text, signature }) => {
@@ -57,7 +57,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   const model = work && await madeUpModel(t);
   const boxes = [];
   const startWork = (...a) => s.startWork(...a);
-  const s = await createBuyerScene(t, { isRealTime: true, ...(work && { startWork }), checkSigned, sign: async (text) => signMessage(shop.wif, text, NETWORK), isOn: sellerIsOn, ...o });
+  const s = base ? await base() : await createBuyerScene(t, { isRealTime: true, ...(work && { startWork }), checkSigned, sign: async (text) => signMessage(shop.wif, text, NETWORK), isOn: sellerIsOn, ...o });
   Object.assign(shop, s.keys);
   if (work) {
     s.startWork = realWorker({ model, boxes, log: (line) => s.lines.push(line), ...work });
@@ -125,7 +125,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     if (at.startsWith('GET /v1/tx/status/')) return x.network.has(at.split('/').pop()) ? { data: { txid: at.split('/').pop(), confirmations: 1 } } : { status: 404, code: 'TX_NOT_FOUND' };
     const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
     if (kind) return { data: what === 'keys' ? { iaddress: who, primaryAddresses: [addressOf(who)], minimumSignatures: 1, cachedAt: new Date().toISOString() } : { address: SELLER, iAddress: SELLER } };
-    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'agent', status: x.listing?.sellerPicks ? 'invite' : 'active', reads: s.j41.programs.has(SELLER) ? s.j41.programs.get(SELLER) : READS } };
+    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: x.sellerKind ?? 'agent', status: x.listing?.sellerPicks ? 'invite' : 'active', reads: s.j41.programs.has(SELLER) ? s.j41.programs.get(SELLER) : READS } };
     if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', verusId: SELLER, name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...x.listing } };
     if (at === 'GET /v1/jobs/message/request') {
       const p = url.searchParams;

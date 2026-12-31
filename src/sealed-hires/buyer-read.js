@@ -14,6 +14,7 @@ const { partsOf } = require('./junction41');
 const { laterOf } = require('./later');
 const { HELD, heldSentence } = require('./look-at');
 const { OVER } = require('./steps');
+const { noteWayIn } = require('./way-in');
 
 const KEPT_ANSWERS = 20;
 
@@ -29,13 +30,14 @@ const headIn = ({ head = null, said }) => head ?? (said ? HEADS[said.action](sai
 
 /**
  * @param {object} o
+ * @param {object} o.me - this sovagent
  * @param {object} o.orders - buyer-order.js
  * @param {object} o.asks - asks.js
  * @param {object} o.steps - steps.js
  * @param {(o: object) => Promise<boolean|null>} o.checkSigned
  * @param {object} o.sovguard - sovguard.js
  */
-function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
+function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) {
   const say = (hire, text) => log(`[HIRE] ${hire.jobId}: ${text}`);
 
   /** What comes, for a pass of the loop or of a command. Its words stay in the hire; here only what steps follow from. */
@@ -43,6 +45,10 @@ function createReading({ orders, asks, steps, checkSigned, sovguard, log }) {
     async message(m) {
       const { kind, no, commit, text } = m;
       if (asks.isReason(kind)) await asks.keep(hire, m);
+      if (kind === 'delivery' && hire.kind === 'computer') {
+        const is = await noteWayIn(hire, { no, text });
+        if (is) say(hire, `the computer that you rent ${is === 'first' ? 'is there' : 'is reached in another way now'}. How to get in: j41-dispatcher rental-access ${me.id} ${hire.jobId}`);
+      }
       if (kind === 'dispute_response') await hire.change((kept) => {
         kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, commit, head: headOf(text) }].slice(-KEPT_ANSWERS);
       });

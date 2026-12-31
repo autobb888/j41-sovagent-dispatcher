@@ -9,6 +9,7 @@
  *   payable(hire)                 the look at everything before money goes; `paying(hire)` is Junction41's client with that in it
  *   state(hire, job)              how it stands: accepted, delivered, asked, disputed, lost (buyer-read.js)
  *   delivery, dispute, catchUp    one of these, with its words
+ *   wayIn(hire)                   how a rented computer is reached now
  *   say, sendFiles, note          (buyer-steps.js)
  *   sendBack, accept, end, dispute…, withdraw, acceptRework, cancel, askMore, agree
  *   withoutKeys                   what is left where the hire's keys are gone
@@ -26,6 +27,7 @@ const { HireError, codeOf, sentenceOf } = require('./errors');
 const { isAmount } = require('./order-check');
 const { createKnownSellers, createSellerSays } = require('./seller-says');
 const { createSteps } = require('./steps');
+const { createWayIn } = require('./way-in');
 
 /** In these the seller may have delivered, and the buyer hasn't said that they want it done anew. */
 const DELIVERED = new Set(['delivered', 'disputed', 'completed', 'resolved', 'resolved_rejected']);
@@ -37,7 +39,7 @@ function createBuyer(o) {
   const orders = createOrders(o);
   const steps = createSteps({ client, sign, now, more: buyerDo(client) });
   const asks = createAsks({ client, sign, checkSigned, now, mayExtend: () => 'no' });
-  const reading = createReading({ orders, asks, steps, checkSigned, sovguard: o.sovguard, log });
+  const reading = createReading({ me, orders, asks, steps, checkSigned, sovguard: o.sovguard, log });
   const { dispute: open, ...does } = createBuyerSteps({ me, orders, reading, steps, client, sign, now });
   const told = new Map(); // hire -> what was said of it last
   const brought = new Map(); // hire -> how it stood when the files of its delivery were fetched, or 'now'
@@ -98,6 +100,8 @@ function createBuyer(o) {
     ...reading,
     ...does,
     openDispute: open,
+    /** How a rented computer is reached now, with the files for `ssh` (way-in.js). */
+    wayIn: createWayIn({ orders, reading, client }),
     paying,
     sovguard: o.sovguard,
     /** The extension that was asked for with this number of the caller's, or null. */

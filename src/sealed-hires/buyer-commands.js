@@ -15,6 +15,7 @@ const { needFit } = require('./send');
 const { readersLine, whoReads } = require('../who-can-read');
 const { markOf, runnerLines, warningFields } = require('../warning-mark');
 const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
+const { saveWayIn } = require('./way-in');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { accountLine, onlyListedLine } = require('./sovguard-command');
 
@@ -153,6 +154,16 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
     async accept(hire) {
       done(await buyer.accept(hire));
       return result(hire, 'COMPLETED', { status: 'completed' });
+    },
+    /** The files for `ssh` in this folder, and the command that uses them. */
+    async wayIn(hire, folder) {
+      const { command, host, port, user, fingerprint, keyFile, hostFile, isRelayed, isOther } = await buyer.wayIn(hire);
+      const into = saveWayIn(folder, { keyFile, hostFile });
+      if (isOther) say('The computer is reached in another way than when you asked before.');
+      say(`   Get in:  cd '${into.replaceAll('\'', '\'\\\'\'')}' && ${command}`);
+      say(`   The computer shows the key ${fingerprint}, and ssh refuses any other one.${isRelayed ? ' The way goes through Junction41\'s relay, which can\'t read it. Its port changes: ask here again when it doesn\'t answer.' : ''}`);
+      say(`   Its two files are in ${into}. ${keyFile.name} is the key to this computer: nobody else should have it.`);
+      return result(hire, 'RENTAL_ACCESS', { how: 'ssh', command, host, port, user, fingerprint, folder: into, files: [keyFile.name, hostFile.name], relay: isRelayed, changed: isOther, wrote: true });
     },
     async dispute(hire, reason) {
       done(await buyer.openDispute(hire, reason));
