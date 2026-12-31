@@ -220,10 +220,14 @@ function summarizeFleet(rows) {
   const counts = { ok: 0, low: 0, empty: 0, unregistered: 0 };
   let totalFeeSats = 0;
   let totalSweepableSats = 0;
+  const counted = new Set(); // two names of one key have one tank
 
   for (const r of list) {
     if (!r) continue;
-    if (Number.isSafeInteger(r.feeSats) && r.feeSats >= 0) totalFeeSats += r.feeSats;
+    if (Number.isSafeInteger(r.feeSats) && r.feeSats >= 0 && !(r.rAddress && counted.has(r.rAddress))) {
+      totalFeeSats += r.feeSats;
+      counted.add(r.rAddress);
+    }
     if (Number.isSafeInteger(r.sweepableSats) && r.sweepableSats >= 0) totalSweepableSats += r.sweepableSats;
 
     if (r.status === 'ok') counts.ok += 1;

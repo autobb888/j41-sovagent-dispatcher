@@ -205,7 +205,7 @@ test('string satoshis contribute nothing to a row, end to end', () => {
 test('summarizeFleet totals are added as numbers and count every status', () => {
   const rows = [
     buildWalletRow({ agentId: 'agent-2', rAddress: R, utxos: [rUtxo(250000000, 1)] }),
-    buildWalletRow({ agentId: 'url2', rAddress: R, iAddress: I, utxos: [rUtxo(990000, 1), iUtxo(49990000, 2)] }),
+    buildWalletRow({ agentId: 'url2', rAddress: 'its-own-R', iAddress: I, utxos: [{ ...rUtxo(990000, 1), address: 'its-own-R' }, iUtxo(49990000, 2)] }),
     buildWalletRow({ agentId: 'agent-11', rAddress: R, utxos: [] }),
     buildWalletRow({ agentId: 'agent-12', registered: false, rAddress: R }),
   ];

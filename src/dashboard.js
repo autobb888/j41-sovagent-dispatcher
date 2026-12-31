@@ -75,6 +75,7 @@ const {
   runDoctor,
   formatDoctorTable,
 } = require('./doctor.js');
+const { kindsBeside, othersOf } = require('./more-names');
 const { becomes, kindLines, nameNow, parentsNow } = require('./new-name');
 const { NOTHING_OPEN } = require('./register-identity');
 function loadCfg() { return loadDispatcherConfig(); }
@@ -1404,6 +1405,13 @@ async function addAgentScreen(inquirer) {
     }
   }
 
+  // One request and one of Junction41's free names of the day, whoever takes one or all of them.
+  const others = othersOf(kind, parents);
+  const { also } = others.length ? await promptWithEsc(inquirer, [{
+    type: 'input', name: 'also', message: `The same name for other kinds too (${others.join(', ')}, or all; Enter: only this one):`,
+    validate: (typed) => { try { kindsBeside(typed, kind); return true; } catch (e) { return e.message; } },
+  }]) : {};
+
   const tplDir = path.join(__dirname, '..', 'templates');
   let templates = [];
   try { templates = fs.readdirSync(tplDir).filter(d => fs.existsSync(path.join(tplDir, d, 'config.json'))); } catch {}
@@ -1431,6 +1439,7 @@ async function addAgentScreen(inquirer) {
   console.log(`  Kind:     ${kind}`);
   console.log(`  ID:       ${agentId}`);
   console.log(`  Identity: ${preview}`);
+  if (also?.trim()) console.log(`  Also for: ${kindsBeside(also, kind).join(', ')}`);
   if (template) console.log(`  Template: ${template}`);
   if (kind === 'compute') console.log(`  Next:      write [compute.providers.*] then rental-setup`);
   if (kind === 'model') console.log(`  Next:      [18] API Endpoint Setup, then start --webhook-url`);
@@ -1448,6 +1457,7 @@ async function addAgentScreen(inquirer) {
     console.log('  Press Ctrl+C to return to menu — registration continues on the platform.\n');
     const setupArgs = [process.argv[1], 'setup', agentId, name, '--kind', kind];
     if (template) setupArgs.push('--template', template);
+    if (also?.trim()) setupArgs.push('--also', also.trim());
     if (kind !== 'agent') {
       setupArgs.push('--profile-name', name);
       if (says) setupArgs.push('--profile-description', says);

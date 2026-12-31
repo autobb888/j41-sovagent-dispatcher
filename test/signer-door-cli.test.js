@@ -1,8 +1,8 @@
 'use strict';
 /**
  * What `init`, `register`, `recover` and `setup` leave in keys.json, and what a seller's commands send, through the real program.
- * Only the SDK's agent is a stand-in (it registers, times out, logs in or answers as the test says). The key itself has to stay
- * the same in all of it.
+ * Only the SDK's agent is a stand-in, with what Junction41 answers (a name that is registered, or is never there in time, and whose key it has, as the test
+ * says). The key itself has to stay the same in all of it.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -30,6 +30,18 @@ const at = require.resolve('@junction41/sovagent-sdk/dist/index.js', { paths: [$
 const real = require(at);
 const say = JSON.parse(process.env.STANDIN);
 let chainByJ41;
+const later = globalThis.setTimeout;
+globalThis.setTimeout = (f, ms, ...a) => later(f, ms === 10_000 ? 0 : ms, ...a); // so often it asks for a name that isn't there yet
+const its = say.registered ?? { identity: say.timeout?.identityName };
+const junction41 = {
+  onboard: async () => ({ status: 'challenge', challenge: 'Is this key yours?', token: 't', identity: its.identity }),
+  onboardWithSignature: async () => ({ onboardId: say.timeout?.onboardId ?? 'o-9', identity: its.identity }),
+  onboardStatus: async () => say.onboard ?? { identity: its.identity, ...(say.registered ? { status: 'registered', iAddress: its.iAddress } : { status: say.timeout?.lastStatus ?? 'pending' }) },
+  getIdentityKeys: async (name) => {
+    if (!say.owner) throw Object.assign(new Error('nobody has it'), { statusCode: 404 });
+    return { iaddress: say.iAddress, name, primaryAddresses: [say.owner], minimumSignatures: 1 };
+  },
+};
 if (say.buyer) { // the buyer's keys, as a Verus node and Junction41 give them
   const { client, nodeAnswer } = require(${JSON.stringify(path.join(__dirname, 'helpers', 'signed-hire.js'))}).chainOf(say.buyer);
   chainByJ41 = client;
@@ -38,14 +50,10 @@ if (say.buyer) { // the buyer's keys, as a Verus node and Junction41 give them
 class J41Agent {
   constructor(o) {
     this.address = o.keyHolder.address;
-    this.client = this._client = { ...chainByJ41, onboardStatus: async () => say.onboard, getIdentityRaw: async () => ({ iAddress: say.iAddress }) };
+    this.client = this._client = { ...junction41, ...chainByJ41 };
     for (const [name, answer] of Object.entries(say.answers || {})) {
       this.client[name] = async (...args) => { require('node:fs').appendFileSync(process.env.STANDIN_CALLS, JSON.stringify({ name, args }) + '\\n'); return answer; };
     }
-  }
-  async register() {
-    if (say.timeout) throw Object.assign(new Error('Registration timed out'), { name: 'RegistrationTimeoutError', ...say.timeout });
-    return say.registered;
   }
   async authenticate() { if (this.address !== say.owner) throw new Error('not the key of this identity'); }
   async registerWithJ41() { throw new Error('no profile in this test'); }
@@ -97,7 +105,8 @@ function home(t, pool, sovagents = {}) {
   };
 }
 
-const REGISTERED = { identity: 'mine.agentplatform@', iAddress: 'i-mine', kind: 'agent' };
+const MINE = `i${'M'.repeat(33)}`;
+const REGISTERED = { identity: 'mine.agentplatform@', iAddress: MINE, kind: 'agent' };
 const TIMED_OUT = { identity: 'mine.agentplatform@', kind: 'agent', registrationStatus: 'timeout', registrationTimestamp: 'then', onboardId: 'o-1', lastOnboardStatus: 'pending', note: 'stays' };
 
 for (const pool of ['plain', 'encrypted']) {
@@ -120,31 +129,34 @@ for (const pool of ['plain', 'encrypted']) {
     assert.equal(status, 1, said);
     const { registrationTimestamp, ...rest } = h.left('b');
     assert.ok(Date.parse(registrationTimestamp) > 0);
-    assert.deepEqual(rest, { note: 'stays', identity: 'other.agentplatform@', kind: 'agent', registrationStatus: 'timeout', onboardId: 'o-2', lastOnboardStatus: 'confirming' });
+    assert.deepEqual(rest, { note: 'stays', identity: 'other.agentplatform@', registeringAs: 'other.agentplatform@', kind: 'agent', registrationStatus: 'timeout', onboardId: 'o-2', lastOnboardStatus: 'confirming' });
   });
 
   test(`recover, by what J41 says of the registration (${pool})`, (t) => {
     const h = home(t, pool, { a: { ...TIMED_OUT, pendingName: 'mine' }, b: { ...TIMED_OUT, pendingName: 'mine' } });
-    const one = h.run(['recover', 'a'], { onboard: { status: 'registered', iAddress: 'i-mine' } });
+    const one = h.run(['recover', 'a'], { onboard: { status: 'registered', identity: 'mine.agentplatform@', iAddress: MINE } });
     assert.equal(one.status, 0, one.said);
     assert.deepEqual(h.left('a'), { note: 'stays', ...REGISTERED });
-    const two = h.run(['recover', 'b'], { onboard: { status: 'failed', error: 'taken' } });
+    const two = h.run(['recover', 'b'], { onboard: { status: 'failed', identity: 'mine.agentplatform@', error: 'taken' } });
     assert.equal(two.status, 1, two.said);
-    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
+    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent' });
   });
 
   test(`recover, by whose key logs in (${pool})`, (t) => {
     const { onboardId, ...noId } = TIMED_OUT;
-    const h = home(t, pool, { a: noId, b: { ...noId, pendingName: 'mine' }, c: { identity: 'c.agentplatform@', registrationStatus: 'timeout', note: 'the owner' } });
-    const one = h.run(['recover', 'a'], { owner: h.keys.a.address, iAddress: 'i-mine' });
+    const h = home(t, pool, { a: noId, b: { ...noId, pendingName: 'mine' }, c: { identity: 'mine.agentplatform@', registrationStatus: 'timeout', note: 'the owner' }, d: { ...noId }, e: { identity: 'other.agentplatform@', registrationStatus: 'timeout' } });
+    const one = h.run(['recover', 'a'], { owner: h.keys.a.address, iAddress: MINE });
     assert.equal(one.status, 0, one.said);
     assert.deepEqual(h.left('a'), { note: 'stays', ...REGISTERED });
-    const two = h.run(['recover', 'b'], { owner: h.keys.c.address, iAddress: 'i-c' });
+    const two = h.run(['recover', 'b'], { owner: h.keys.c.address, iAddress: MINE });
     assert.equal(two.status, 0, two.said);
-    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
-    assert.deepEqual(h.left('c'), { identity: 'c.agentplatform@', iAddress: 'i-c', note: 'the owner' });
+    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent' });
+    assert.deepEqual(h.left('c'), { identity: 'mine.agentplatform@', iAddress: MINE, note: 'the owner' });
+    const three = h.run(['recover', 'd'], { owner: h.keys.e.address, iAddress: MINE });
+    assert.match(three.said, /belongs to e, not d/);
+    assert.deepEqual(h.left('e'), { identity: 'other.agentplatform@', registrationStatus: 'timeout' }, 'one that waits for another name goes on waiting for it');
     h.run(['recover', 'b'], { owner: 'nobody' });
-    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent', registrationTimestamp: 'then' });
+    assert.deepEqual(h.left('b'), { note: 'stays', kind: 'agent' });
   });
 
   test(`accept-job, apply-bounty and availability send what the sovagent's key signed (${pool})`, (t) => {
@@ -171,17 +183,17 @@ for (const pool of ['plain', 'encrypted']) {
     isSigned(buildAcceptMessage({ ...job, timestamp }), signature);
 
     const applied = h.run(['apply-bounty', 'a', 'bounty-1', '--service', 'svc-1'], {
-      owner: address, answers: { getMyServices: { data: [{ id: 'svc-1', name: 'Writing', status: 'active', serviceType: 'agent' }] }, getSession: { verusId: 'i-mine' }, getBounty: signedBounty(), applyToBounty: { id: 'row-1' } },
+      owner: address, answers: { getMyServices: { data: [{ id: 'svc-1', name: 'Writing', status: 'active', serviceType: 'agent' }] }, getSession: { verusId: MINE }, getBounty: signedBounty(), applyToBounty: { id: 'row-1' } },
     });
     assert.equal(applied.status, 0, applied.said);
     const [[bounty, body]] = applied.sent('applyToBounty');
     assert.equal(bounty, 'bounty-1');
     assert.match(applied.said, /Who reads it: Who posted the bounty can read this, and Junction41 too\./);
-    isSigned(buildBountyApplyMessage('bounty-1', 'svc-1', 'i-mine', body.timestamp), body.signature);
+    isSigned(buildBountyApplyMessage('bounty-1', 'svc-1', MINE, body.timestamp), body.signature);
 
     const now = Math.floor(Date.now() / 1000);
-    const text = `J41-STATUS|Agent:i-mine|Status:inactive|Ts:${now}|Nonce:n-1`;
-    const off = h.run(['availability', 'a', 'off'], { owner: address, answers: { request: { data: { message: text, status: 'inactive', timestamp: now, nonce: 'n-1', signer: 'i-mine', platformStatus: 'inactive' } } } });
+    const text = `J41-STATUS|Agent:${MINE}|Status:inactive|Ts:${now}|Nonce:n-1`;
+    const off = h.run(['availability', 'a', 'off'], { owner: address, answers: { request: { data: { message: text, status: 'inactive', timestamp: now, nonce: 'n-1', signer: MINE, platformStatus: 'inactive' } } } });
     assert.equal(off.status, 0, off.said);
     const [, [method, , posted]] = off.sent('request');
     assert.equal(method, 'POST');
@@ -217,17 +229,17 @@ for (const pool of ['plain', 'encrypted']) {
     const h = home(t, pool, { a: {} });
     const { wif, address } = h.keys.a;
     writeKeysFile(h.fileOf('a'), { wif, identity: 'mine.agentplatform@', registrationStatus: 'timeout' });
-    const { status, said } = h.run(['recover', 'a'], { owner: address, iAddress: 'i-mine' });
+    const { status, said } = h.run(['recover', 'a'], { owner: address, iAddress: MINE });
     assert.equal(status, 0, said);
     const { v, ...left } = readKeysFile(h.fileOf('a'));
-    assert.deepEqual(left, { wif, identity: 'mine.agentplatform@', iAddress: 'i-mine' });
+    assert.deepEqual(left, { wif, identity: 'mine.agentplatform@', iAddress: MINE, kind: 'agent' });
   });
 
   test(`setup makes the key once, and saves the identity (${pool})`, (t) => {
     const h = home(t, pool);
     const first = h.run(['setup', 'a', 'mine'], { timeout: { identityName: 'mine.agentplatform@', onboardId: 'o-1' } });
     assert.equal(first.status, 1, first.said);
-    assert.deepEqual(h.left('a'), { identity: 'mine.agentplatform@', kind: 'agent', registrationStatus: 'timeout', onboardId: 'o-1' });
+    assert.deepEqual(h.left('a'), { identity: 'mine.agentplatform@', registeringAs: 'mine.agentplatform@', kind: 'agent', registrationStatus: 'timeout', onboardId: 'o-1', lastOnboardStatus: 'pending' });
     h.run(['setup', 'a', 'mine'], { registered: REGISTERED });
     assert.deepEqual(h.left('a'), REGISTERED, 'with the key of the first time');
   });

@@ -79,6 +79,27 @@ async function lookAgain({ client, facts, address }) {
   return ownOf(client, said ? [said] : maybeNames(facts.pendingName, facts.kind), address);
 }
 
+/**
+ * Of the names of one request (`names`), those that are on their way beside the one of `kind`, as keys.json keeps them. `say` hears about each that can't be had,
+ * with Junction41's reason.
+ */
+function moreOf(names, kind, say) {
+  const beside = (Array.isArray(names) ? names : []).filter((one) => one.kind !== kind);
+  for (const one of beside.filter((is) => is.status === 'refused')) say(`  ${untrusted(one.identity ?? `The name for ${one.kind}`, 100)} can't be had: ${untrusted(one.message ?? one.code ?? 'no reason given', 300)}`);
+  return beside.filter((one) => one.onboardId && one.identity).map(({ kind: its, identity, onboardId }) => ({ kind: its, identity, onboardId }));
+}
+
+/** Asks for the name, for one kind or for a list of them, and signs for it. `check(asked)` throws where Junction41 would make something else than it should. */
+async function signFor({ client, key, name, kinds, check = () => {} }) {
+  const { address, publicKey } = key;
+  const asked = await client.onboard(name, address, publicKey, kinds);
+  if (asked.status !== 'challenge' || !asked.challenge || !asked.token) throw new Error('Junction41 answered something else than a challenge. Nothing was registered.');
+  check(asked);
+  assertNotProtocolMessage(asked.challenge);
+  const signature = await key.signMessage(asked.challenge);
+  return { asked, sent: await client.onboardWithSignature(name, address, publicKey, asked.challenge, asked.token, signature, kinds) };
+}
+
 /** Waits until the name is there. Junction41 being away for a moment ends no waiting. */
 async function untilThere({ client, onboardId, whole, say }) {
   let told = null;
@@ -107,17 +128,18 @@ async function untilThere({ client, onboardId, whole, say }) {
  * @param {string} o.name      the name as typed, its first part
  * @param {string|null} o.shown   the whole name that the person was shown (new-name.js), or null if Junction41 didn't say it. Another one isn't registered
  * @param {object} [o.facts]   keys.json as it is now: an earlier run may have begun it
+ * @param {string[]} [o.also]  the kinds that the same name is asked for in the same request (more-names.js brings them in)
  * @param {boolean} [o.takesLight]   the command that was called has `--light`
  * @param {(patch: object) => void} o.save   writes facts to keys.json; undefined takes a field away
  * @param {(line: string) => void} [o.say]
- * @returns {Promise<{identity, iAddress, kind, isTakenOver: boolean}>} throws what the registration throws, with what to do
+ * @returns {Promise<{identity, iAddress, kind, isTakenOver: boolean, asWell: string[]}>} `asWell`: those of `also` that were asked for now. Throws what the registration throws, with what to do
  */
-async function registerIdentity({ client, key, name, shown = null, kind, facts = {}, save, say = () => {}, takesLight = false }) {
-  const { address, publicKey } = key; // one that can't be read stops here, before anything is noted
-  const done = ({ identity, iAddress }, isTakenOver) => {
+async function registerIdentity({ client, key, name, shown = null, kind, also = [], facts = {}, save, say = () => {}, takesLight = false }) {
+  const { address } = key; // one that can't be read stops here, before anything is noted
+  const done = ({ identity, iAddress }, isTakenOver, asWell = []) => {
     const itsKind = kindOfParent(identity, key.network) ?? kind;
     save({ ...NOTHING_OPEN, identity, iAddress, kind: itsKind });
-    return { identity, iAddress, kind: itsKind, isTakenOver };
+    return { identity, iAddress, kind: itsKind, isTakenOver, asWell };
   };
   const wait = async (onboardId, whole) => {
     try { return await untilThere({ client, onboardId, whole, say }); } catch (e) {
@@ -138,22 +160,33 @@ async function registerIdentity({ client, key, name, shown = null, kind, facts =
   save({ ...NOTHING_OPEN, pendingName: name, kind });
   const whole = shown ?? name;
   try {
-    const asked = await client.onboard(name, address, publicKey, kind);
-    if (asked.status !== 'challenge' || !asked.challenge || !asked.token) throw new Error('Junction41 answered something else than a challenge. Nothing was registered.');
-    if (shown && asked.identity && !identitiesEqual(shown, asked.identity)) {
-      throw Object.assign(new Error(`Junction41 would make ${untrusted(asked.identity, 100)} now, and not ${shown}. Nothing was registered. Run the same command again if you want that name.`), { code: 'NAME_DIFFERS' });
-    }
-    assertNotProtocolMessage(asked.challenge);
-    const signature = await key.signMessage(asked.challenge);
-    const sent = await client.onboardWithSignature(name, address, publicKey, asked.challenge, asked.token, signature, kind);
-    const its = sent.identity ?? asked.identity ?? shown;
-    save({ onboardId: sent.onboardId, registeringAs: its ?? undefined });
+    const isSet = also.length > 0;
+    /** What Junction41 says of this name: in a set it stands among the others, and the first one there may be another. */
+    const own = (is) => (isSet ? (is.names ?? []).find((one) => one.kind === kind) ?? {} : is);
+    const check = (is) => {
+      const { status, code, message, identity } = own(is);
+      if (isSet && status === 'refused') throw Object.assign(new Error(untrusted(message ?? code, 300)), { code });
+      if (isSet && !identity) throw new Error('Junction41 didn\'t say what becomes of each name. Nothing was registered.');
+      if (shown && identity && !identitiesEqual(shown, identity)) {
+        throw Object.assign(new Error(`Junction41 would make ${untrusted(identity, 100)} now, and not ${shown}. Nothing was registered. Run the same command again if you want that name.`), { code: 'NAME_DIFFERS' });
+      }
+    };
+    const { asked, sent } = await signFor({ client, key, name, kinds: isSet ? [kind, ...also] : kind, check });
+    const more = isSet ? moreOf(sent.names, kind, say) : [];
+    if (more.length) save({ moreNames: more });
+    if (isSet) check(sent);
+    const its = own(sent).identity ?? own(asked).identity ?? shown;
+    const { onboardId } = own(sent);
+    save({ onboardId, registeringAs: its ?? undefined });
     say(`  Junction41 registers ${its ?? name}. That takes a block or two, mostly some minutes.`);
-    return done(await wait(sent.onboardId, its ?? name), false);
+    return done(await wait(onboardId, its ?? name), false, also);
   } catch (e) {
     if (e.code === 'NAME_IN_PROGRESS') {
       e.message = `${whole} is being registered right now. If that is your own registration from before, run the same command again in a few minutes. If it isn't, choose another name.`;
     }
+    // Not one of several can be had: what counts here is why this one can't.
+    const its = e.code === 'NO_NAME_FREE' ? e.details?.names?.find((one) => one.kind === kind) : null;
+    if (its) Object.assign(e, { code: its.code, message: untrusted(its.message ?? its.code, 300) });
     if (e.code !== 'NAME_TAKEN') throw e;
     const { is, why, ...found } = await ownOf(client, shown ? [shown] : maybeNames(name, kind), address);
     if (is === 'own') return done(found, true);
@@ -167,4 +200,4 @@ async function registerIdentity({ client, key, name, shown = null, kind, facts =
   }
 }
 
-module.exports = { NOTHING_OPEN, lookAgain, registerIdentity, timedOut, whoseIdentity };
+module.exports = { NOTHING_OPEN, isThere, lookAgain, moreOf, nameBefore, registerIdentity, signFor, timedOut, whoseIdentity };

@@ -312,3 +312,41 @@ test('a keys.json that is JSON, but no object, says so', (t) => {
     assert.equal(bytesOf(id), text);
   }
 });
+
+// ── a second folder for a key (more-names.js) ────────────────────────────────
+
+test('another VerusID of the same key gets a folder of its own: the same signature, as open or as locked as the first, and it says whose coins it spends', async (t) => {
+  for (const pool of POOLS) {
+    const id = sovagent(t, pool);
+    const next = `${id}-data`;
+    const more = { identity: 'golden.sovdata@', iAddress: 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i', kind: 'data' };
+    if (pool === 'locked') {
+      await assert.rejects(door.share(next, id, more), { code: 'ELOCKED' });
+      assert.equal(fs.existsSync(path.join(AGENTS, next)), false, 'nothing half made');
+      continue;
+    }
+    assert.deepEqual(await door.share(next, id, more), { id: next, address: g.GOLDEN_ADDRESS, network: 'verustest', ...more, keyOf: id, hasKey: true });
+    await stillSigns(next, pool);
+    await stillSigns(id, pool);
+    assert.equal(fs.statSync(fileOf(next)).mode & 0o777, 0o600);
+    assert.equal((await door.share(`${next}-2`, next, more)).keyOf, id, 'the folder that the key came from');
+    const before = bytesOf(next);
+    await assert.rejects(door.share(next, id, more), { code: 'KEY_EXISTS' });
+    assert.equal(bytesOf(next), before);
+  }
+  await assert.rejects(door.share('b-1', 'nobody-here', {}), { code: 'NO_KEYS_FILE' });
+  await assert.rejects(door.share('../b-1', 'a-1', {}), /Invalid agent ID/);
+});
+
+test('it is signed for by whoever signs for the first: a key that a node has is marked so, and none is made while that isn\'t settled', async (t) => {
+  const id = sovagent(t, 'plain');
+  const mark = (is) => fs.writeFileSync(path.join(AGENTS, id, 'signing.json'), JSON.stringify(is));
+  const full = createDoor({ agentsDir: AGENTS, network: 'verustest', config: { signing: { mode: 'full' } } });
+  mark({ state: 'full', isGiven: true });
+  await full.share(`${id}-data`, id, { kind: 'data' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(AGENTS, `${id}-data`, 'signing.json'), 'utf8')), { state: 'full', isGiven: true });
+  await assert.rejects(door.share(`${id}-model`, id, {}), { code: 'SIGNING_MOVED' }, 'the setting says our own code, the key is the node\'s');
+  mark({ state: 'moving', isGiven: true });
+  await assert.rejects(door.share(`${id}-model`, id, {}), { code: 'SIGNING_MOVED' });
+  assert.equal(fs.existsSync(path.join(AGENTS, `${id}-model`)), false);
+});

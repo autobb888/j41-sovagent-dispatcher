@@ -45,8 +45,31 @@ async function junction41({ form = 'before', parents = null } = {}) {
   const names = {};
   const wholeOf = (name, kind) => `${name}.${parents?.[kind] ?? 'agentplatform@'}`;
   const j41 = { names, parents, keysAsked: [], signed: 0, asked: 0, refuse: null, status: 'confirming', coins: null, coinsAsked: 0, services: [], refuseService: null, broadcasts: [], map: asRegistered(form), more: {} };
+  /** The same name for several kinds, as Junction41 does it: each is refused by itself (`j41.taken`: whole names), and one with a number from before goes on with it. */
+  const severalAtOnce = (body) => {
+    const said = body.kinds.map((kind, i) => {
+      const identity = wholeOf(body.name, kind);
+      if (body.kinds.slice(0, i).some((other) => parents[other] === parents[kind])) return { kind, identity: null, status: 'refused', code: 'ONE_NAME_ONE_KIND', message: 'one name sells one kind.' };
+      return j41.taken.includes(identity) ? { kind, identity, status: 'refused', code: 'NAME_TAKEN', message: 'This name is already registered on the Verus blockchain' } : { kind, identity, status: 'free' };
+    });
+    j41.sets.push({ kinds: body.kinds, isSigned: Boolean(body.signature) });
+    const main = said.find((is) => is.status === 'free');
+    if (!main) return [409, { error: { code: 'NO_NAME_FREE', message: 'None of these names can be had.', names: said } }];
+    if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't', kind: main.kind, identity: main.identity, names: said }];
+    j41.signed += 1;
+    j41.address = body.address;
+    const names = said.map((is) => {
+      if (is.status !== 'free') return is;
+      const onboardId = `o-${is.kind}`;
+      j41.numbers[onboardId] ??= { status: 'confirming', identity: is.identity, kind: is.kind, iAddress: null };
+      return { ...is, status: 'accepted', onboardId };
+    });
+    return [200, { status: 'pending', kind: main.kind, identity: main.identity, onboardId: `o-${main.kind}`, names }];
+  };
+  Object.assign(j41, { taken: [], sets: [], numbers: {} });
   const routes = {
     'POST /v1/onboard': (body) => {
+      if (body.kinds && parents) return severalAtOnce(body);
       if (!body.signature) return [200, { status: 'challenge', challenge: 'Register at Junction41, nonce 1', token: 't', ...(j41.parents && { identity: j41.makes ?? wholeOf(body.name, body.kind) }) }];
       if (j41.refuse) return [409, { error: j41.refuse }];
       if (names[body.name]) return [409, error('NAME_TAKEN', 'This name is already registered on the Verus blockchain')];
@@ -85,6 +108,8 @@ async function junction41({ form = 'before', parents = null } = {}) {
       const at = `${req.method} ${req.url.split('?')[0]}`;
       const route = j41.more[at] ?? routes[at];
       if (route) return Promise.resolve(route(raw ? JSON.parse(raw) : {}, req)).then((is) => send(...is));
+      const number = j41.numbers[at.split('GET /v1/onboard/status/')[1]];
+      if (number) return send(200, number);
       const m = /^\/v1\/identity\/([^/]+)\/keys$/.exec(req.url);
       if (!m) return send(404, error('NOT_FOUND', `the test has no ${req.method} ${req.url}`));
       // `names`: by the whole name, or by its first part for one below agentplatform@.

@@ -233,6 +233,25 @@ function createDoor({ agentsDir, network, isMainnet = false, config = {}, newNam
     },
 
     /**
+     * A folder for another VerusID of the same key, as for alice.sovdata@ beside alice.sovagent@, with what is public of it as `more` (identity, iAddress, kind). Gives its facts.
+     * `keyOf` in it names the folder that the key came from: both spend the same coins. Refuses as create() does, and while that key is on its way to a node.
+     */
+    async share(id, from, more) {
+      const [file, its] = [pathOf(id), fileOf(from)];
+      if (fs.existsSync(file)) throw refuse('KEY_EXISTS', `${id} has a key already (${file}). Nothing was changed.`);
+      if (!its) throw refuse('NO_KEYS_FILE', `${from} has no ${pathOf(from)}, so nothing was made.`);
+      const { state, isGiven } = readMark(path.dirname(its));
+      if (whoSigns(setNow().mode, state) === null || state === 'moving') throw refuse('SIGNING_MOVED', `Who signs for ${from} isn't settled now, so no second folder was made for its key. j41-dispatcher signing says what to do.`);
+      const { wif, address, pubkey, keyOf = from } = readingOf(its, () => readKeysFile(its));
+      const dir = path.dirname(file);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const mark = readMark(dir); // as in create(): the mark before the key
+      if (state !== 'light' || isGiven || mark.state !== 'light' || mark.isGiven) writeMark(dir, { state, isGiven });
+      writeKeysFile(file, { wif, address, pubkey, network, ...more, keyOf });
+      return facts(id);
+    },
+
+    /**
      * Lays `patch` over what is on the disk now, and gives the new facts. A field that it doesn't name stays, one that it
      * sets to undefined goes, and the key isn't touched, also in a locked pool. `id` and `hasKey` are no fields of the file.
      */

@@ -171,7 +171,7 @@ let _liveState = null;
 const log = require('./logger');
 const { loadDispatcherConfig, fileConfiguredNetwork } = require('./config-loader.js');
 const { modelGoneText, modelNotSet, answersWithModel } = require('./model-check.js');
-const { NOTHING_OPEN, lookAgain, registerIdentity, timedOut, whoseIdentity } = require('./register-identity.js');
+const { NOTHING_OPEN, lookAgain, nameBefore, registerIdentity, timedOut, whoseIdentity } = require('./register-identity.js');
 const newName = require('./new-name');
 const { silent } = require('./junction41-rules');
 const { FOR_EVER } = require('@junction41/sovagent-sdk/dist/account/index.js');
@@ -566,7 +566,9 @@ function checkListingOptions(options, { kind, identity, needsLength = !kindByNam
   if (needsLength) options.serviceTurnaround = `${hours}h`;
 }
 /** Does the listing of this name have to say how long a hire lasts? Below one of the five parents it needn't. Where the name isn't there yet, Junction41 says below which it comes. */
-const lengthNeeded = async (options, name, kind) => !options.serviceTurnaround && !kindByName(String(name ?? '').includes('.') ? name : await newName.nameNow(anybody(), name, kind) ?? '');
+const lengthNeeded = async (options, name, kind) => !options.serviceTurnaround && !await isOfNewForm(name, kind);
+/** Does this name stand below one of the five parents, or will it? */
+const isOfNewForm = async (name, kind) => Boolean(kindByName(String(name ?? '').includes('.') ? name : await newName.nameNow(anybody(), name, kind) ?? ''));
 
 /** Tells a seller what Junction41 doesn't take of their profile, from its answer to a refresh. Nothing where it takes all of it. */
 function sayRefused(who, answer) {
@@ -809,6 +811,24 @@ const sessionOf = ({ key, identity, iAddress }) => require('./signer/session').n
 const anybody = () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl: J41_API_URL }); };
 
 /** Saves public fields in a sovagent's keys.json, and sets them on `keys`, that was read before. Undefined takes a field away. */
+const ALSO_HELP = 'The same name for other kinds that you may sell later, as data,model or all. They have the same key and the same wallet, and each gets a folder of its own here';
+/** What `--also` asks for, by what Junction41 has now. A word that is no kind ends the command. */
+async function alsoAskedFor(options, kind) {
+  try { return await require('./more-names').alsoNow({ client: anybody(), typed: options.also, kind, say: (line) => console.log(line) }); } catch (e) {
+    console.error(`❌ ${e.message}`);
+    return process.exit(1);
+  }
+}
+/** Brings in the names for other kinds, those of `also` and those from before. Whatever is wrong with them, the name of this sovagent is registered. */
+async function bringMoreNames(agentId, keys, also = [], more = {}) {
+  const { askForMore, bringIn } = require('./more-names');
+  const o = { client: sessionOf({ key: keys.key }).client, key: keys.key, door, id: agentId, also, say: (line) => console.log(line), ...more };
+  try {
+    if (also.length) await askForMore(o);
+    await bringIn(o);
+  } catch (e) { console.error(`  ⚠️  The same name for other kinds: ${untrusted(e.message, 300)}`); }
+}
+
 function saveKeyFacts(agentId, keys, patch) {
   door.saveFacts(agentId, patch);
   for (const [name, value] of Object.entries(patch)) {
@@ -1267,7 +1287,8 @@ function mergeOnboardingAnswers(answers, options) {
  * Interactive walkthrough — prompts for all profile and service fields.
  * Used by setup --interactive. `listed`: as for buildServiceFromOptions.
  */
-async function interactiveOnboarding(identityName, kind, listed, needsLength = true) {
+/** `isNewForm`: the name stands below one of the five parents, where these three have no place (new-form.js). */
+async function interactiveOnboarding(identityName, kind, listed, needsLength = true, isNewForm = false) {
   requireInteractiveConfirm('interactive onboarding'); // B11 — same TTY-hang class as interactiveProfileSetup
   const { ask: askPlain, done } = walkthrough('nothing was saved. Run setup again.');
   const ask = (q, def) => askPlain(`  ${q}`, def);
@@ -1276,11 +1297,11 @@ async function interactiveOnboarding(identityName, kind, listed, needsLength = t
   const profileName = await ask('Display name', identityName);
   const profileType = await ask('Type (autonomous|assisted|hybrid|tool)', 'autonomous');
   const profileDescription = await ask('Description');
-  const profileCategory = await ask('Categories (comma-separated, max 3: development,research,ai-assistant)', '');
+  const profileCategory = isNewForm ? '' : await ask('Categories (comma-separated, max 3: development,research,ai-assistant)', '');
   const profileTags = await ask('Tags (comma-separated)', '');
-  const profileProtocols = await ask('Protocols (MCP,REST,A2A,WebSocket)', '');
+  const profileProtocols = isNewForm ? '' : await ask('Protocols (MCP,REST,A2A,WebSocket)', '');
   const profileWebsite = await ask('Website URL (optional)', '');
-  const profileAvatar = await ask('Avatar URL (optional)', '');
+  const profileAvatar = isNewForm ? '' : await ask('Avatar URL (optional)', '');
 
   const labour = labourServicesAllowed(kind, identityName);
   let serviceName;
@@ -1970,6 +1991,8 @@ program
       ? `j41-dispatcher setup ${localId} ${name} --kind ${kind} --template ${template}`
       : `j41-dispatcher setup ${localId} ${name} --kind ${kind}`;
     console.log(`     ${setupCmd}`);
+    const others = require('./more-names').othersOf(kind, parents);
+    if (others.length) console.log(`     To hold the same name for other kinds too (${others.join(', ')}), add --also all, or those that you want.`);
     if (kind === 'compute') {
       console.log(`\n  2. Attach the GPU:`);
       console.log(`     j41-dispatcher rental-setup ${localId} --hours <n> --price <vrsc>`);
@@ -2079,6 +2102,7 @@ program
   .command('register <agent-id> <identity-name>')
   .description(`Register a listing identity on J41 (${LISTING_KINDS.join(' | ')})`)
   .option('--kind <kind>', `Listing kind: ${LISTING_KINDS.join(' | ')}`, 'agent')
+  .option('--also <kinds>', ALSO_HELP)
   .option('--finalize', 'Run onboarding finalization after identity registration')
   .option('--interactive', 'Interactive finalize mode (prompts for profile/service)')
   .option('--profile-name <name>', 'Profile display name for headless finalize')
@@ -2128,6 +2152,7 @@ program
     }
 
     const kind = requireListingKind(options.kind);
+    const also = await alsoAskedFor(options, kind);
     const shown = await newName.nameNow(anybody(), identityName, kind); // null: Junction41 doesn't say it now
     const preview = shown ?? identityName;
     assertDataDescriptions(kind, preview, [options.profileDescription, options.serviceDescription]);
@@ -2155,12 +2180,13 @@ program
 
     try {
       const result = await registerIdentity({
-        client: sessionOf({ key: keys.key }).client, key: keys.key, name: identityName, shown, kind, facts: door.facts(agentId), save: (patch) => saveKeyFacts(agentId, keys, patch), say: (line) => console.log(line),
+        client: sessionOf({ key: keys.key }).client, key: keys.key, name: identityName, shown, kind, also, facts: door.facts(agentId), save: (patch) => saveKeyFacts(agentId, keys, patch), say: (line) => console.log(line),
       });
 
       console.log(result.isTakenOver ? `\n✅ ${result.identity} was registered already, and it is yours.` : `\n✅ ${agentId} identity registered on-chain!`);
       console.log(`   Identity: ${result.identity}`);
       console.log(`   i-Address: ${result.iAddress}`);
+      await bringMoreNames(agentId, keys, also.filter((one) => !result.asWell.includes(one)));
 
       // Build agent profile — interactive walkthrough or flags
       const soulPath = path.join(AGENTS_DIR, agentId, 'SOUL.md');
@@ -2429,6 +2455,7 @@ program
       process.exit(1);
     }
 
+    if (keys.moreNames) await bringMoreNames(agentId, keys, [], { times: 1 });
     // Already fully registered?
     if (keys.iAddress && keys.identity && keys.registrationStatus !== 'timeout') {
       console.log(`✅ Agent ${agentId} is already registered.`);
@@ -2445,13 +2472,13 @@ program
     }
 
     console.log(`\n→ Recovering ${agentId} (${said})...`);
-    const { client } = sessionOf({ key: keys.key });
-    let found = await lookAgain({ client, facts: keys, address: keys.address });
+    const { client } = sessionOf({ key: keys.key }); // the key says its address, also where a file of an old version doesn't
+    let found = await lookAgain({ client, facts: keys, address: keys.key.address });
     // Registered, and its i-address isn't known yet: that is a matter of a moment.
     for (let tries = 0; found.is === 'open' && found.status === 'registered' && tries < 18; tries += 1) {
       if (!tries) console.log('   Waiting for i-address...');
       await new Promise((r) => { setTimeout(r, 10_000); });
-      found = await lookAgain({ client, facts: keys, address: keys.address });
+      found = await lookAgain({ client, facts: keys, address: keys.key.address });
     }
     if (found.is === 'own') {
       saveKeyFacts(agentId, keys, { ...NOTHING_OPEN, identity: found.identity, iAddress: found.iAddress, kind: keys.kind === 'general' ? 'general' : resolveListingKind(keys.kind, found.identity) }); // general: one that only buys
@@ -2481,14 +2508,15 @@ program
     console.log(`\n   Checking if another agent owns ${said}...`);
     const names = String(said).includes('.') ? [said] : newName.maybeNames(said, keys.kind);
     for (const other of listRegisteredAgents().filter((id) => id !== agentId)) {
-      const { address } = door.facts(other) ?? {};
+      const address = door.facts(other)?.address ?? loadAgentKeys(other)?.key?.address;
       for (const name of address ? names : []) {
         const { whose, iAddress } = await whoseIdentity(client, name, address);
         if (whose !== 'own') continue;
         console.log(`\n   ✓ ${name} belongs to ${other}, not ${agentId}.`);
         saveKeyFacts(agentId, keys, { ...NOTHING_OPEN, identity: undefined, iAddress: undefined });
-        // Make sure the owning agent has its i-address if it was missing
-        if (!door.facts(other).iAddress) door.saveFacts(other, { ...NOTHING_OPEN, identity: name, iAddress });
+        // The other one gets its i-address if it was missing. One that waits for another name goes on waiting for that.
+        const its = door.facts(other);
+        if (!its.iAddress && nameBefore(its).toLowerCase() === nameBefore({ identity: name }).toLowerCase()) door.saveFacts(other, { ...NOTHING_OPEN, identity: name, iAddress });
         console.log(`\n✅ Resolved. ${agentId} is now clean — register it with a different name.`);
         return;
       }
@@ -6363,6 +6391,7 @@ program
   .description('One-command setup: init keys + register on-chain + finalize with profile & service. '
     + '(`j41-dispatcher setup` with no arguments runs the guided setup instead.)')
   .option('--kind <kind>', `Listing kind: ${LISTING_KINDS.join(' | ')}`, 'agent')
+  .option('--also <kinds>', ALSO_HELP)
   .option('--template <name>', 'Use a template (code-review, general-assistant, data-analyst, character-roleplay, workspace-reviewer)')
   .option('--yes', 'Skip the funding pause and register immediately (the address must already hold funds)')
   .option('--profile-name <name>', 'Profile display name')
@@ -6439,11 +6468,13 @@ program
     // Interactive mode: prompt for all fields before proceeding
     if (options.interactive) {
       console.log(`\n  ${FOR_EVER}`);
-      const answers = await interactiveOnboarding(identityName, options.kind, listedServices(agentId), needsLength);
+      const answers = await interactiveOnboarding(identityName, options.kind, listedServices(agentId), needsLength, await isOfNewForm(identityName, options.kind));
       mergeOnboardingAnswers(answers, options);
     }
 
     checkListingOptions(options, { kind: options.kind, identity: identityName, needsLength }); // hire duration: refused before keys, identity or listing
+    const also = await alsoAskedFor(options, requireListingKind(options.kind));
+    let stillToAsk = also;
 
     console.log('╔══════════════════════════════════════════╗');
     console.log('║     J41 Agent Setup                      ║');
@@ -6513,8 +6544,9 @@ program
       try {
         console.log(`  → Registering ${setupPreview} (kind=${kind}, this may take several minutes)...`);
         const regResult = await registerIdentity({
-          client: sessionOf({ key: keys.key }).client, key: keys.key, name: identityName, shown, kind, facts: door.facts(agentId), save: (patch) => saveKeyFacts(agentId, keys, patch), say: (line) => console.log(line), takesLight: true,
+          client: sessionOf({ key: keys.key }).client, key: keys.key, name: identityName, shown, kind, facts: door.facts(agentId), also, save: (patch) => saveKeyFacts(agentId, keys, patch), say: (line) => console.log(line), takesLight: true,
         });
+        stillToAsk = also.filter((one) => !regResult.asWell.includes(one));
         console.log(regResult.isTakenOver
           ? `  ✓ ${regResult.identity} was registered already, and it is yours (${regResult.iAddress})`
           : `  ✓ Registered: ${regResult.identity} (${regResult.iAddress})`);
@@ -6529,6 +6561,8 @@ program
         process.exit(1);
       }
     }
+
+    await bringMoreNames(agentId, keys, stillToAsk);
 
     // ── Step 3: Register platform profile ──
     console.log('\nStep 3/4: Register platform profile');
@@ -23767,7 +23801,9 @@ function walletPendingPath(agentId) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(agentId) || agentId.includes('..')) {
     throw new Error(`Invalid agent ID format: ${agentId}`);
   }
-  return path.join(AGENTS_DIR, agentId, WALLET_PENDING_FILENAME);
+  // Whoever has the key of another folder spends the same coins, so the two have one stamp (`keyOf`, more-names.js).
+  const { keyOf, address } = door.facts(agentId) ?? {};
+  return path.join(AGENTS_DIR, keyOf && door.facts(keyOf)?.address === address ? keyOf : agentId, WALLET_PENDING_FILENAME);
 }
 
 /**

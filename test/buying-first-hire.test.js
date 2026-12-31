@@ -23,7 +23,7 @@ async function shopper(t, { coins = (R) => [plain(R, 1e8)], role = 'buyer', pric
   const x = await scene(t, { me, noted: null, service: { price } });
   const { s } = x;
   keepSeller(path.join(x.home, '.j41', 'dispatcher'), JOB, { who: SELLER, name: NAME, amount: price });
-  Object.assign(s, { looks: true, job: { ...s.job, buyerVerusId: I, amount: price, payment: { ...s.job.payment, feeAmount: price * 0.05 } } });
+  Object.assign(s, { looks: true, sellers: { ...s.sellers, [I]: me.address }, job: { ...s.job, buyerVerusId: I, amount: price, payment: { ...s.job.payment, feeAmount: price * 0.05 } } });
   fs.writeFileSync(path.join(x.home, '.j41', 'dispatcher', 'agents', 'agent-1', 'keys.json'), JSON.stringify({ ...me, identity: 'shop.agentplatform@', iAddress: I, ...(role && { role }), ...facts }), { mode: 0o600 });
   let list = coins(me.address);
   let taken = 0;
