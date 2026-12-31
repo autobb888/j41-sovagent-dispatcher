@@ -228,7 +228,7 @@ test('who somebody typed: an i-address says it by itself, a name says the node',
   assert.deepEqual(asked, []);
   assert.deepEqual([(await sellerTyped({ typed: 'shop.agentplatform', chain })).who, asked.at(-1)], [SELLER, 'getidentity shop.agentplatform@']);
   assert.deepEqual((await sellerTyped({ typed: SELLER, withKeys: true, chain })).state.primaryaddresses, [KEY, SECOND]);
-  assert.match((await sellerTyped({ typed: 'shop', chain })).message, /^The Verus node knows no identity called shop@\. Nothing was paid\. Type the full name, like shop\.agentplatform@, or the i-address\.$/);
+  assert.match((await sellerTyped({ typed: 'shop', chain })).message, /^The Verus node knows no identity called shop@\. Nothing was paid\. Type the whole name up to the @, like shop\.sovagent@ or shop\.agentplatform@, or the i-address\.$/);
 });
 
 test('whom a job was ordered from is written once: no later order can change it, and a note that can\'t be read is none', (t) => {

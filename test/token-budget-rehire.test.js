@@ -37,10 +37,5 @@ test('a paused job stays the same job until its pause time', () => {
   const entry = { job: { id: 'job-a' }, pausedAt, pauseTtlMin: 60, readyToRespawn: true };
   assert.deepEqual(findExpired([entry], pausedAt + 59 * 60000), []);
   assert.equal(findExpired([entry], pausedAt + 60 * 60000).length, 1);
-  const cli = fs.readFileSync(path.join(SRC, 'cli.js'), 'utf8');
-  const reactivate = cli.slice(
-    cli.indexOf(".command('reactivate <buyer-agent-id> <job-id>')"),
-    cli.indexOf(".command('pay-shielded <agent-id> <job-id>')"),
-  );
-  assert.match(reactivate, /\/reactivate`, \{\}\)/);
+  // That `reactivate` goes on with that same job, for nothing or for its fee: test/reactivate-pay.test.js.
 });

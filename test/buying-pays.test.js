@@ -108,3 +108,10 @@ test('a mistake of this program is no riddle for the person: what it means for t
     assert.match(fs.readFileSync(file, 'utf8'), /Cannot read properties of undefined[\s\S]*payment-breaks\.js/);
   }
 });
+
+test('a network that is away is no mistake of this program', () => {
+  const { isOwnFault, saidOf } = require('../src/own-fault');
+  const away = new TypeError('fetch failed');
+  assert.deepEqual([isOwnFault(away), isOwnFault(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') })), saidOf(away)], [false, false, 'fetch failed']);
+  assert.equal(isOwnFault(new TypeError('x is not a function')), true);
+});

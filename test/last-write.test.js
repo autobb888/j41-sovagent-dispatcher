@@ -7,7 +7,7 @@ const path = require('node:path');
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'last-write-home-'));
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { overtaken } = require('../src/last-write');
+const { keepWrite, overtaken, whatWaits } = require('../src/last-write');
 const { runOffer } = require('../src/offer-commands');
 const { keyOf } = require('./helpers/key-of');
 const { movedChain } = require('./helpers/offer-chain');
@@ -57,6 +57,14 @@ test('an update that the network has dropped holds up nothing, one that nobody c
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), at: Date.now() - 31 * 60_000 }));
   chain.waiting = null;
   assert.equal((await set(chain, '50')).wrong, null);
+});
+
+test('an update that is what stands there now holds up nothing, whatever Junction41 says of it', async () => {
+  const silent = { getTxStatus: async () => { throw new Error('no answer'); } };
+  keepWrite(ME, 'e'.repeat(64));
+  assert.equal((await whatWaits(silent, ME, 'f'.repeat(64)))?.code, 'NODE_WRITE_WAITS');
+  assert.equal(await whatWaits(silent, ME, 'e'.repeat(64)), null);
+  assert.equal(await whatWaits(silent, ME, 'f'.repeat(64)), null, 'and it is forgotten');
 });
 
 test('the network\'s words for an identity that somebody else has just changed say that nothing was written, but never where nobody knows whether ours went out', () => {
