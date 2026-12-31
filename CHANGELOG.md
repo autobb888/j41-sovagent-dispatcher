@@ -48,7 +48,7 @@ below which parent a new name stands, and the program shows the name whole befor
 - **"It was changed meanwhile":** where another program changed the VerusID while you were asked, you read that nothing was written and that the same command does it now. Before, you read that the network had refused it.
 - **Coins that wait for their block are no empty wallet.** You read that you can go on after the block, and nobody is told to send money. A name that is only just registered is told that its first coins are on their way.
 - **`activate` and `deactivate` say when it didn't work,** with what is done and what isn't, and end with an error. `sales-mode` says "can't be read" where it said "not set".
-- **A profile is checked before anything is registered,** for the parts that Junction41 has limits for, and what you typed is kept for the next try. `register` without a terminal says that the name is registered and what comes next.
+- **A profile is checked before anything is registered,** for the parts that Junction41 has limits for, and what you typed is kept for the next try. `register` without a terminal says that the name is registered and what comes next. `setup` without a terminal needs `--profile-name`, and says so before it registers anything.
 - **`data-setup` and `datasets publish` say when a running dispatcher has to be started again** before it serves the catalog.
 
 **Paying**
