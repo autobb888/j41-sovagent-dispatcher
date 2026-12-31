@@ -67,6 +67,7 @@ async function platform(s) {
       if (/^GET \/v1\/identity\/[^/]+\/history$/.test(at)) return ok({ history: [{ height: 900, identity: { identityaddress: at.split('/')[3], primaryaddresses: [s.payTo], minimumsignatures: 1, flags: 0 } }] });
       const login = loginAnswer(req);
       if (login) return ok(login);
+      if (at === 'GET /v1/me/identity/raw') return ok({ identity: { name: 'buyer', contentmultimap: s.account ?? {} } }); // `account`: what stands on the buyer's own VerusID
       if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=sess1; Path=/' });
       if (at === `GET /v1/jobs/${JOB}`) {
         if (s.jobFails) return send(400, { error: { code: 'BROKEN', message: 'no' } });

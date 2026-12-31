@@ -22,6 +22,7 @@ const {
   writeIdentityUpdate,
   refreshListing,
 } = require('./onchain-listing');
+const { hasMoved } = require('./key-names');
 const { writeFailureLines } = require('./listing-pause');
 const { NOT_SOLD, OFF, soldModes, unsoldModes, soldText } = require('./contract-modes');
 const { parseContractTerms, termsHash, SUPPORTED_TOKENIZERS } = require('@junction41/sovagent-sdk/dist/contracts/terms.js');
@@ -61,6 +62,7 @@ function unsoldTerms(raw) {
 function planTerms(identityData, { name, raw, listingType = null }) {
   const unsold = unsoldTerms(raw);
   if (unsold) return unsold;
+  if (hasMoved(identityData)) return fail('TERMS_NO_PLACE', 'Its listings are offers, and an offer has no place for contract terms. Nothing was written.');
   const read = readOnChainServices(identityData);
   if (!read.ok) return read;
   const found = findOne(read.present ? read.all : [], name);

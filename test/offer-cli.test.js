@@ -24,9 +24,9 @@ test('offer list, set and retire: one update for each, with that offer alone, an
   const nobody = await go('set', 'a', 'code-review', '--refund-percent', '50');
   assert.deepEqual([nobody.code, nobody.sent], [1, []], nobody.said);
   assert.match(nobody.said, /Money back: at least 50%[^]*Nobody answered, so nothing was written/);
-  const set = await go('set', 'a', 'code-review', '--refund-percent', '50', '--away', 'time', '--yes');
+  const set = await go('set', 'a', 'code-review', '--refund-percent', '50', '--away', 'nothing', '--yes');
   assert.deepEqual([set.code, set.sent.length], [0, 1], set.said);
-  assert.deepEqual(offersIn(set.sent[0]), [{ ...REVIEW, terms: { refundPercent: 50, away: 'time' } }]);
+  assert.deepEqual(offersIn(set.sent[0]), [{ ...REVIEW, terms: { refundPercent: 50, away: 'nothing' } }]);
   assert.equal(identityOfTx(set.sent[0]).contentmultimap[at('listing.since')].length, 1, 'the keys with one value are written again');
 
   const profile = path.join(home, '.j41', 'dispatcher', 'agents', 'a', 'profile.json');

@@ -48,11 +48,11 @@ test('list: one line for each, with what it costs and what stands out; show: wha
 
 test('set: the seller reads what a buyer will read and is asked once; one update writes that offer and nothing else of what they sell', async () => {
   const chain = movedChain(ALL, mine);
-  const { said, asked, text } = await run(chain, 'set', 'code-review', { refundPercent: '50', refundHours: '96', complainHours: '48', rework: '3', away: 'time', stopped: 'Unused' });
+  const { said, asked, text } = await run(chain, 'set', 'code-review', { refundPercent: '50', refundHours: '96', complainHours: '48', rework: '3', away: 'nothing', stopped: 'Unused' });
   assert.deepEqual(asked, ['Write it?']);
-  assert.match(text, /Money back: at least 50% if you are right[^]*A refund is paid within 4 days\.[^]*complain up to 48 hours after a delivery\.\n[^]*3 times[^]*Junction41 doesn't measure it[^]*Hires that are open keep the terms[^]*costs next to nothing/);
+  assert.match(text, /Money back: at least 50% if you are right[^]*A refund is paid within 4 days\.[^]*complain up to 48 hours after a delivery\.\n[^]*3 times[^]*Hires that are open keep the terms[^]*costs next to nothing/);
   assert.match(said.at(-1), /^✅ code-review is written \([0-9a-f]{64}\)\. Junction41 shows it once that is in a block\.$/);
-  const now = { ...REVIEW, terms: { refundPercent: 50, refundHours: 96, complainHours: 48, rework: 3, away: 'time', stopped: 'unused' } };
+  const now = { ...REVIEW, terms: { refundPercent: 50, refundHours: 96, complainHours: 48, rework: 3, away: 'nothing', stopped: 'unused' } };
   assert.deepEqual([lastWrite(chain), chain.offers().translate], [[now], TRANSLATE]);
   // The same again writes nothing and asks nothing.
   const again = await run(chain, 'set', 'code-review', { refundPercent: '50' });
@@ -81,7 +81,7 @@ test('set: what isn\'t right is said by its option, before anything is asked', a
     ['code-review', { refundHours: '71' }, /--refund-hours takes 72 to 168/],
     ['code-review', { complainHours: '23' }, /--complain-hours takes 24 to 168/],
     ['code-review', { rework: '11' }, /--rework takes 0 to 10/],
-    ['code-review', { away: 'all' }, /--away takes nothing or time/],
+    ['code-review', { away: 'time' }, /--away takes nothing, or "rule"/],
     ['code-review', { redoHours: '12' }, /--redo-hours isn't for a listing of the kind agent/],
     ['small-box', { complainHours: '48' }, /--complain-hours isn't for a listing of the kind compute: a buyer can complain as long as the rented time runs/],
     ['harvests', { rework: '2' }, /--rework isn't for a listing of the kind data/],
@@ -97,9 +97,9 @@ test('set: what isn\'t right is said by its option, before anything is asked', a
   }
   assert.match((await run(chain, 'list', undefined, { rework: '2' })).wrong, /Only `offer set` takes --rework/);
   await run(chain, 'set', 'harvests', { redoHours: '12', refundPercent: '100' });
-  assert.deepEqual(chain.offers().harvests, { ...DATA, data: { ...DATA.data, redo: { hours: 12 } }, terms: { refundPercent: 100 } });
+  assert.deepEqual(chain.offers().harvests, { ...DATA, data: { ...DATA.data, redo: { hours: 12 } }, terms: { redoHours: 12, refundPercent: 100 } });
   await run(chain, 'set', 'harvests', { redoHours: 'rule' });
-  assert.deepEqual(chain.offers().harvests.data, DATA.data);
+  assert.deepEqual([chain.offers().harvests.data, chain.offers().harvests.terms], [DATA.data, { refundPercent: 100 }]);
 });
 
 test('set --file: a whole offer, new or in place of one; it keeps its id and its kind', async () => {

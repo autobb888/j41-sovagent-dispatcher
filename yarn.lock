@@ -129,10 +129,10 @@
   resolved "https://registry.yarnpkg.com/@junction41/secure-setup/-/secure-setup-0.3.0.tgz#3c7ddd9601ae3ec4a7c032b75ff6421ca0c613c1"
   integrity sha512-M3bX0lxx5gg0PIsVYUH98cK8sdQcfbqzXm8kgEs8t+Z/st7glNbRqfVtiXEGDvurUGkgiJEs3x9its+JIG1syQ==
 
-"@junction41/sovagent-sdk@2.26.1":
-  version "2.26.1"
-  resolved "https://registry.yarnpkg.com/@junction41/sovagent-sdk/-/sovagent-sdk-2.26.1.tgz#4b3643f58feb88b1bb21dea48e90c1dcc73fa4af"
-  integrity sha512-/G4zlwGVcaqXlOzLD/NyAzZmoddTlnEVhVvEA+bJ0k7qEIgRaZtzrt7C6nuXN5yO5/KD08eo8XqmSOg7zdM4Ig==
+"@junction41/sovagent-sdk@2.27.0":
+  version "2.27.0"
+  resolved "https://registry.yarnpkg.com/@junction41/sovagent-sdk/-/sovagent-sdk-2.27.0.tgz#bd41a2cfe8fab778a52cbdcfd06d4210a373fbf4"
+  integrity sha512-yl1qwSyYzv4+76D/U0TAQNclOJbopX+n4sVKKTVHWWLHR9e+UdsX14bQ3d9E98uBtzGMubHY3axTFx69GQHuFA==
   dependencies:
     "@noble/ciphers" "1.3.0"
     "@noble/curves" "1.9.7"

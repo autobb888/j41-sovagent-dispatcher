@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { readOffer, writeOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
-const { hasMoved, idFor, offerOfEntry, offersOf } = require('../src/offers');
+const { entriesOf, entryAdditions, hasMoved, idFor, offerAdditions, offerOfEntry, offersOf, percentAdditions } = require('../src/offers');
 const { planCatalogWrite, planPauseWrite, planPublishWrite, planRemoveService, planReprice, readOnChainServices, servicesAdditions } = require('../src/onchain-listing');
 const { buildAgentContentMultimap, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { REVIEW, TRANSLATE, COMPUTE, DATA, MODEL, movedData } = require('./helpers/offers');
@@ -85,7 +85,7 @@ test('one that is taken off is retired, for its id never comes again', () => {
 test('a new edition of the data changes the catalog of its offer', () => {
   const hash = 'ab'.repeat(32);
   const odd = { ...DATA, data: { ...DATA.data, redo: { hours: 12 }, more: 1 } };
-  assert.deepEqual(written(planCatalogWrite(movedData([REVIEW, odd]), { entryName: 'Harvests', catalogHash: hash })), { harvests: { ...odd, data: { ...odd.data, catalog: hash } } });
+  assert.deepEqual(written(planCatalogWrite(movedData([REVIEW, odd]), { entryName: 'Harvests', catalogHash: hash })), { harvests: { ...odd, terms: { redoHours: 12 }, data: { ...odd.data, catalog: hash } } }, 'the time for a second try stands at both its places');
   const first = written(planCatalogWrite(movedData([REVIEW]), { entryName: 'My harvests', catalogHash: hash, newEntry: { pricing: [{ currency: 'VRSCTEST', amount: '0' }] } }));
   assert.deepEqual(first, { 'my-harvests': { v: 1, id: 'my-harvests', name: 'My harvests', status: 'active', sovguard: 'none', data: { catalog: hash } } });
 });
@@ -124,7 +124,7 @@ test('an id is made from the name, and never twice', () => {
   assert.equal(idFor('A'.repeat(31) + ' b', []), 'a'.repeat(31));
 });
 
-test('an entry of before becomes an offer: price, hours, percent, packs and hosting as they are, and no promise that the seller didn\'t make', () => {
+test('an entry of before becomes an offer: price, hours, percent and packs as they are, and no promise that the seller didn\'t make', () => {
   const packs = [{ id: 'ten', name: 'Ten reviews', unit: 'review', units: 10, days: 90, price: { currency: 'VRSCTEST', amount: '12' }, gift: 1 }];
   const entry = {
     name: 'Code review', serviceType: 'agent', status: 'active', description: 'Reads your code.', category: 'development', pricing: [{ currency: 'VRSCTEST', amount: '1.5' }, { currency: 'VRSCTEST', amount: 1.5 }, { currency: 'USDX', amount: '3' }],
@@ -133,14 +133,31 @@ test('an entry of before becomes an offer: price, hours, percent, packs and host
   const { offer, left } = offerOfEntry({ ...entry, turnaround: '3 hours' }, { id: 'code-review', network: 'verustest', percent: 7 });
   assert.deepEqual(offer, {
     v: 1, id: 'code-review', name: 'Code review', text: 'Reads your code.', category: 'development', status: 'active', price: [{ currency: 'VRSCTEST', amount: '1.5' }, { currency: 'USDX', amount: '3' }],
-    sovguard: 'junction41', packs, hosting: { open: true, cut: 10 }, agent: { length: '180m', extensionPercent: 7 }, badge: { gold: true },
+    sovguard: 'junction41', packs, agent: { length: '180m', extensionPercent: 7 }, badge: { gold: true },
   });
   assert.equal(readOffer(writeOffer(offer)).ok, true);
-  assert.deepEqual(left.sort(), ['paymentTerms', 'privateMode', 'refundPolicy', 'resolutionWindow', 'terms', 'idleTimeout'].sort());
+  assert.deepEqual(left.sort(), ['hosting', 'paymentTerms', 'privateMode', 'refundPolicy', 'resolutionWindow', 'terms', 'idleTimeout'].sort());
   // A time that Junction41 can't read is 60 minutes today, and that is its rule for an offer that says nothing.
   assert.deepEqual(offerOfEntry(entry, { id: 'a', network: 'verustest', percent: null }).offer.agent, {});
   // Only `true` turns Junction41's SovGuard on.
   assert.equal(offerOfEntry({ ...entry, sovguard: 'yes' }, { id: 'a', network: 'verustest' }).offer.sovguard, 'none');
+});
+
+const SELLER = 'iATtWmAcKBsX38sQNCFdyd6AbAPUx8Wctj';
+test('what offers had once and no offer gets any more goes when one is written again; money back for time away is a promise, and only its seller takes it out', () => {
+  const old = { ...REVIEW, hosting: { open: true, cut: 10, approval: 'manual' }, terms: { refundPercent: 40, judge: SELLER } };
+  const plan = (vdxfAdditions) => ({ ok: true, vdxfAdditions });
+  const hexOfOld = (offer) => Buffer.from(JSON.stringify(offer)).toString('hex');
+  const withRaw = (offer) => { const data = movedData([REVIEW]); data.content.values = data.content.values.map((v) => (v.item === REVIEW.id ? { ...v, value: hexOfOld(offer) } : v)); return data; };
+  assert.equal(entriesOf(withRaw(old))[0].name, REVIEW.name, 'and it is read as ever');
+  assert.deepEqual(offerAdditions(entriesOf(withRaw(old)), withRaw(old)), {}, 'nothing changed, nothing written');
+  const { hosting: _h, ...rest } = old;
+  assert.deepEqual(written(plan(entryAdditions({ name: REVIEW.name, category: 'other' }, withRaw(old)))), { [REVIEW.id]: { ...rest, category: 'other', terms: { refundPercent: 40 } } });
+  assert.deepEqual(Object.keys(written(plan(percentAdditions(9, withRaw(old))))[REVIEW.id]).filter((f) => ['hosting', 'contract'].includes(f)), []);
+  const away = withRaw({ ...REVIEW, terms: { away: 'time' } });
+  assert.throws(() => entryAdditions({ name: REVIEW.name, category: 'other' }, away), { code: 'OFFER_REFUSED', message: /money back for time that you were away, and no offer says that any more\. Take it out: j41-dispatcher offer set <sovagent> code-review --away nothing/ });
+  // Whoever ends such an offer isn't asked for anything.
+  assert.equal(written(plan(offerAdditions([], away)))[REVIEW.id].status, 'retired');
 });
 
 test('each kind of an entry', () => {

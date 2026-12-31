@@ -8,7 +8,7 @@ const helpers = require('./helpers/offer');
 const { printableText } = require('./hire');
 const { networkOf } = require('./key-names');
 const { silent } = require('./junction41-rules');
-const { amountText, coinOf, entryAdditions, hasMoved, hexOf, idFor, kindOf, offerKey, offersOf } = require('./offers');
+const { amountText, coinOf, entryAdditions, goneIn, hasMoved, hexOf, idFor, kindOf, offerKey, offersOf, withoutGone } = require('./offers');
 const { notReadYet, refreshListing, writeIdentityUpdate } = require('./onchain-listing');
 const { sayWhoReads } = require('./who-can-read');
 
@@ -21,9 +21,9 @@ const PROMISES = {
   refundHours: { flag: '--refund-hours', about: 'how long a refund takes', ...between(72, 168) },
   complainHours: { flag: '--complain-hours', about: 'how long after a delivery a buyer can complain', ...between(24, 168) },
   rework: { flag: '--rework', about: 'how often a buyer can send the work back without paying more', ...between(0, 10) },
-  away: { flag: '--away', about: 'what comes back for time that you were away', ...oneOf('nothing', 'time') },
+  away: { flag: '--away', about: 'what comes back for time that you were away', ...oneOf('nothing') },
   stopped: { flag: '--stopped', about: 'what comes back when a pack ends halfway', ...oneOf('nothing', 'unused') },
-  redoHours: { flag: '--redo-hours', about: 'data only: how long a second try takes when the data fails its check', ...between(1, 72) },
+  redoHours: { flag: '--redo-hours', about: 'data and skills: how long a second try takes when what was sent fails its check', ...between(1, 72) },
 };
 /** What `set` takes besides a whole offer. */
 const OPTIONS = { ...PROMISES, ...Object.fromEntries(Object.entries(helpers.FLAGS).map(([name, { flag, about }]) => [name, { flag, about, words: helpers.TAKES }])) };
@@ -46,18 +46,16 @@ function promisesIn(options, calledAs = (name) => PROMISES[name].flag) {
 function withPromises(offer, said) {
   const kind = kindOf(offer);
   const isCatalog = kind === 'data' || kind === 'skill';
-  const has = { refundPercent: true, refundHours: true, complainHours: !isCatalog && kind !== 'compute', rework: !isCatalog, away: true, stopped: true, redoHours: kind === 'data' };
+  const has = { refundPercent: true, refundHours: true, complainHours: !isCatalog && kind !== 'compute', rework: !isCatalog, away: true, stopped: true, redoHours: isCatalog };
   const next = { ...offer, terms: { ...offer.terms } };
   for (const [name, value] of Object.entries(said)) {
     if (!has[name] && value !== null) throw refuse(`${PROMISES[name].flag} isn't for a listing of the kind ${kind}: ${name === 'complainHours' && kind === 'compute' ? 'a buyer can complain as long as the rented time runs' : 'it has no such promise'}.`);
-    if (name === 'redoHours') {
-      if (!next.data) continue;
+    if (value === null) delete next.terms[name]; else next.terms[name] = value;
+    if (name === 'redoHours' && next.data) { // data says it at its old place too, and writeOffer fills that in
       const { redo, ...data } = next.data;
       const { hours: _hours, ...rest } = redo ?? {};
-      const now = value === null ? rest : { ...rest, hours: value };
-      next.data = Object.keys(now).length ? { ...data, redo: now } : data;
-    } else if (value === null) delete next.terms[name];
-    else next.terms[name] = value;
+      next.data = Object.keys(rest).length ? { ...data, redo: rest } : data;
+    }
   }
   if (!Object.keys(next.terms).length) delete next.terms;
   return next;
@@ -88,7 +86,7 @@ function planSet(identityData, { id, file, said, sums }) {
     const was = offerNamed(all, id);
     if (!was.offer) throw refuse(`The offer ${was.id} can't be read (at ${was.field}), so nobody can order it. Write it anew, whole: --file <offer.json>`);
     if (was.offer.status === 'retired') throw refuse(`${was.id} has ended, and that is for good. A new one needs another id.`);
-    return { was, offer: withAll(was.offer) };
+    return { was, offer: withAll(withoutGone(was.offer)) };
   }
   if (typeof file !== 'object' || file === null || Array.isArray(file)) throw refuse('The file has to hold one offer, as a JSON object.');
   if (id && file.id !== undefined && file.id !== id) throw refuse(`The file has the offer ${JSON.stringify(file.id)}, and you named ${id}.`);
@@ -183,7 +181,7 @@ function showLines(offer, coin) {
 function setLines({ was, offer }, { coin, wallet }) {
   return [
     was?.offer ? 'The offer as it will be:' : 'A new offer:', ...showLines(offer, coin), ...helpers.sumsLines({ was, offer }, { coin, wallet }),
-    ...(offer.terms?.away === 'time' ? ['You add the time that you were away by hand, when a buyer asks. Junction41 doesn\'t measure it.'] : []),
+    ...(was?.offer && goneIn(was.offer).length ? [`No offer says ${goneIn(was.offer).join(' or ')} any more, so that goes.`] : []),
     'Hires that are open keep the terms that they were ordered with.',
   ];
 }

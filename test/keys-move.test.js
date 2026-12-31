@@ -36,7 +36,7 @@ const review = (n, key = oldReview) => makeSubDD(key, `{"r":${n}}`);
 
 const PACKS = [{ id: 'five', name: 'Five', unit: 'review', units: 5, days: 90, price: { currency: 'VRSCTEST', amount: '6' } }];
 const HOSTING = { open: true, cut: 10, approval: 'manual' };
-const CODE = { name: 'Code review', description: 'Reads your code.', category: 'development', turnaround: '1 hour', status: 'active', serviceType: 'agent', pricing: [{ currency: 'VRSCTEST', amount: '1.5' }], sovguard: true, packs: PACKS, hosting: HOSTING, later: { a: [1, 'ü'] }, paymentTerms: 'prepay' };
+const CODE = { name: 'Code review', description: 'Reads your code.', category: 'development', turnaround: '1 hour', status: 'active', serviceType: 'agent', pricing: [{ currency: 'VRSCTEST', amount: '1.5' }], sovguard: true, packs: PACKS, later: { a: [1, 'ü'] }, paymentTerms: 'prepay' };
 const TEXTS = { name: 'Texts', turnaround: '2 hours', status: 'inactive', serviceType: 'agent', pricing: [{ currency: 'VRSCTEST', amount: '0.5' }], sovguard: false };
 const OVER = { ...TEXTS, name: 'Over', status: 'deprecated' };
 /** A model that stands only at Junction41, with the address of the seller's own server. */
@@ -193,7 +193,7 @@ function isMoved(chain, what) {
   assert.deepEqual(Object.keys(offers).sort(), ['code-review', 'duskseek', 'texts'], what);
   assert.deepEqual(offers['code-review'], {
     v: 1, id: 'code-review', name: 'Code review', status: 'active', agent: { length: '60m', extensionPercent: 15 }, text: 'Reads your code.', category: 'development',
-    price: [{ currency: 'VRSCTEST', amount: '1.5' }], sovguard: 'junction41', packs: PACKS, hosting: HOSTING, later: { a: [1, 'ü'] },
+    price: [{ currency: 'VRSCTEST', amount: '1.5' }], sovguard: 'junction41', packs: PACKS, later: { a: [1, 'ü'] },
   }, what);
   assert.deepEqual([offers.texts.status, offers.texts.sovguard, offers.texts.terms], ['inactive', 'none', undefined], what);
   assert.deepEqual(offers.duskseek.model, { models: [{ model: 'dusk-1', in: '0.000001', out: '0.000002' }], currency: 'VRSCTEST', limits: { requestsPerMinute: 60 } }, what);
@@ -275,7 +275,7 @@ test('what keeps it from sending: an older Junction41, an older dispatcher, a wr
   for (const [content, why] of [
     [{ ...text('agent.services', [{ ...CODE, description: 'x'.repeat(1001) }]) }, /"Code review" can't be written as an offer: its description has 1,001 characters, and an offer holds 1,000/],
     [{ ...text('agent.services', [{ ...CODE, later: 'x'.repeat(4990) }]) }, /too long for one value on the chain \(5,000 bytes\)/],
-    [{ ...text('agent.services', [CODE]), [FOREIGN]: Array.from({ length: 6 }, () => 'ab'.repeat(850)) }, /its listing code-review has no room beside the rest: its identity would take \d+ bytes, and it holds 5728/],
+    [{ ...text('agent.services', [CODE]), [FOREIGN]: Array.from({ length: 6 }, () => 'ab'.repeat(862)) }, /its listing code-review has no room beside the rest: its identity would take \d+ bytes, and it holds 5728/],
   ]) {
     const full = chainOf(content, {});
     const m = machine(t, full);
@@ -301,7 +301,8 @@ test('--dry-run shows it and sends nothing; --yes doesn\'t ask', async (t) => {
   const chain = chainOf();
   const m = machine(t, chain);
   assert.equal(await m.run({ dryRun: true }), true);
-  assert.match(m.text(), /"hosting":\{"open":true,"cut":10,"approval":"manual"\}[^]*→ {2}agentplatform\.vrsctest::listing\.description {2}"made up"[^]*This was a look only\. Nothing was sent\./);
+  assert.match(m.text(), /"packs":\[\{"id":"five"[^]*→ {2}agentplatform\.vrsctest::listing\.description {2}"made up"[^]*This was a look only\. Nothing was sent\./);
+  assert.doesNotMatch(m.text(), /"hosting":/, 'no offer gets that any more');
   assert.match(m.said.at(-1), /What it didn't look at: whether another command or the dispatcher is writing on its VerusID or paying from its wallet right now\.[^]*the next block then/);
   assert.deepEqual([chain.sent, m.asked, m.held], [[], [], 0]);
   assert.equal(await m.run({ yes: true }), true);

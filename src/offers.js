@@ -76,7 +76,7 @@ function entryOf(offer) {
     pricing: offer.price?.map(({ currency, amount }) => ({ currency, amount })), currency: offer.model?.currency,
     turnaround: lengthOf(offer.data?.turnaround ? offer.data.turnaround * 60 : offerMinutes(offer)), sovguard: offer.sovguard === 'junction41', catalog: (offer.data ?? offer.skill)?.catalog,
     modelPricing: offer.model?.models.map((m) => ({ model: m.model, inputTokenRate: m.in, outputTokenRate: m.out })), rateLimits: offer.model?.limits,
-    packs: offer.packs, hosting: offer.hosting, contractTerms: offer.contract,
+    packs: offer.packs, contractTerms: offer.contract,
   };
   return JSON.parse(JSON.stringify(entry));
 }
@@ -164,15 +164,13 @@ const FIELDS = {
   },
   rateLimits: (o, v, kind) => { setModel(o, kind, { limits: v }); if (o.model && !v) delete o.model.limits; },
   packs: (o, v) => put(o, 'packs', v),
-  hosting: (o, v) => put(o, 'hosting', v),
-  contractTerms: (o, v) => put(o, 'contract', v),
 };
 /** These say something also where an entry leaves them out. */
 const ALWAYS = new Set(['status', 'pricing', 'sovguard', 'catalog', 'turnaround', 'modelPricing']);
 /** Fields of an entry that nobody keeps to, or that say what another field says. The address of a seller's own model is nobody's business. */
-const LEFT_OUT = new Set(['offerId', 'serviceType', 'price', 'currency', 'acceptedCurrencies', 'amount', 'endpointUrl', 'privateMode', 'paymentTerms', 'costBreakdown', 'idleTimeout', 'pauseTTL', 'reactivationFee', 'resolutionWindow', 'refundPolicy']);
+const LEFT_OUT = new Set(['offerId', 'serviceType', 'price', 'currency', 'acceptedCurrencies', 'amount', 'endpointUrl', 'privateMode', 'paymentTerms', 'costBreakdown', 'idleTimeout', 'pauseTTL', 'reactivationFee', 'resolutionWindow', 'refundPolicy', 'hosting', 'contractTerms']);
 /** Those of them that a seller should hear of when they go. */
-const SAID = new Set(['privateMode', 'paymentTerms', 'costBreakdown', 'idleTimeout', 'pauseTTL', 'reactivationFee', 'resolutionWindow', 'refundPolicy']);
+const SAID = new Set(['hosting', 'contractTerms', 'privateMode', 'paymentTerms', 'costBreakdown', 'idleTimeout', 'pauseTTL', 'reactivationFee', 'resolutionWindow', 'refundPolicy']);
 /** What an offer means by a word. An entry that has one of these meant something else: a promise is only what the seller writes as one. */
 const OFFER_WORDS = new Set(['v', 'id', 'text', 'terms', 'contract', ...OFFER_KINDS]);
 
@@ -180,6 +178,8 @@ const characters = (text) => [...String(text ?? '')].length;
 /** What is wrong with an offer, for its seller. */
 function wrongAt(field, offer) {
   if (field.startsWith('agent.helpers')) return wrongSum(field);
+  if (field === 'terms.away' && offer.terms?.away === 'time') return `it promises money back for time that you were away, and no offer says that any more. Take it out: j41-dispatcher offer set <sovagent> ${offer.id} --away nothing`;
+  if (GONE.includes(field)) return `no offer says ${field} any more. Take it out`;
   const [top] = field.split(/[.[]/);
   const words = {
     size: 'it is too long for one value on the chain (5,000 bytes)',
@@ -194,6 +194,19 @@ function wrongAt(field, offer) {
   };
   return words[top] ?? `${field} isn't right`;
 }
+
+/** Words that offers had and no offer gets any more, since nobody keeps to them. One that is written again goes on without them. */
+const GONE = ['hosting', 'contract', 'terms.judge'];
+function withoutGone(offer) {
+  const { hosting: _hosting, contract: _contract, ...rest } = offer;
+  if (!isObject(rest.terms) || !Object.hasOwn(rest.terms, 'judge')) return rest;
+  const { judge: _judge, ...terms } = rest.terms;
+  if (Object.keys(terms).length) return { ...rest, terms };
+  delete rest.terms;
+  return rest;
+}
+/** Which of them this offer has. */
+const goneIn = (offer) => GONE.filter((at) => at.split('.').reduce((v, name) => v?.[name], offer) !== undefined);
 
 /** The value to write. Throws what is wrong in words. */
 function hexOf(offer) {
@@ -272,7 +285,7 @@ function offerAdditions(services, identityData) {
     const stood = before.find((o) => o.offer && o.id === entry.offerId);
     if (stood) {
       const next = named(stood.offer.name, () => changedOffer(stood.offer, entry));
-      const hex = isSame(next, stood.offer) ? stood.hex : hexOf(next);
+      const hex = isSame(next, stood.offer) ? stood.hex : hexOf(withoutGone(next));
       if (hex !== stood.hex) out.push(hex);
       continue;
     }
@@ -297,7 +310,7 @@ function percentAdditions(percent, identityData) {
   if (!hasMoved(identityData)) return {};
   const extensionPercent = Math.min(50, Math.max(0, Math.floor(Number(percent)) || 0));
   const out = offersOf(identityData).filter((o) => o.offer?.agent && o.offer.status !== 'retired' && o.offer.agent.extensionPercent !== extensionPercent)
-    .map(({ offer }) => hexOf({ ...offer, agent: { ...offer.agent, extensionPercent } }));
+    .map(({ offer }) => hexOf({ ...withoutGone(offer), agent: { ...offer.agent, extensionPercent } }));
   return out.length ? { [offerKey(identityData)]: out } : {};
 }
 
@@ -309,4 +322,4 @@ function percentOf(identity) {
   return percent > 0 ? percent : null;
 }
 
-module.exports = { REPLACED, amountText, coinOf, contentIn, contentOf, entriesOf, entryAdditions, entryOf, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerNamed, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, wrongAt };
+module.exports = { REPLACED, amountText, coinOf, contentIn, contentOf, entriesOf, entryAdditions, entryOf, goneIn, hasMoved, hexOf, idFor, kindOf, offerAdditions, offerKey, offerNamed, offerOfEntry, offersOf, percentAdditions, percentOf, whyOpen, withoutGone, wrongAt };

@@ -80,6 +80,7 @@ const fakeJ41 = (doorUrl, kind = 'data', onChain = kind) => listen((req, res, ra
     send(res, 200, { id, result, error: null });
     return;
   }
+  if (u.pathname === '/v1/me/identity/raw') { send(res, 200, { data: { identity: { name: 'buyer', contentmultimap: {} } } }); return; }
   // The seller doesn't take sealed hires: the chain says so, from both sources.
   if (u.pathname === `/v1/identity/${SELLER}/history`) { send(res, 200, { data: { history: [{ height: 900, identity: ON_CHAIN }] } }); return; }
   if (u.pathname === '/v1/tx/info') { send(res, 200, { data: { blockHeight: 1000, longestChain: 1000, connections: 8 } }); return; }
