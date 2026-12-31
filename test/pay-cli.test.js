@@ -126,7 +126,7 @@ test('who is paid must be the seller by the Verus node that this computer asks, 
     const good = await run(command);
     assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
     const who = ['getinfo', `getidentity ${SELLER}`];
-    const kind = isHire ? [who[1]] : []; // before the order: is this listing really a model?
+    const kind = isHire ? [who[1], `getidentity ${BUYER}`] : []; // before the order: is this listing really a model, and what does the buyer's own account say of who checks what comes in?
     assert.deepEqual(s.asked, [...who, 'getblockcount', ...kind, 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
     assert.ok(pays(s.broadcasts[0], s.job.payment.address));
 

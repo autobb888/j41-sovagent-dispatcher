@@ -197,13 +197,13 @@ test('a picture: held on the side that chose nothing, with its label on the side
   assert.match(shown.stdout, /three\.png\n   About it: not checked, SovGuard can't look into this kind\./);
 });
 
-test('Junction41\'s on both sides, by a yes in each one\'s listing: it is said once, each question has a pass, and while it is away all waits', { timeout: 600_000 }, async (t) => {
+test('Junction41\'s on both sides, by the seller\'s listing and the word of the buyer\'s account: it is said once, each question has a pass, and while it is away all waits', { timeout: 600_000 }, async (t) => {
   const g = await madeUpSovguard(t, { isOurs: true });
   byWord(g, 'S');
   const x = await scene(t, { choice: OURS, ours: g, toml: '[sovguard]\non_down = "hold"\n', listing: { ...LISTING, sovguard: true } });
-  x.lists([{ ...LISTING, sovguard: true }]);
+  x.says('junction41');
   const ordered = await x.run(['hire', 'one', x.SELLER, '--service', 'svc-1', '--amount', '1', '--currency', 'VRSCTEST', '--description', 'Not this one.'], { typed: 'y\n' });
-  assert.match(ordered.stdout, /Junction41's SovGuard reads what comes in to both\.[^]*SovGuard is on for what sellers send you[^]*because your listing says yes[^]*can read it then[^]*sovguard off --buying/, ordered.stderr);
+  assert.match(ordered.stdout, /Junction41's SovGuard reads what comes in to both\.[^]*SovGuard is on for what sellers send you[^]*because your account says so on its VerusID[^]*account sovguard <account> none/, ordered.stderr);
   x.block();
   const h = await hired(x, 'Translate MARKER-ORDER.');
   assert.deepEqual(h.hired.sovguard, { toBuyer: 'j41', toSeller: 'j41', mine: 'j41', theirs: 'j41' });

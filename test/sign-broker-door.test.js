@@ -112,12 +112,13 @@ test('the job-record write is built by the handle, and goes out through the sess
   const [built, sent] = [[], []];
   let signIns = 0;
   const utxos = [{ txid: 'ab'.repeat(32), vout: 0, satoshis: 100000 }];
+  const identity = { name: 'x', parent: 'iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq' };
   const session = () => ({
     async authenticate() { signIns += 1; },
     client: {
       getJobWitness: async () => ({ record: { jobHash: JOB.jobHash, buyerVerusId: 'buyer@' }, witness: { signature: 'AA==' } }),
       getIdentityKeys: async () => ({ primaryAddresses: [] }),
-      getIdentityRaw: async () => ({ data: { identity: { name: 'x' } } }),
+      getIdentityRaw: async () => ({ data: { identity } }),
       getUtxos: async () => ({ utxos }),
       getChainInfo: async () => ({ blockHeight: 1000 }),
       broadcast: async (hex) => { sent.push(hex); return { txid: 'the-txid' }; },
@@ -128,7 +129,7 @@ test('the job-record write is built by the handle, and goes out through the sess
   assert.deepEqual(await executors.jobCompletionUpdate({ jobRecord: { jobHash: JOB.jobHash } }, { key, jobId: JOB.id, getJob: async () => JOB }), { txid: 'the-txid' });
   assert.equal(signIns, 1);
   assert.deepEqual([sent, built.length, Object.keys(built[0]).sort()], [['raw-hex'], 1, ['expiryHeight', 'identityData', 'utxos', 'vdxfAdditions']]);
-  assert.deepEqual([built[0].utxos, built[0].expiryHeight, built[0].identityData], [utxos, 1200, { identity: { name: 'x' } }]);
+  assert.deepEqual([built[0].utxos, built[0].expiryHeight, built[0].identityData], [utxos, 1200, { identity }]);
   // A handle of no known network writes nothing.
   await assert.rejects(executors.jobCompletionUpdate({ jobRecord: { jobHash: JOB.jobHash } }, { key: keyOf({ ...PAIR, network: 'regtest' }), jobId: JOB.id, getJob: async () => JOB }), /invalid\/absent network/);
 });

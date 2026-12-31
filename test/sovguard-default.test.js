@@ -104,10 +104,10 @@ test('one that was switched on on the chain by other means stays on', async (t) 
   assert.deepEqual(await after(t, SETUP, switchOn, FINALIZE), [false, true]);
 });
 
-/** The walkthrough, with `answers` to the questions they belong to, and Enter for the others. */
+/** The walkthrough, with `answers` to the questions they belong to, and Enter for the others. A price and a length have to be said. */
 async function walk(answers, saved = []) {
   const asked = [];
-  const next = (q, def) => { asked.push([q.trim(), def]); return Object.entries(answers).find(([start]) => q.trim().startsWith(start))?.[1] ?? def ?? ''; };
+  const next = (q, def) => { asked.push([q.trim(), def]); return Object.entries({ 'Price in': '1', 'How long': '1h', ...answers }).find(([start]) => q.trim().startsWith(start))?.[1] ?? def ?? ''; };
   const services = await collectServices({
     ask: async (q, def) => next(q, def), yesNo: async (q, def) => /^y/i.test(next(q, def)), saved, labourAllowed: true, coin: 'VRSCTEST', log() {},
   });

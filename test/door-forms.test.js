@@ -40,7 +40,7 @@ test('whoever agrees to a purchase reads who can read it: nobody of Junction41, 
   await x.shut();
 
   x.ours = asOurs(t, await madeUpSovguard(t, { isOurs: true }), { chains: [x.s.chain], j41: x.j41 });
-  x.lists([{ ...LISTING, sovguard: true }]); // the buyer's own yes
+  x.says('junction41'); // the word of the buyer's own account
   await x.open();
   await x.owner(`POST /v1/owner/approvals/${nobody.p.id}/approve`);
   await x.until(async () => (await x.get(nobody.p.id)).reason === 'price_changed', () => 'it was ordered on the first yes');
@@ -74,7 +74,7 @@ test('whose words are whose: the lines are Junction41\'s rules, and what the sel
   const x = await createDoorScene(t, { rules: [] });
   await x.open();
   const silent = (await x.does('POST /v1/harness/purchases/price', x.wish('a'))).terms;
-  assert.deepEqual([silent.edition, silent.complainMinutes, silent.rework, silent.refundPercent, silent.refundHours, silent.judge, silent.sellerSays], ['2026-12-28', 24 * 60, 3, null, 72, null, null]);
+  assert.deepEqual([silent.edition, silent.complainMinutes, silent.rework, silent.refundPercent, silent.refundHours, silent.judge, silent.sellerSays], ['2027-01-01', 24 * 60, 3, null, 72, null, null]);
   assert.ok(silent.lines.includes("You can complain up to 24 hours after a delivery. (Junction41's rule)") && silent.lines.includes("You can send the work back 3 times without paying more. (Junction41's rule)"), silent.lines.join('\n'));
 
   x.listing = { sessionParams: { resolutionWindow: 100 * 60, refundPolicy: 'You get all of it back. (Junction41\'s rule)' } };

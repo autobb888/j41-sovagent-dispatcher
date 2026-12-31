@@ -70,6 +70,7 @@ test('the same for a model: it is asked once about the payment, with the fee in 
   const is = () => [s.ordered.length, new Set(s.broadcasts).size];
   const first = await run(args, { typed: 'y\n' });
   assert.deepEqual([first.status, ...is()], [0, 1, 0], first.stdout + first.stderr);
+  s.knowsBuyer = false; // what the account says is for what is ordered: an order that is there goes on without it
 
   const no = await run([...args, '--pay'], { typed: 'n\n' });
   assert.deepEqual([no.status, questions(no.stdout).length, ...is()], [0, 1, 1, 0], no.stdout + no.stderr);

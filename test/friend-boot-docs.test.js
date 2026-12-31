@@ -48,7 +48,8 @@ test('CLAUDE.md quick reference names gpu-jail and rental-setup', () => {
   assert.doesNotMatch(CLAUDE, /j41-dispatcher deposit /);
   assert.match(CLAUDE, /j41-dispatcher browse /);
   assert.match(CLAUDE, /j41-dispatcher job-chat /);
-  assert.match(CLAUDE, /name\.agentplatform@/);
+  assert.match(CLAUDE, /Junction41 says what the name is called whole/);
+  assert.doesNotMatch(CLAUDE, /mint is always name\.agentplatform@/, 'a new name stands below the parent of its kind');
   assert.doesNotMatch(CLAUDE, /Point a (Cloudflare )?named TCP tunnel/i);
 });
 
