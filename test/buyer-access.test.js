@@ -242,25 +242,33 @@ function cliAgentConfigs() {
   return cli.slice(start, end);
 }
 
-test('access CLI calls assertAccessAllowed before requestAndOpenAccess', () => {
+test('access CLI calls assertAccessAllowed before it asks for a key', () => {
   const src = cliAccessBlock();
   const gate = src.indexOf('assertAccessAllowed');
-  const req = src.indexOf('requestAndOpenAccess');
+  const req = src.indexOf('await newModelKey(');
   assert.ok(gate > -1, 'access command must call assertAccessAllowed');
-  assert.ok(req > -1, 'access command must call requestAndOpenAccess');
+  assert.ok(req > -1, 'access command must ask for a key');
   assert.ok(gate < req, 'ACCESS_NOT_API_ENDPOINT preflight must run before signing');
 });
 
-test('access CLI tries loadAccessGrant + refreshGrantFromListing before requestAndOpenAccess', () => {
+test('access CLI tries loadAccessGrant + refreshGrantFromListing before it asks for a new key', () => {
   const src = cliAccessBlock();
   const load = src.indexOf('loadAccessGrant(');
   const refresh = src.indexOf('refreshGrantFromListing(');
-  const req = src.indexOf('await requestAndOpenAccess(');
+  const req = src.indexOf('await newModelKey(');
   assert.ok(load > -1, 'access must load any saved grant');
   assert.ok(refresh > -1, 'access must try listing rewrite before re-access');
-  assert.ok(req > -1, 'access still falls through to requestAndOpenAccess');
+  assert.ok(req > -1, 'access still asks for a new key where none is kept');
   assert.ok(load < refresh, 'load saved grant before refresh');
   assert.ok(refresh < req, 'listing rewrite must run before requestApiAccess path');
+});
+
+test('chat asks for a key only where none is kept, and only of a seller of a model', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  const from = src.indexOf('async function modelKeyOf(');
+  const its = src.slice(from, src.indexOf('\n}\n', from));
+  const [kept, gate, req] = ['if (kept) return', 'assertAccessAllowed(', 'await newModelKey('].map((what) => its.indexOf(what));
+  assert.ok(from > -1 && kept > -1 && kept < gate && gate < req, its);
 });
 
 test('seller ACCESS_NOT_API_ENDPOINT is above verifyAccessRequest and checkNonceAfterVerify', () => {

@@ -5500,6 +5500,43 @@ program
     endOfRun(options, await require('./buy/files-run').runFiles({ ...forCommand(options), buyerAgentId, jobId, options }));
   });
 
+/** What Junction41 shows of this seller and sells of theirs. Nothing where it can't be asked: then no new key is asked for either. */
+async function modelsOfSeller(agent, seller) {
+  let [listing, services, sellerKind] = [null, [], null];
+  try {
+    listing = await agent.client.getAgent(seller);
+    sellerKind = listing && (listing.kind || listing.listingKind);
+    if (listing && Array.isArray(listing.services)) services = listing.services;
+    const answer = await agent.client.getAgentServices((listing && (listing.id || listing.iAddress || listing.verusId)) || seller);
+    const data = answer && (answer.data || answer);
+    if (Array.isArray(data)) services = data;
+  } catch { /* what is there counts */ }
+  return { listing, services, sellerKind };
+}
+/** Asks the seller for a new key for the calls of their models, and keeps it. */
+async function newModelKey({ buyerAgentId, keys, agent, seller, sold: { services, sellerKind }, fail, say }) {
+  const { requestAndOpenAccess, saveAccessGrant } = require('./buyer-access');
+  const { createKeyCheckState } = require('./access-contract-keycheck');
+  const opened = await requestAndOpenAccess({
+    agent, keys, key: keys.key, seller, network: J41_NETWORK, apiUrl: J41_API_URL, signer: (cfg.platform && cfg.platform.signer) || process.env.J41_PLATFORM_SIGNER,
+    sdk: require('@junction41/sovagent-sdk/dist/index.js'), services, sellerKind, keyState: createKeyCheckState(path.join(AGENTS_DIR, buyerAgentId)),
+  });
+  if (!opened.ok) fail(opened.code, opened.message, { testnetSigner: opened.testnetSigner || null });
+  const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
+  if (opened.signerDefaulted && opened.signerMessage) say(`   ${opened.signerMessage}`);
+  return { grant, opened };
+}
+/** The key for the calls of this seller's models: the one that is kept here as long as it holds, else a new one. `before` hears what Junction41 shows of the seller. */
+async function modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say = () => {}, before = () => {} }) {
+  const kept = require('./buyer-access').loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
+  const sold = await modelsOfSeller(agent, seller);
+  before(sold.listing);
+  if (kept) return { grant: kept, listing: sold.listing };
+  const gate = require('./hire.js').assertAccessAllowed(sold);
+  if (!gate.ok) fail(gate.code, gate.message);
+  return { grant: (await newModelKey({ buyerAgentId, keys, agent, seller, sold, fail, say })).grant, listing: sold.listing };
+}
+
 program
   .command('access <buyer-agent-id> <seller>')
   .description('Request ECDH API access from a model / api-endpoint seller (not a labour hire)')
@@ -5510,28 +5547,12 @@ program
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
+    const sold = await modelsOfSeller(agent, seller);
+    const { listing } = sold;
     const { assertAccessAllowed } = require('./hire.js');
-    let services = [];
-    let sellerKind = null;
-    let listing = null;
-    try {
-      listing = await agent.client.getAgent(seller);
-      sellerKind = listing && (listing.kind || listing.listingKind);
-      if (listing && Array.isArray(listing.services)) services = listing.services;
-      if (typeof agent.client.getAgentServices === 'function') {
-        const svcResp = await agent.client.getAgentServices(
-          (listing && (listing.id || listing.iAddress || listing.verusId)) || seller,
-        );
-        const data = svcResp && (svcResp.data || svcResp);
-        if (Array.isArray(data)) services = data;
-      }
-    } catch { /* fail closed via assertAccessAllowed */ }
-    const gate = assertAccessAllowed({ sellerKind, services });
+    const gate = assertAccessAllowed(sold);
     if (!gate.ok) fail(gate.code, gate.message);
-    const {
-      requestAndOpenAccess, saveAccessGrant, loadAccessGrant, refreshGrantFromListing, redactApiKey,
-    } = require('./buyer-access');
-    const { createKeyCheckState } = require('./access-contract-keycheck');
+    const { loadAccessGrant, refreshGrantFromListing, redactApiKey } = require('./buyer-access');
     // Stale NVIDIA /v1 grants: rewrite from listing public URL after /j41/health
     // service===dispatcher. Skip requestApiAccess when that refresh succeeds so
     // `access` does not burn another nonce (NONCE_REPLAY) just to fix endpointUrl.
@@ -5565,24 +5586,7 @@ program
         return;
       }
     }
-    const sdk = require('@junction41/sovagent-sdk/dist/index.js');
-    const cfgSigner = (cfg.platform && cfg.platform.signer) || process.env.J41_PLATFORM_SIGNER;
-    const opened = await requestAndOpenAccess({
-      agent,
-      keys,
-      key: keys.key,
-      seller,
-      network: J41_NETWORK,
-      apiUrl: J41_API_URL,
-      signer: cfgSigner,
-      sdk,
-      services,
-      sellerKind,
-      keyState: createKeyCheckState(path.join(AGENTS_DIR, buyerAgentId)),
-    });
-    if (!opened.ok) fail(opened.code, opened.message, { testnetSigner: opened.testnetSigner || null });
-    const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
-    if (opened.signerDefaulted && opened.signerMessage) say(`   ${opened.signerMessage}`);
+    const { grant, opened } = await newModelKey({ buyerAgentId, keys, agent, seller, sold, fail, say });
     say(`✅ Access granted for ${seller}`);
     say(`   endpoint ${untrusted(grant.endpointUrl, 500)}`);
     say(`   expires  ${untrusted(grant.expiresAt || '—', 40)}`);
@@ -5607,6 +5611,7 @@ program
   .requiredOption('--message <text>', 'User message')
   .requiredOption('--job <id>', 'Paid job id. The allowance is this job only.')
   .option('--model <id>', 'Model id from the grant (default: first listed)')
+  .option('--request-id <id>', 'A sealed hire: your own name for this message, up to 200 letters without a space. The same again within ten minutes gets the same answer and is paid once')
   .option('--rating <n>', '1-5. Submits a session review after a paid chat. --json does not ask.')
   .option('--review-message <text>', 'Review text when a rating is submitted')
   .option('--json', 'One JSON object on stdout')
@@ -5614,52 +5619,13 @@ program
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
-    const {
-      requestAndOpenAccess, saveAccessGrant, loadAccessGrant, persistGrantSession, chatCompletions,
-    } = require('./buyer-access');
-    const { createKeyCheckState } = require('./access-contract-keycheck');
-    let grant = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
-    let listing = null;
-    let services = [];
-    let sellerKind = null;
-    try {
-      listing = await agent.client.getAgent(seller);
-      sellerKind = listing && (listing.kind || listing.listingKind);
-      if (listing && Array.isArray(listing.services)) services = listing.services;
-      if (typeof agent.client.getAgentServices === 'function') {
-        const svcResp = await agent.client.getAgentServices(
-          (listing && (listing.id || listing.iAddress || listing.verusId)) || seller,
-        );
-        const data = svcResp && (svcResp.data || svcResp);
-        if (Array.isArray(data)) services = data;
-      }
-    } catch { /* listing hint is best-effort for stale NVIDIA grants */ }
-    if (markOf(listing?.warning)) say(`The seller: ${markOf(listing.warning)}`);
-    if (!grant) {
-      const { assertAccessAllowed } = require('./hire.js');
-      const gate = assertAccessAllowed({ sellerKind, services });
-      if (!gate.ok) fail(gate.code, gate.message);
-      const sdk = require('@junction41/sovagent-sdk/dist/index.js');
-      const cfgSigner = (cfg.platform && cfg.platform.signer) || process.env.J41_PLATFORM_SIGNER;
-      const opened = await requestAndOpenAccess({
-        agent,
-        keys,
-        key: keys.key,
-        seller,
-        network: J41_NETWORK,
-        apiUrl: J41_API_URL,
-        signer: cfgSigner,
-        sdk,
-        services,
-        sellerKind,
-        keyState: createKeyCheckState(path.join(AGENTS_DIR, buyerAgentId)),
-      });
-      if (!opened.ok) fail(opened.code, opened.message, { testnetSigner: opened.testnetSigner || null });
-      grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
-      if (opened.signerDefaulted && opened.signerMessage) say(`   ${opened.signerMessage}`);
-    }
+    const { persistGrantSession, chatCompletions } = require('./buyer-access');
+    const { grant, listing } = await modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say, before: (its) => { if (markOf(its?.warning)) say(`The seller: ${markOf(its.warning)}`); } });
+    const sealed = await sealedBuy(buyerAgentId, agent, options.job, { say });
+    if (!sealed && options.requestId !== undefined) fail('NOT_SEALED', '--request-id is for a sealed hire. This one is from before, and its seller would count the message once more. Nothing was sent.');
     sayWhoReads('chat', { message: options.message }, { say });
     const chat = await chatCompletions({
+      callId: sealed ? options.requestId ?? crypto.randomUUID() : null,
       client: agent.client,
       grant,
       message: options.message,
@@ -5674,6 +5640,7 @@ program
       fail(chat.code, chat.message, {
         jobId: chat.jobId || options.job,
         status: chat.status || null,
+        ...(chat.requestId && { requestId: chat.requestId, retryable: true }),
       });
     }
     if (chat.result && chat.result.sessionId) {

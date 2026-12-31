@@ -18,6 +18,7 @@ const {
   refreshStaleDispatcherBase,
   callProxiedPath,
 } = require('./buyer-proxy-url');
+const { callModel } = require('./sealed-model-call');
 const { doorOf } = require('./seller-door');
 
 const GRANT_UPSTREAM_MESSAGE = 'Grant endpointUrl is the upstream, not the seller proxy. Re-run: j41-dispatcher access <buyer> <seller>';
@@ -250,35 +251,8 @@ async function requestAndOpenAccess({
   }
 }
 
-async function chatCompletions({
-  client,
-  grant,
-  message,
-  model,
-  jobId,
-  timeoutMs,
-  publicUrlHint,
-  listing,
-  agentsDir,
-  buyerId,
-  seller,
-  fetchImpl,
-} = {}) {
-  if (!grant || !grant.apiKey || !grant.endpointUrl) {
-    return { ok: false, code: 'ACCESS_GRANT_MISSING', message: 'No decrypted access grant. Run access first.' };
-  }
-  if (!message) {
-    return { ok: false, code: 'CHAT_NO_MESSAGE', message: '--message is required.' };
-  }
-  const { assertSessionJobId } = require('./session-allowance');
-  const jobCheck = assertSessionJobId(typeof jobId === 'string' ? jobId.trim() : '');
-  if (!jobCheck.ok) {
-    return { ok: false, code: 'SESSION_JOB_ID', message: '--job must be the paid job id (36-character id).' };
-  }
-  if (!client || typeof client.callProxied !== 'function') {
-    return { ok: false, code: 'ACCESS_CLIENT_MISSING', message: 'Authenticated client is required.' };
-  }
-
+/** This key with an address of the seller's program that answers now: { ok, grant }, or why there is none. The address may be another one than when the key was given. */
+async function reachableGrant({ grant, publicUrlHint, listing, agentsDir, buyerId, seller, fetchImpl }) {
   let working = grant;
   if (!isDispatcherProxyBase(working.endpointUrl)) {
     const rewritten = await refreshGrantFromListing({
@@ -315,24 +289,53 @@ async function chatCompletions({
       }
     }
   }
+  return { ok: true, grant: working };
+}
+
+async function chatCompletions({
+  client,
+  grant,
+  message,
+  model,
+  jobId,
+  timeoutMs,
+  publicUrlHint,
+  listing,
+  agentsDir,
+  buyerId,
+  seller,
+  fetchImpl,
+  callId = null, // a sealed hire: the name of this call, with which it can be asked again and is paid once
+} = {}) {
+  if (!grant || !grant.apiKey || !grant.endpointUrl) {
+    return { ok: false, code: 'ACCESS_GRANT_MISSING', message: 'No decrypted access grant. Run access first.' };
+  }
+  if (!message) {
+    return { ok: false, code: 'CHAT_NO_MESSAGE', message: '--message is required.' };
+  }
+  const { assertSessionJobId } = require('./session-allowance');
+  const jobCheck = assertSessionJobId(typeof jobId === 'string' ? jobId.trim() : '');
+  if (!jobCheck.ok) {
+    return { ok: false, code: 'SESSION_JOB_ID', message: '--job must be the paid job id (36-character id).' };
+  }
+  if (!client || typeof client.callProxied !== 'function') {
+    return { ok: false, code: 'ACCESS_CLIENT_MISSING', message: 'Authenticated client is required.' };
+  }
+
+  const is = await reachableGrant({ grant, publicUrlHint, listing, agentsDir, buyerId, seller, fetchImpl });
+  if (!is.ok) return is;
+  const working = is.grant;
 
   const useModel = model || (working.models && working.models[0]) || 'default';
+  const body = { model: useModel, messages: [{ role: 'user', content: String(message) }], j41JobId: jobCheck.jobId };
+  const at = callProxiedPath(working.endpointUrl);
   try {
-    const result = await client.callProxied({
-      endpointUrl: working.endpointUrl,
-      apiKey: working.apiKey,
-      path: callProxiedPath(working.endpointUrl),
-      body: {
-        model: useModel,
-        messages: [{ role: 'user', content: String(message) }],
-        j41JobId: jobCheck.jobId,
-      },
-      timeoutMs,
-    });
+    const result = callId ? await callModel({ url: `${working.endpointUrl.replace(/\/$/, '')}${at}`, apiKey: working.apiKey, body, callId, timeoutMs })
+      : await client.callProxied({ endpointUrl: working.endpointUrl, apiKey: working.apiKey, path: at, body, timeoutMs });
     return { ok: true, model: useModel, result };
   } catch (e) {
     const body = (e && e.responseBody && typeof e.responseBody === 'object') ? e.responseBody : {};
-    const code = body.code || (e && e.statusCode === 402 ? 'SESSION_EXHAUSTED' : 'CHAT_FAILED');
+    const code = body.code || (e && e.statusCode === 402 ? 'SESSION_EXHAUSTED' : e?.code === 'CHAT_NO_ANSWER' ? e.code : 'CHAT_FAILED');
     const status = body.status || null;
     const extend = code === 'SESSION_EXHAUSTED' && (status === 'in_progress' || status === 'paused');
     const base = (body.message && typeof body.message === 'string') ? body.message : (e.message || String(e));
@@ -344,6 +347,7 @@ async function chatCompletions({
         : base,
       status,
       jobId: jobCheck.jobId,
+      ...(code === 'CHAT_NO_ANSWER' && { requestId: callId, retryable: true }),
     };
   }
 }
@@ -357,5 +361,6 @@ module.exports = {
   listingPublicUrlHint,
   refreshGrantFromListing,
   requestAndOpenAccess,
+  reachableGrant,
   chatCompletions,
 };
