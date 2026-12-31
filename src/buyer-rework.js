@@ -99,7 +99,7 @@ const OVER = new Set(['rejected', 'expired', 'closed']);
 /** The parts that Junction41 already has a payment for. */
 const legsHeld = (row) => ({ agent: isId(row && row.agentTxid), fee: isId(row && row.feeTxid) });
 
-/** The transaction that Junction41 has for these parts of the invoice, or null if it doesn't have it for all of them. */
+/** The transaction that Junction41 names for these parts of the invoice (the seller's, where there are two), or null: one of them has none, or this server names none. */
 function paidWith(row, legs) {
   const held = legsHeld(row);
   if ((legs.agent && !held.agent) || (legs.fee && !held.fee)) return null;
@@ -272,4 +272,4 @@ async function runBuyerPayRework({
   } catch (e) { return thrown(e, id, 'Nothing was sent: '); }
 }
 
-module.exports = { reworkQuote, gateRework, invoiceOutputs, runBuyerPayRework, readReworkExtension, DEFAULT_FEE_RATE, REWORK_PAYMENT_HOURS };
+module.exports = { reworkQuote, gateRework, invoiceOutputs, paidWith, runBuyerPayRework, readReworkExtension, DEFAULT_FEE_RATE, REWORK_PAYMENT_HOURS };

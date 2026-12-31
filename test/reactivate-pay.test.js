@@ -105,6 +105,27 @@ test('what somebody has paid between the look and the payment isn\'t paid a seco
   }
 });
 
+test('a hire that was paid for on the website or a phone in between is seen as paid, each part with its own transaction, and nothing is sent', async (t) => {
+  const [agentTxid, feeTxid] = ['a1'.repeat(32), 'f2'.repeat(32)];
+  const named = { agentTxid, feeTxid, legsRecorded: { agent: true, fee: true } };
+  const none = { agentTxid: null, feeTxid: null };
+
+  const ours = await paused(t, { invoice: none, onBroadcast: 'lost', isLate: true }); // nobody knows whether ours left
+  assert.equal((await ours.run(GO_ON)).out.code, 'PAY_UNKNOWN');
+  const sent = ours.s.broadcasts.length;
+  Object.assign(ours.s.bill, named);
+  const { out } = await ours.run(GO_ON);
+  assert.deepEqual([out.ok, out.txid, ours.s.goneOn, ours.s.broadcasts.length], [true, agentTxid, [{ agentTxid, feeTxid, reactivationId: 're-1' }], sent], JSON.stringify(out));
+
+  const between = await paused(t, { invoice: none, soon: named });
+  const r = await between.run(GO_ON);
+  assert.deepEqual([r.out.ok, r.out.code, r.out.txid, between.s.broadcasts], [false, 'PAY_ALREADY_SENT', agentTxid, []], JSON.stringify(r.out));
+
+  const before = await paused(t, { invoice: { ...none, ...named } });
+  const { out: is } = await before.run(GO_ON);
+  assert.deepEqual([is.code, is.txid, before.s.broadcasts], ['REACTIVATION_AWAITING_CONFIRMATION', agentTxid, []], JSON.stringify(is));
+});
+
 test('a payment that waits for its block is said as that: paid, and the hire goes on by itself', async (t) => {
   const { s, run } = await paused(t, { isLate: true });
   const { out } = await run(GO_ON);

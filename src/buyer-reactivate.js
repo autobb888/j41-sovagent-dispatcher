@@ -6,7 +6,7 @@
  */
 const { buyerOwnsJob } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, othersOf } = require('./hire-payment');
-const { gateRework, invoiceOutputs } = require('./buyer-rework');
+const { gateRework, invoiceOutputs, paidWith } = require('./buyer-rework');
 const { saidOf } = require('./own-fault');
 const { feeAddressProblem } = require('./platform-fee');
 const { permitFor } = require('./signer/permits');
@@ -54,12 +54,21 @@ async function runBuyerReactivate({
 
   /** What Junction41 answered last to a report. */
   let answer = null;
+  /** The invoice with the transactions that Junction41 has for these parts of it: ours, or one that was paid on the website or a phone, where each part can have its own. */
+  let there = null;
+  const paidIn = (now, id, legs) => {
+    const txid = now.id === id ? paidWith(now, legs) : null;
+    if (txid) there = now;
+    return txid;
+  };
   /** What the payment of these parts of one invoice needs. */
-  const partsOf = (id, { legs, outputs = null, total }) => ({
-    dir: notesDir, jobId: id, buyer: buyerAgentId, amount: total, outputs, legs, kind: 'reactivation', stamps, force, platformTxid: null,
+  const partsOf = (id, { legs, outputs = null, total, platformTxid = null }) => ({
+    dir: notesDir, jobId: id, buyer: buyerAgentId, amount: total, outputs, legs, kind: 'reactivation', stamps, force, platformTxid,
     hint: { what: `going on with job ${job.id}`, report: command, again: `${command} --pay-again` },
-    askPlatform: async () => { // it says which parts it has, and not with which transaction
+    askPlatform: async () => {
       const now = await client.getReactivationInvoice(job.id);
+      const has = paidIn(now, id, legs);
+      if (has) return has;
       const open = openIn(now);
       if (now.id !== id || (legs.agent && !open.agent) || (legs.fee && !open.fee)) {
         throw Object.assign(new Error('Somebody has paid a part of it in the meantime, on the website or a phone. Nothing was sent. Run this again to see what is left.'), { code: 'REACTIVATION_CHANGED' });
@@ -70,7 +79,8 @@ async function runBuyerReactivate({
     ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), node } : {}),
     report: async (txid) => {
       try {
-        answer = await client.reactivateJob(job.id, { ...(legs.agent && { agentTxid: txid }), ...(legs.fee && { feeTxid: txid }), reactivationId: id });
+        const { agentTxid, feeTxid } = there && paidWith(there, legs) === txid ? there : { agentTxid: txid, feeTxid: txid };
+        answer = await client.reactivateJob(job.id, { ...(legs.agent && { agentTxid }), ...(legs.fee && { feeTxid }), reactivationId: id });
       } catch (e) {
         if (e.code !== 'INVALID_STATE') throw e; // for the payment that ended the pause it says so, and is no error
         throw Object.assign(new Error('The hire isn\'t paused any more, and it wasn\'t this payment that ended the pause'), { code: 'REACTIVATION_NOT_PAYABLE', statusCode: 409 });
@@ -93,6 +103,7 @@ async function runBuyerReactivate({
     const begun = openPayments(notesDir);
     for (const note of begun) { // that one is finished first
       const all = { legs: note.legs || BOTH, outputs: note.outputs, total: note.amount };
+      all.platformTxid = await client.getReactivationInvoice(job.id).then((now) => paidIn(now, note.id, all.legs), () => null); // an older server names none, and one that is over has no invoice
       const parts = partsOf(note.id, all);
       const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
       if (r.ok) return paid(note.id, all, r);
@@ -123,7 +134,7 @@ async function runBuyerReactivate({
   const id = invoice.id;
   const legs = openIn(invoice);
   if (!legs.agent && !legs.fee) {
-    return refuse({ code: 'REACTIVATION_AWAITING_CONFIRMATION', retryable: true, message: 'Going on with this hire is paid already, and the payment waits for its block. The hire goes on by itself then. Nothing was sent.' }, id);
+    return refuse({ code: 'REACTIVATION_AWAITING_CONFIRMATION', retryable: true, message: 'Going on with this hire is paid already, and the payment waits for its block. The hire goes on by itself then. Nothing was sent.', txid: paidWith(invoice, BOTH) }, id);
   }
   const named = { what: 'Junction41\'s invoice for going on', code: 'REACTIVATION_BAD_INVOICE' };
   const badFee = whyNotThisFee({ pause, most, amount: Number(invoice.amount), mayAsk: !yes && Boolean(confirm) });
