@@ -81,6 +81,7 @@ function createSealedService({
   const parts = new Map(); // sovagent id -> its parts
   const faults = new Map(); // sovagent id -> why it has none
   const running = new Set();
+  const newer = new Map(); // of one that is under way: what the last list said of it
   const waiting = [];
   let isStopped = false;
   let cleared = null;
@@ -143,17 +144,19 @@ function createSealedService({
     }
   }
 
-  /** At most so many at once, and one that is under way isn't begun again: it looks for itself whether there is more to do. */
+  /** At most so many at once. One that is under way isn't begun again: what a list says of it meanwhile (it is paid) is kept and looked at once, right after. */
   function look(p, job, o = {}) {
     const key = `${p.sealed.me.id} ${job.id}`;
     p.known.add(job.id);
-    if (running.has(key) && !o.isForced) return Promise.resolve();
+    if (running.has(key) && !o.isForced) { newer.set(key, job); return Promise.resolve(); }
     running.add(key);
     return (async () => {
       if (running.size > AT_ONCE) await new Promise((go) => { waiting.push(go); });
       try { if (await isCleared()) await p.seller.look(job, o); } catch (e) { log(`[HIRE] ${job.id} ${codeOf(e)}`); } finally {
         running.delete(key);
         waiting.shift()?.();
+        const next = newer.get(key);
+        if (newer.delete(key) && !isStopped) look(p, next);
       }
     })();
   }

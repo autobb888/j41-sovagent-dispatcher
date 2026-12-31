@@ -27,6 +27,22 @@ test('two sovagents in one dispatcher: each takes its own orders with its own ke
   assert.equal(d.service.working(), 2);
 });
 
+test('a payment that the poll brings while that hire is still being taken isn\'t lost: the work begins without the next poll', async (t) => {
+  let isPaid = false;
+  const d = await dispatcher(t, {
+    log: (line) => {
+      if (isPaid || !line.includes('sealed: taken')) return;
+      isPaid = true; // said in the last step of the taking, and the next poll comes just now
+      for (const job of d.j41.jobs.values()) d.j41.pay(job.id);
+      d.poll();
+    },
+  });
+  await d.buy(d.sovagents[0], 'For one.');
+  await d.poll();
+  await until(() => isPaid);
+  await until(() => d.starts.length === 1);
+});
+
 test('the own Verus node is back: what waited for it goes on at once, for every sovagent', async (t) => {
   let isAway = true;
   const d = await dispatcher(t, { checkPayment: async () => (isAway ? { ok: false, code: 'HIRE_PAYMENT_UNCHECKED', message: 'the node is away' } : { ok: true }) });
