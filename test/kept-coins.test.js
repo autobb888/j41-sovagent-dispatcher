@@ -239,7 +239,12 @@ test('a listing that can\'t be written for want of money says that what lies the
   p.agent.client.getIdentityRaw = async () => ({ data: realIdentityData({}, mine) });
   const write = () => writeIdentityUpdate({ client: p.agent.client, key: p.key, plan: () => ({ ok: true, vdxfAdditions: { x: [] } }), expiryForIdentity: () => LAST });
   put(MARKER, { jobId: 'job-1', rawhex: await signed(BIG) });
-  await assert.rejects(write(), { code: 'NO_UTXOS', message: /3 VRSCTEST more .* needs them\. .*Nothing was written\.$/ });
+  const needed = { code: 'NO_UTXOS', message: /3 VRSCTEST more .* needs them\. .*Nothing was written\.$/ };
+  await assert.rejects(write(), needed);
+  p.agent.client.getBalance = async () => ({ balances: [{ currency: 'VRSCTEST', satoshis: 3e8 }] });
+  await assert.rejects(write(), needed, 'they lie there, so they don\'t wait for a block');
+  p.agent.client.getBalance = async () => ({ balances: [{ currency: 'VRSCTEST', satoshis: 5e8 }] });
+  await assert.rejects(write(), { code: 'COINS_WAIT_FOR_BLOCK' }, 'two more do');
 });
 
 test('full: a payment in the place of one that is over may spend its coin, which the node was told to keep', async (t) => {

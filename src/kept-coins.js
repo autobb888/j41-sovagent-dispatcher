@@ -66,10 +66,13 @@ function withoutKept(client, heightNow) {
   };
 }
 
+/** Satoshis that were left out of this list. */
+const keptSats = (utxos) => (LEFT_OUT.get(utxos) ?? []).reduce((sum, u) => sum + u.satoshis, 0);
+
 /** What was left out of this list, for a person who hears that there is too little. '' where nothing was. */
 function keptWords(utxos, coin) {
-  const sats = (LEFT_OUT.get(utxos) ?? []).reduce((sum, u) => sum + u.satoshis, 0);
+  const sats = keptSats(utxos);
   return sats ? `${sats / 1e8} ${coin} more lie there, but a refund or a payment that was signed here before and isn't in a block yet needs them. Try again in a few minutes.` : '';
 }
 
-module.exports = { keptCoins, keptWords, nameOf, withoutKept };
+module.exports = { keptCoins, keptSats, keptWords, nameOf, withoutKept };
