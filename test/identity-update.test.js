@@ -167,6 +167,23 @@ test('of somebody who hasn\'t moved, what only the history has isn\'t written ag
   assert.throws(() => idUpdate.assertIdentityCarried(dropped.prev, dropped.next, { ownedKeys: [STATUS] }), new RegExp(JOB));
 });
 
+test('another block from which offers count ends each offer that isn\'t written with it, whoever writes it; and a key without a value goes', () => {
+  const [SINCE, OFFER, STATE, HOST, KIND] = ['listing.since', 'listing.offer', 'listing.status', 'listing.host', 'listing.kind'].map((name) => keyAddress(name, 'verustest'));
+  const hex = (text) => Buffer.from(text).toString('hex');
+  const held = { [SINCE]: [hex('100')], [KIND]: [hex('agent')], [OFFER]: [hex('{"id":"from-a-thief"}')], [STATE]: [hex('active')], [HOST]: [hex('{"by":"somebody"}')] };
+  const key = testKey();
+  const parts = (cmm, more) => ({ wif: key.wif, identityData: { ...realIdentityData(cmm, key), ...more }, utxos: utxosFor(key).utxos, network: 'verustest' });
+  const written = (vdxfAdditions, cmm = held, more = {}) => identityOfTx(idUpdate.buildIdentityUpdateTx({ ...parts(cmm, more), vdxfAdditions })).contentmultimap;
+  const { [OFFER]: gone, ...others } = written({ [SINCE]: [hex('300')] });
+  assert.deepEqual([gone, others[SINCE], others[STATE], others[HOST]], [undefined, [hex('300')], held[STATE], held[HOST]]);
+  assert.deepEqual(written({ [SINCE]: [hex('300')], [OFFER]: [hex('{"id":"mine"}')] })[OFFER], [hex('{"id":"mine"}')], 'those that are written with it stay');
+  const { [SINCE]: _left, ...without } = held; // a later update left the block out, and it counts all the same
+  assert.equal(written({ [SINCE]: [hex('300')] }, without, { content: { since: 100, block: 200, updates: 2, refused: null, values: [] } })[OFFER], undefined);
+  assert.equal(Object.hasOwn(written({ [HOST]: [] }), HOST), false);
+  const kept = craft((j) => j, { prevCmm: held });
+  assert.throws(() => idUpdate.assertIdentityCarried(kept.prev, kept.next, { ownedKeys: [HOST, OFFER, SINCE], gone: [HOST], addsUp: 'verustest' }), new RegExp(`${HOST} \\(still there\\)`));
+});
+
 test('a passed authority must be written as passed', () => {
   const asked = 'iLbUN8TFvMZR9uaZYY1qBmL99bJE2uYdad';
   for (const f of ['revocationauthority', 'recoveryauthority']) {

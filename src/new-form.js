@@ -15,7 +15,7 @@ const KEYS = {
   name: 'listing.displayname', description: 'listing.description', status: 'listing.status', payaddress: 'listing.payaddress', endpoints: 'listing.endpoints',
   website: 'listing.profile.website', tags: 'listing.profile.tags', sealedHires: 'listing.sealkeys',
 };
-const HTTPS = 'an address starts with https://, has a name and no number for its computer, and at most 300 characters';
+const HTTPS = 'an address starts with https://, has a name and no number for its computer, a port of 65535 at most if it says one, and at most 300 characters';
 /** What each of these keys takes, for people. */
 const TAKES = {
   'listing.displayname': 'a name has 1 to 64 characters, and none that can\'t be seen',
@@ -178,8 +178,12 @@ async function writeFields({ agent, identityName, fieldsToUpdate, keyHolder, onP
 function refusedLines(answer) {
   const refused = (answer?.data ?? answer)?.refused;
   if (!Array.isArray(refused) || !refused.length) return [];
-  return ['⚠️  Junction41 doesn\'t take its profile like this, so nobody can hire it:', ...refused.map(({ key, field }) => {
-    const takes = Object.hasOwn(TAKES, key) ? `: ${TAKES[key]}` : '';
+  // An address that Junction41 can't ask closes what is fetched there. Work and a computer are hired all the same.
+  const isOpen = refused.every(({ key }) => key === 'listing.endpoints');
+  const first = isOpen ? 'Junction41 can\'t use the address where its program answers. Data, a model or a skill can\'t be hired like this; work and a computer can:' : 'Junction41 doesn\'t take its profile like this, so nobody can hire it:';
+  return [`⚠️  ${first}`, ...refused.map(({ key, field }) => {
+    const isPort = key === 'listing.endpoints' && /\.port$/.test(field ?? '');
+    const takes = isPort ? ': Junction41 asks only ports 80 and 443' : Object.hasOwn(TAKES, key) ? `: ${TAKES[key]}` : '';
     return `     ${untrusted(key, 60)} ${field === null || field === undefined ? 'isn\'t there' : `isn't right (${untrusted(field, 60)})`}${takes}.`;
   })];
 }

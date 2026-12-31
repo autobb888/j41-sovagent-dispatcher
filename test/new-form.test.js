@@ -127,7 +127,7 @@ test('a change says one thing: the rest of the addresses stays, a text that is t
 
 test('a value that Junction41 would refuse is refused here, in words, and nothing is written', async () => {
   const s = seller(HELD, { content: begun() });
-  for (const [changes, says] of [[{ name: 'x'.repeat(65) }, /a name has 1 to 64/], [{ payaddress: 'RXL3YXG2ceaB6C5hfJcN4fvmLH2C34knhB' }, /mistyped/], [{ website: 'http://a.example' }, /https:\/\//], [{ program: 'https://10.0.0.1/' }, /no number for its computer/], [{ status: 'open' }, /active, invite or inactive/]]) {
+  for (const [changes, says] of [[{ name: 'x'.repeat(65) }, /a name has 1 to 64/], [{ payaddress: 'RXL3YXG2ceaB6C5hfJcN4fvmLH2C34knhB' }, /mistyped/], [{ website: 'http://a.example' }, /https:\/\//], [{ program: 'https://10.0.0.1/' }, /no number for its computer/], [{ program: 'https://a.example:99999/run' }, /a port of 65535 at most/], [{ status: 'open' }, /active, invite or inactive/]]) {
     assert.throws(() => newForm.saying(s.data, changes), { code: 'PROFILE_REFUSED', message: says });
   }
   await assert.rejects(s.write(publish({ ...PROFILE, name: 'x'.repeat(65) }, [])), { code: 'PROFILE_REFUSED' });
@@ -193,6 +193,17 @@ test('a profile that Junction41 doesn\'t take is told to its seller, with the ke
   assert.match(lines[2], /listing\.displayname isn't there: a name has 1 to 64/);
   assert.ok(!lines[3].includes('\u001b') && lines[3].length < 200, 'and no word of it does anything to the terminal');
   for (const answer of [{ data: { success: true } }, {}, null, { data: { refused: [] } }]) assert.deepEqual(newForm.refusedLines(answer), []);
+});
+
+test('an address that Junction41 can\'t ask doesn\'t mean that nobody can hire: work and a computer are, and it says so', () => {
+  const said = (...refused) => newForm.refusedLines({ data: { refused } });
+  const port = { key: 'listing.endpoints', field: 'program.port' };
+  const [first, second, ...more] = said(port);
+  assert.match(first, /Data, a model or a skill can't be hired like this; work and a computer can:$/);
+  assert.match(second, /listing\.endpoints isn't right \(program\.port\): Junction41 asks only ports 80 and 443\.$/);
+  assert.deepEqual(more, []);
+  assert.match(said({ key: 'listing.endpoints', field: 'program' })[1], /Data, a model and a skill need the one where your program answers\.$/);
+  assert.match(said(port, { key: 'listing.payaddress', field: 'checksum' })[0], /nobody can hire it:$/);
 });
 
 const workOffer = (id, agent, more = {}) => hex(JSON.stringify({ v: 1, id, name: id, status: 'active', price: [{ currency: 'VRSCTEST', amount: '2' }], agent: { length: '60m', ...agent }, sovguard: 'none', ...more }));

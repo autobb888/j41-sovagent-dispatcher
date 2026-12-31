@@ -636,6 +636,16 @@ test(`after ${RENEW_AT} updates it begins anew by itself, with everything that c
   assert.equal(await go(), false);
 });
 
+test('a renewal leaves no offer standing that isn\'t in it: what ended is gone from the VerusID, also where nothing is for sale any more', async (t) => {
+  const chain = longChain(147);
+  const stood = { ...TRANSLATE, id: 'not-mine', name: 'Not mine' };
+  for (const offer of [stood, { ...TRANSLATE, status: 'retired' }, { ...stood, status: 'retired' }]) chain.elsewhere((cmm) => { cmm[at('listing.offer')] = [hexOf(JSON.stringify(offer))]; });
+  assert.equal(chain.held().contentmultimap[at('listing.offer')].length, 1, 'the last one stands there still');
+  const m = machine(t, chain);
+  assert.equal(await renew({ agent: m.agent, client: chain.client, deps: m.deps }), true, m.text());
+  assert.deepEqual([Object.hasOwn(chain.held().contentmultimap, at('listing.offer')), chain.offers()], [false, {}]);
+});
+
 test('a renewal that was cut off goes on, and one that Junction41 doesn\'t add up any more is read out of the history', async (t) => {
   const chain = longChain(150);
   const m = machine(t, chain, { deps: { sleep: async () => { throw new Error('stopped'); } } });
