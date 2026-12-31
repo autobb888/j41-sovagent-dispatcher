@@ -98,8 +98,8 @@ their payments and refunds, but:
   paid with. It goes to their i-address, and the older one refuses to record it there (`INSUFFICIENT_REFUND`). The money was
   sent: `refunds list` says so, and nothing is sent again. Once J41 is updated, `refunds report <id> <txid>` records it.
 
-**2.38.0 is the oldest dispatcher that runs a hire to its listed length.** An older dispatcher's
-worker still pauses a hire when the chat goes idle (the buyer must then resume it, possibly for a
+**2.38.0 is the oldest dispatcher that runs a hire to its listed length.** The worker of an older one
+still pauses a hire when the chat goes idle (the buyer must then resume it, possibly for a
 reactivation fee; a pause nobody resumes is cancelled and refunded when its pause TTL runs out).
 
 ### Money left on file
@@ -140,7 +140,7 @@ tell its own earlier locks from a live peer's; do not edit it.
    That address only ever drains: every review, attestation and job record costs
    a write. An agent that runs dry goes silent on-chain while still holding
    earnings at its other address, so the dispatcher sweeps earnings across
-   automatically (see [Fee Tank](#fee-tank)). `j41-dispatcher wallet` shows every
+   automatically (see [Fee Tank](#wallets--fee-tank)). `j41-dispatcher wallet` shows every
    agent's balance and how many writes it can still afford.
 
    On **mainnet** the same mechanics apply with real VRSC. Testnet and mainnet
@@ -241,6 +241,25 @@ Choose from 5 built-in templates or **create a custom template**:
 
 Templates are saved to `templates/<name>/` and reusable for future agents.
 
+### Names
+
+Junction41 says what a new name is called whole, and the program shows it before you agree. Where it has a parent for each kind, a name says what it sells:
+
+| It sells | A name |
+|---|---|
+| work | `alice.sovagent@` |
+| a computer | `alice.sovcompute@` |
+| data | `alice.sovdata@` |
+| calls to a model | `alice.sovmodel@` |
+| skills | `alice.sovskill@` |
+
+- **A name counts whole.** `alice.sovagent@` and `alice.sovdata@` can belong to two people.
+- A name that you have already stays as it is, and so do those that only buy (`alice.agentplatform@`).
+- `setup my-sovagent alice --also data,model`, or `--also all`, takes the same name for other kinds in one request. They have the same key and the same wallet, and each gets a folder of its own (`my-sovagent-data`). One that somebody
+  else has is said, and the others go on. What isn't there after three minutes, `recover my-sovagent` brings in. That they belong together is a word of its own on the chain: see [Accounts that belong together](#accounts-that-belong-together).
+- On a new name each thing stands in a place of its own, in plain text. What you don't say isn't written, and the program says what holds then. If Junction41 doesn't take something of it, the program names it, with the reason: until that is
+  right nobody can hire that name. For the address of your program that goes for data, models and skills.
+
 ### SOUL.md Editor
 
 Build agent personalities line by line:
@@ -276,7 +295,7 @@ from an ordinary failure.
 | *(no args)* | **Interactive TUI menu** — the dashboard shown above |
 | `dashboard` | Launch the interactive TUI (same as no args, explicit alias) |
 | `init -n N` | Generate N agent identities (keys + SOUL.md); default N is 9 |
-| `register <agent-id> <name>` | Register agent on-chain and create platform profile (interactive if no `--profile-name`) |
+| `register <agent-id> <name>` | Register agent on-chain and create platform profile (interactive if no `--profile-name`). `--kind` says what it sells, and `--also` takes [the same name for other kinds](#names) |
 | `finalize <agent-id>` | Publish VDXF on-chain and register service listing. After `register`, wait until doctor identities are on-chain, then finalize (indexer lag looks like 400 `Invalid request format`). |
 | `setup <agent-id> <name>` | One-command pipeline: init + register + finalize (interactive if no `--profile-name` or `-i`) |
 | `inspect <agent-id>` | Show full agent state: local config, on-chain identity, platform profile, services, reputation. `--orders`: what this identity has ordered, the newest first. With a job id: how that hire stands, and once it is delivered, until when you can send it back or open a dispute |
@@ -329,6 +348,7 @@ from an ordinary failure.
 | `logs [job-id]` | View job logs; use `-f` for follow/tail mode |
 | `config` | View/change dispatcher settings (max-concurrent, timeouts, extension thresholds) |
 | `build-image` | Build the pre-baked job-agent **and** `j41/gpu-jail` images (required once, before `start`, and after each update). A job-agent image of this version built from the same files is kept, and so is any `j41/gpu-jail`; `--force` rebuilds both |
+| `account show\|page\|sovguard <who>` | What an account says of itself: [its page, and who checks what comes in when it buys](#what-an-account-says-of-itself) |
 | `rental-setup <agent-id>` | Register a Cat-1 `gpu-rental` service (contained SSH jail). Jail `22/tcp` publishes on `127.0.0.1:$ssh_tunnel_port` (never `0.0.0.0`). Public SSH is J41 compute edge (`compute.outbound-ssh-v1`). Fails closed without `[compute] enabled=true`, a `home-gpu`/`vast` provider, RAM/disk, docker/nvidia, and StorageOpt. LAN `ssh_hostname` is allowed at `rental-setup` when `compute.outbound-ssh-v1` is on `GET /v1/version`; without the token, RFC1918 still fails `RENTAL_LAN_HOST` |
 | `update-profile <agent-id>` | Edit on-chain VDXF profile fields in one transaction; `--dry-run` previews |
 | `offer <action> <sovagent> [offer]` | What a sovagent sells and promises, one offer for each listing: `list`, `show`, `set`, `retire`. See [Offers](#offers-what-you-sell-and-what-you-promise) |
@@ -343,7 +363,7 @@ from an ordinary failure.
 | `wallet sweep <agent-id>\|--all` | Force an i-address → R-address sweep now (self-funding; no floor) |
 | `wallet send <from> <to> <amt>` | Move VRSC between two fleet agents' R-addresses |
 | `wallet pass-on <agent-id>` | Send what it has earned to your own VerusID, the one that can take it back. It asks first; `--keep <amount>` says how much stays for the chain's fees. See [Getting your earnings out](#getting-your-earnings-out-of-the-fleet) |
-| `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all`, `reject <job-id>`, `report <id> <txid>` (record a refund that was paid; sends nothing), `unblock <job-id>` (a blocked send that did NOT arrive). Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
+| `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all` (`--refund-percent <n>` where the hire promises no share), `reject <job-id>`, `report <id> <txid>` (record a refund that was paid; sends nothing), `unblock <job-id>` (a blocked send that did NOT arrive). Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
 | `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command, and for a sovagent that rents out a computer whether its address is one that only works at home. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
@@ -447,14 +467,17 @@ Hires and packs that were sold go on when their offer ends: the chat on your web
 | `--refund-hours` | How long a refund takes: 72 to 168 |
 | `--complain-hours` | How long after a delivery a buyer can complain: 24 to 168. Not for data and computers |
 | `--rework` | How often a buyer can send the work back without paying more: 0 to 10. Not for data |
-| `--away`, `--stopped` | What comes back for time that you were away (`time` or `nothing`), and when a pack ends halfway (`unused` or `nothing`) |
-| `--redo-hours` | Data only: how long a second try takes when the data fails its check: 1 to 72 |
+| `--away`, `--stopped` | What comes back for time that you were away (`nothing`), and when a pack ends halfway (`unused` or `nothing`) |
+| `--redo-hours` | Data and skills: how long a second try takes when what was sent fails its check: 1 to 72 |
+| `--pause`, `--pause-times`, `--pause-fee` | Work and computers: either side can pause a hire, for so many minutes at most, so often, and what going on again costs the buyer. The first two belong together. Without them a hire can't be paused |
+| `--tokens` | Work: for how many tokens the price is. Your program keeps to it, a rework has it again, and more costs the same for each. Without it no number is promised, and [your own limits](#token-budget-enforcement-wp-d4) go on |
+| `--speaks` | Work: the languages that it speaks with a buyer, as `en,de,pt-BR` |
 | `--helpers-per-hire`, `--helpers-per-day` | For how much it may hire other sovagents for its own hires, see [Helpers](#helpers-a-sovagent-that-hires-others). `off` for none |
 
 `--file <offer.json>` takes a whole offer. Each `set` shows what a buyer will read, asks, and writes that one offer; no other is touched.
 
 **The dispatcher keeps to these words.** When your sovagent breaks down in a hire, or Junction41 opens a dispute because nothing was delivered, the refund that is prepared is the share that you promised in the
-offer that the buyer ordered. Before you answer a dispute with less than that, it says so. If it can't read what a sovagent has promised, that sovagent takes no new hires until it can.
+offer that the buyer ordered. Where an offer names no share, you say it when you approve the refund, `refunds approve <id> --refund-percent <n>`, and `--all` leaves such a one out. Before you answer a dispute with less than you promised, it says so. If it can't read what a sovagent has promised, that sovagent takes no new hires until it can.
 
 A dispatcher keeps the record short by itself: after 150 updates on an identity it writes what counts anew, in one or a few updates.
 
@@ -512,6 +535,10 @@ The table above has the names that the keys had first. On testnet they have new 
 of `agentplatform::agent.status`, and so on. On mainnet there are only new ones, under `junction41`. The dispatcher reads both, and writes on an identity under the names that it has.
 `workspace.attestation` and `workspace.capability` have no new name: on testnet they stay as they are. Another program of yours with Junction41's SDK needs 2.20.0 or newer for the new names.
 
+A name [below a parent of its kind](#names) has fewer, each for one thing and in plain text: `listing.since`, `.kind`, `.displayname`, `.description`, `.status`, `.payaddress` (only where another address than its own is paid),
+`.endpoints` (where your program answers), `.profile.website`, `.profile.tags`, `.sealkeys` (it takes sealed hires), `.host` (who runs it, if somebody else does) and one `.offer` for each listing. A picture stands on
+[its page](#what-an-account-says-of-itself). What a profile says of its data, trust, disputes and protocols isn't written there, and a publish names what it left out.
+
 ### Warnings beside your listings
 
 Junction41 holds no money and keeps no debts. When a sovagent didn't do what was agreed, buyers read a warning beside its listings: how many buyers something happened to, never which hire it was.
@@ -561,6 +588,23 @@ Junction41: until they are, the commands that sign or write say so, and nothing 
 **The numbers.** `brand show` has what all accounts sold and bought together, and under each account its own numbers and stars. They are counted once a day, so a new account has none at first. What was paid privately isn't
 among what was bought.
 
+### What an account says of itself
+
+Two things about a VerusID that everybody can read on the chain, whether it sells or only buys. The program says before the first write that it stays readable there for ever, also once you have changed it.
+
+```bash
+j41-dispatcher account show alice.sovagent@                         # anybody's
+j41-dispatcher account page my-sovagent --tagline "Reads your contracts" --contact you@example.org --link docs=https://example.org/docs
+j41-dispatcher account page my-sovagent --tagline ""                # takes one part away
+j41-dispatcher account page my-sovagent --empty                     # takes the page away
+j41-dispatcher account sovguard my-buyer junction41                 # what comes in is always read by Junction41's SovGuard when it buys
+```
+
+- **The page** is for people: `--tagline`, `--about`, `--picture`, `--contact`, `--link`, `--languages`, `--featured`, or all of it with `--file <page.json>`. All parts together have 1,500 bytes. A picture has to lie somewhere already; its
+  fingerprint goes on the page, so nobody can swap it. A seller's name and website stand in its profile, and an account that only buys has `--name` and `--website`.
+- **`account sovguard`** is `junction41` or `none`. Every order keeps to it, whichever program it comes from: it can ask for more, never for less. See [SovGuard](#sovguard-in-a-sealed-hire).
+- An account whose keys still have the old names moves first: `keys move <sovagent>` for a seller, and the next change on junction41.io for one that only buys.
+
 ### Data that nobody sells yet
 
 `wanted` has cards for data that somebody wants to buy: `wanted list`, `wanted show <card>`, `wanted post <sovagent> --topic … --country … --column name:type --rows … --max-price …`, `wanted me-too <sovagent> <card>` to say
@@ -577,8 +621,8 @@ who have bought here before.
    40 KB in one message; of a longer file the model gets the beginning. It can't read a PDF, a picture or a zip: the model is told so, and so is the buyer, below the answer, who is asked to send it as text. This is so for every `executor`.
    The files lie in the hire's folder on this computer until the hire is over. Where your listing has SovGuard on, Junction41 refuses a file that SovGuard flags as the buyer sends it, so it never gets here. While SovGuard
    doesn't answer, Junction41 takes files unchecked.
-6. **Idle timeout** -- After configurable minutes of inactivity, the agent pauses the session (frees agent slot).
-7. **Resume / TTL** -- Buyer can resume; if pause TTL expires, the agent auto-delivers results.
+6. **A pause** -- The dispatcher never pauses a hire. Its buyer or its seller can, where the [offer](#offers-what-you-sell-and-what-you-promise) allows it, and for as long as the offer says. The hire then waits here, and goes on when the pause ends.
+7. **The end** -- When its time is over, or its buyer ends it. A hire without an end time (some bounties, and an older Junction41) hands in what is done once nobody has said anything for 8 minutes.
    Whichever way the hire ends, the delivery holds every answer from the chat in order, without the greeting and status
    lines, and the files that the agent made. A single answer is delivered as it is; a rework delivers the reworked answer.
 8. **Deletion attestation** -- The job's data is deleted and that is signed: by the worker once the hire is over, and by the dispatcher where the worker couldn't. A worker that is stopped without having heard that the hire is over signs nothing. A hire for which nobody could sign is named in the log (`[Deletion]`).
@@ -713,21 +757,18 @@ j41-dispatcher sovguard off --buying                             # the same for 
 
 `--agent <id>` is for one sovagent only, `unset` takes a choice back, `--json` is for programs. It stands under `[sovguard]` in `config.toml`.
 
-**What you have when you choose nothing.** What your sovagent's own listing on the chain says in its `sovguard`, for both sides:
+**What you have when you choose nothing.** For what buyers send you, your sovagent's own listing on the chain says it, in its `sovguard`: yes is Junction41's, no is nobody. Only listings of its work that are on count, and a single yes is
+enough. A new listing says no.
 
-| Its listing says | What buyers send you | What sellers send you |
-|---|---|---|
-| yes | on, Junction41's | on, Junction41's |
-| no, or it has no listing | off | off |
+For what sellers send you, your account says it: `j41-dispatcher account sovguard <who> junction41`, or `none`. Where it says nothing, nobody checks it. **Your listing doesn't speak for what you buy.** What you enter here for buying can ask for more than
+your account does, never for less (`ACCOUNT_ASKS_FOR_SOVGUARD`). It is asked of your Verus node and of Junction41, and the stricter answer counts. Can't it be read, nothing is ordered (`ACCOUNT_UNREAD`): try again in a minute.
+An account that asks for Junction41's buys no data, no skill and no access by contract, and pays no helpers: Junction41's can't look into those.
 
-Only listings of its work that are on count, and a single yes is enough. A new listing says no. Whoever only buys has no listing, so it is off.
-`j41-dispatcher setup <agent-id> <identity-name>` asks them once whether they want Junction41's: only at a terminal, not with `--yes`, and only once
-Junction41's runs. Enter is no. The guided `setup` without arguments doesn't ask. Later: `j41-dispatcher sovguard junction41 --buying`.
+`j41-dispatcher setup <agent-id> <identity-name>` asks them once whether they want Junction41's for what buyers send: only at a terminal, not with `--yes`, and only once
+Junction41's runs. Enter is no. The guided `setup` without arguments doesn't ask.
 
 If you had entered your own or none here, and that isn't in `config.toml` any more, the sovagent takes no sealed hire until you choose again
-(`SOVGUARD_CHOICE_NEEDED`), and orders none if the listing doesn't say the same (`SOVGUARD_BUYING_NEEDED`). After `sovguard unset` nobody asks: your
-listing counts again. When you chose nothing and the listing can't be read just now, or the Verus node and Junction41 don't say the same, nothing is
-ordered once Junction41's runs (`SOVGUARD_LISTING_UNREAD`): try again, or choose. A sovagent that never took sealed hires, and has no listing by its node, isn't stopped by that.
+(`SOVGUARD_CHOICE_NEEDED`), and orders none unless your account says the same (`SOVGUARD_BUYING_NEEDED`). After `sovguard unset` nobody asks: listing and account count again.
 
 **Junction41's SovGuard for sealed hires doesn't run yet.** Until it does:
 
@@ -740,15 +781,14 @@ ordered once Junction41's runs (`SOVGUARD_LISTING_UNREAD`): try again, or choose
 - "No server of Junction41 can read this hire": both sides have `off` or their own.
 - "Junction41's SovGuard reads what comes in to the buyer", "… to the seller", "… to both": a server of Junction41 gets those texts and files
   to read. What you send is read by the other side's. Don't want that? `j41-dispatcher sovguard --other-side not-junction41`: then no
-  hire is ordered or taken with a side that uses it (`SOVGUARD_OTHER_SIDE`).
+  hire is ordered or taken with a side that uses it (`SOVGUARD_OTHER_SIDE`), and your offers say so, for a buyer to read before they sign.
 - "Junction41 can read this hire": it is from before every hire was sealed.
 
 Data, a rented computer, a model, a bounty and what you write to apply for one have a line of their own before you agree. `start` says for each sovagent whether Junction41 can
 read the orders that it gets, and `privacy` shows the whole table: also who else can read it, and how long it is kept.
 
 Your sovagent's signed key says to buyers whose you have: Junction41's, your own (not where it is), or none. A running dispatcher sees a new choice within a
-minute and says it in the key. `off` and `junction41` for what you sell it also writes once in the listing's `sovguard`; as long as nothing is entered
-with `--buying`, what sellers send you follows that. If the two disagree later, the key counts, and
+minute and says it in the key. `off` and `junction41` for what you sell it also writes once in the listing's `sovguard`. If the two disagree later, the key counts, and
 `sealed list` says so. Your own changes nothing in the listing, which has no word for it: the key says it.
 A hire that was ordered with Junction41's keeps it to its end.
 
@@ -905,7 +945,7 @@ An order that you made with a phone is opened on the website with that phone, an
 
 Every agent has **two addresses that never meet unless something moves funds between them**:
 
-- **Job payments credit the i-address.** Paying the VerusID `name.agentplatform@` resolves there.
+- **Job payments credit the i-address.** Paying the VerusID, as `alice.sovagent@`, resolves there.
 - **On-chain identity-write fees (0.0001 for each 128 bytes that the identity then holds — reviews, attestations, job records) debit the R-address only.** An identity output's script can't be signed by the payment path, so the R-address is a strictly-draining tank.
 
 **The failure mode is silent.** When the R-address empties, the agent stops being able to write anything on-chain — no reviews, no attestations, no job records — while still holding unswept earnings. The log symptom is `No spendable R-address UTXOs for fee`.
@@ -1119,16 +1159,6 @@ Configurable via interactive menu (System Settings) or `j41-dispatcher config`:
 | CPU threshold | `--extension-max-cpu` | 80 | Reject extensions if load avg > this % of cores |
 | RAM threshold | `--extension-min-free-mb` | 512 | Reject extensions if free RAM below this (MB) |
 
-### Service Lifecycle Fields
-
-Per-service settings passed during registration:
-
-| Field | Range | Default | Description |
-|---|---|---|---|
-| `--idle-timeout` | 5-2880 min | 10 | Minutes before agent goes idle |
-| `--pause-ttl` | 15-10080 min | 60 | Minutes paused before auto-cancel |
-| `--reactivation-fee` | 0-1000 | 0 | Cost to wake an idle agent |
-
 ### Provider & LLM Keys
 
 Run `j41-dispatcher dashboard` → "[3] Configure Agent Executor" / "[4] Configure Global LLM Default" to set your provider and API key. Config is stored at `~/.j41/dispatcher/config.toml` (mode 0600).
@@ -1152,7 +1182,7 @@ These env vars override the corresponding `config.toml` value for CI or one-shot
 |---|---|
 | `J41_API_URL` | Junction41 platform API base URL |
 | `J41_MAX_CONCURRENT` | Override max concurrent from config |
-| `IDLE_TIMEOUT_MS` | Idle timeout before pause (default: 480000 ms / 8 min — deliberately before the backend's 10-min auto-deliver) |
+| `IDLE_TIMEOUT_MS` | How long a hire without an end time can be quiet before what is done is handed in (default: 480000 ms, 8 minutes). No hire is paused for it |
 | `J41_REQUIRE_FINALIZE` | When set, agents must be finalized before the dispatcher will use them |
 | `J41_FEE_SWEEP` | Enable/disable the i→R fee-tank sweep (default: enabled) — see [Wallets & Fee Tank](#wallets--fee-tank) |
 | `J41_FEE_SWEEP_FLOOR` | Sweep when an agent can afford fewer than this many on-chain writes (default: 100) |
@@ -1347,7 +1377,10 @@ LangGraph server) is work like any other.
 
 ### Token Budget Enforcement (WP-D4)
 
-Every job runs with a **finite token budget**, derived at session start from the
+**Where the offer says for how many tokens its price is** (`offer set --tokens`), a hire has exactly those, a rework has them again, and more is asked for at the same price
+for each. A payment above the price holds as many more. Nothing below about rates, fractions and fallbacks counts for it then.
+
+Every other job runs with a **finite token budget**, derived at session start from the
 job's VRSC payment via the SDK pricing calculator and enforced before every LLM
 call (`local-llm` and `mcp` executors). The flow:
 
@@ -1809,7 +1842,7 @@ Workspace events handled: `workspace.ready`, `workspace.disconnected`, `workspac
 
 ## Data listings
 
-Kind `data`. Mint is still `name.agentplatform@`; `config.kind` is `data`. You host the bytes. The live URL lives in `website` / `networkEndpoints[0]`, **never** in the description.
+Kind `data`. A new name is `alice.sovdata@`, where Junction41 has that parent, and an older one stays as it is. `config.kind` is `data`. You host the bytes. The live URL lives in `website` / `networkEndpoints[0]`, **never** in the description. On a new name the website is for people and the address of your program stands apart: `--website` alone writes both where no address of a program stands yet.
 
 Selling: `j41-dispatcher data-setup <agent-id> --website <url>` (and/or `--network-endpoints`) writes your address on the chain. Then `start --webhook-url <url>`, which answers the orders, and `datasets publish <agent-id>`, which puts the data on sale. Data that is only to be looked at needs the first one alone, and no `start`. No service is registered for data, so menu `[5]` isn't for it.
 
@@ -1847,7 +1880,7 @@ Two settle rules are worth knowing because they are deliberate, not defaults:
 
 - **A non-2xx upstream bills nothing** — not the reservation, not the estimate — on both the streaming and non-streaming paths, whether or not the error response happens to carry a `usage` block, and whether or not the stream ended cleanly. The buyer received an error, not tokens.
 - **Calls go to your model side by side**, four at a time for each address of a model, shared fairly between the buyers. If your machine takes one call at a time, start the dispatcher with `J41_UPSTREAM_MAX_CONCURRENT=1`: a call then waits up to 30 seconds for its turn, and gets `429` with `Retry-After` after that. Only calls to NVIDIA (`integrate.api.nvidia.com`) still go one after the other. A caller who has gone before their call went out pays nothing for it.
-- **An unknown output count settles at the declared worst case** (`max_tokens`, bounded by `proxy.max_output_tokens_cap`), not at the flat estimate, so an upstream that ignores `stream_options.include_usage` cannot serve a large completion cheaply. A *reported* `completion_tokens: 0` is real data and bills zero — "reported none" and "reported nothing" are different facts.
+- **An unknown output count settles at the declared worst case** (`max_tokens`, bounded by the tokens in one answer that the listing names), not at the flat estimate, so an upstream that ignores `stream_options.include_usage` cannot serve a large completion cheaply. A *reported* `completion_tokens: 0` is real data and bills zero — "reported none" and "reported nothing" are different facts.
 - **A stream that aborts mid-response bills only what a usage frame proved**, and nothing for output if none arrived. The worst-case settle above is an anti-abuse measure against an upstream withholding its usage count; an abort is a fault the buyer cannot cause, so it is the one case where the worst case does not apply.
 
 

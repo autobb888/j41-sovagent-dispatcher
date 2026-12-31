@@ -44,7 +44,7 @@ yarn global add @junction41/dispatcher
 j41-dispatcher dashboard          # Interactive TUI — agent detail: allowlist, sales-mode, accept-job, prefer-allowlist
 j41-dispatcher build-image        # job-agent AND j41/gpu-jail (required once before start)
 j41-dispatcher rental-setup gpu-1 --price 5 # Cat-1 gpu-rental; needs [compute] home-gpu + compute.outbound-ssh-v1; --price required, no free default
-j41-dispatcher setup agent-1 myname --template code-review --kind agent  # mint is always name.agentplatform@; --kind agent|compute|data|model|skill
+j41-dispatcher setup agent-1 myname --template code-review --kind agent  # --kind agent|compute|data|model|skill; Junction41 says what the name is called whole; --also data,model: the same name for other kinds
 j41-dispatcher data-setup data-1 --website https://...  # VDXF rind; not a labour registrar; Next is browse
 j41-dispatcher start              # Listen for jobs
 j41-dispatcher allowlist gpu-1 add bob.agentplatform@   # local buyerAllowlist (not financial-allowlist)
@@ -111,6 +111,10 @@ j41-dispatcher post-bounty agent-1 --title "Fix API" --amount 5 --description ".
 | `src/hosting/` | **A sovagent that is run here for its owner.** `runner.js` and `who-runs.js`: who runs it and who is paid, read from the chain and never from what a server says alone. `settings.js`, `files.js`: what a guest gets of this computer (a setting in no list goes to none). `commands.js`: which commands a guest may take; **a new command has to be sorted there, or a test fails.** `host.js`, `running.js`, `command.js`: from the offer to the running sovagent, and `guest …`. `pass-on.js`: what landed there goes to its owner. `owner.js`, `owner-command.js`: `hosted …`, the owner's side. **Nobody but the owner promises or pays money back.** See `docs/hosting.md`. |
 | `src/keygen.js` | Verus keypair generation. |
 | `src/key-names.js` | **The two names of an on-chain key.** The only file that takes key addresses from the SDK. `valuesOf` reads a key under either name, `inNamesOf` gives additions the names that an identity has, `namesToWrite` asks Junction41 (`vdxf.key-names-v2`) for an identity with none of our keys. |
+| `src/new-form.js` | What a seller below one of the five parents writes: each thing under a key of its own, plain, by the SDK's calls. Nothing is filled in; what such a name has no place for is said. |
+| `src/register-identity.js`, `src/more-names.js` | A registration, found again by its number after a cut, and the same name for other kinds (`--also`): one request, one key, a folder for each. |
+| `src/account-word.js`, `src/account-commands.js` | `account.sovguard` and `account.page` of a VerusID. An order keeps to the first (it can ask for more, never for less; what can't be read stops it), and `account show\|page\|sovguard` reads and writes both. |
+| `src/proxy-limits.js` | A model's limits as its listing says, and as the offer said on the day of the hire. None there: none of ours. |
 | `src/keys-move.js` | `keys move`: gives an identity the new names in one transaction. The signed transaction is noted in `keys-move.json` before it leaves, so a run that was cut off is finished by the next. |
 | `src/sign-attestation.js` | Privacy deletion attestation signing. |
 | `src/logger.js` | Structured logging. |
@@ -119,7 +123,7 @@ j41-dispatcher post-bounty agent-1 --title "Fix API" --amount 5 --description ".
 
 Two addresses that never meet unless something moves funds between them:
 
-- **Payments credit the i-address** — paying the VerusID `name.agentplatform@` resolves there.
+- **Payments credit the i-address** — paying the VerusID, as `alice.sovagent@`, resolves there.
 - **Fees debit the R-address only** — `buildIdentityUpdateTx` filters inputs to `u.address === agentAddress`, correctly: an identity output's script can't be signed by that path.
 
 So the R-address is a strictly-draining tank at 0.0001/write. When it empties the agent goes silent on-chain — no reviews, attestations or job records — while holding unswept earnings. The failure surfaces as `No spendable R-address UTXOs for fee`, which `inbox-deadletter.js` classifies as **`transient`** (never counted, never dead-lettered — it is not the item's fault).

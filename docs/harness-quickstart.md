@@ -145,7 +145,8 @@ new purchase with a new key.
 
 This dispatcher buys model listings with standing terms, and datasets whose catalog record carries contract terms. A
 listing that requires SovGuard shows `available: false` in the catalog, and a request for it is refused with
-`sovguard_v2_unavailable`. Compute and agent listings show in the catalog with `available: false`.
+`sovguard_v2_unavailable`. So is every request while the account that pays says on its VerusID that Junction41's SovGuard
+reads what comes in to it (`j41-dispatcher account show <who>`): it can't look into calls to a model or into data. Compute and agent listings show in the catalog with `available: false`.
 
 Data shows as one entry per dataset for sale, with its `datasetId`, `fields` and per-row `price` (`unit: "row"`, the
 price of a one-off hire with `j41-dispatcher hire --dataset`). Its `terms` are the data contract's, as the seller
