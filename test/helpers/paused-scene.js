@@ -4,8 +4,8 @@ const { scene, JOB } = require('./pay-scene');
 
 const TERMS = { form: 'entry', ruleVersion: '0', sha256: null, text: null, pauseTimes: 2, pauseMinutes: 45, pauseFee: 1 };
 
-/** A hire that stands still. `invoice`: what Junction41 asks for going on; null: nothing. */
-async function paused(t, { terms = TERMS, invoice = {}, job = {}, ...over } = {}) {
+/** A hire that stands still. `invoice`: what Junction41 asks for going on; null: nothing. `soon`: what of it is other from the second time that it is asked. */
+async function paused(t, { terms = TERMS, invoice = {}, soon = null, job = {}, ...over } = {}) {
   const w = await scene(t, { looks: true, ...over });
   const { s } = w;
   Object.assign(s.job, { status: 'paused', pauseCount: 1, terms, ...job });
@@ -18,6 +18,7 @@ async function paused(t, { terms = TERMS, invoice = {}, job = {}, ...over } = {}
       if (!s.bill) return no(409, 'FREE_REACTIVATION');
       if (s.job.status !== 'paused') return no(400, 'INVALID_STATE', 'Job is not paused');
       send(200, { data: s.bill });
+      s.bill = { ...s.bill, ...soon };
       return true;
     }
     if (at !== `POST /v1/jobs/${JOB}/reactivate`) return false;

@@ -96,6 +96,15 @@ test('one part that is paid already isn\'t paid again, and where both are, nothi
   assert.deepEqual([r.out.code, r.out.retryable, both.s.broadcasts], ['REACTIVATION_AWAITING_CONFIRMATION', true, []], JSON.stringify(r.out));
 });
 
+test('what somebody has paid between the look and the payment isn\'t paid a second time', async (t) => {
+  for (const soon of [{ legsRecorded: { agent: true, fee: false } }, { legsRecorded: { agent: false, fee: true } }, { id: 're-2' }]) {
+    const { s, run } = await paused(t, { soon });
+    const { out } = await run(GO_ON);
+    assert.deepEqual([out.ok, out.code, s.broadcasts, s.goneOn], [false, 'REACTIVATION_CHANGED', [], []], JSON.stringify(out));
+    assert.match(out.message, /Nothing was sent\. Run this again to see what is left/);
+  }
+});
+
 test('a payment that waits for its block is said as that: paid, and the hire goes on by itself', async (t) => {
   const { s, run } = await paused(t, { isLate: true });
   const { out } = await run(GO_ON);
