@@ -72,6 +72,7 @@ below which parent a new name stands, and the program shows the name whole befor
 - `--idle-timeout`, `--pause-ttl` and `--reactivation-fee` do nothing, as before, and are no longer in the README.
 - With a Junction41 that doesn't know these things all goes on as before: a name stands below `agentplatform@`, and `account show` and `account page` say that it doesn't show the pages of accounts yet. What you write stands on your VerusID all the same.
 - New codes: `COINS_WAIT_FOR_BLOCK`, `NODE_WRITE_WAITS` and `CHANGED_MEANWHILE` (nothing was written or sent, the same command later), `PAY_NO_OUTPUTS` and `STATUS_UNREADABLE`. For `pause`: `PAUSE_NOT_OFFERED`, `PAUSE_LIMIT` and `PAUSE_COMPUTER`.
+- `reactivate --json` has `unusedPayments` (`reactivationId`, `txid`, `amount`) where an earlier payment for going on was for another pause and doesn't count for this one. Show it to support.
 - `refund.pending_approval` has `refundPercent` where a share of a hire goes back. It is null where you still have to say how much goes back, and `amount` is the whole price then.
 
 **Before you go back to 3.1**
@@ -79,6 +80,8 @@ below which parent a new name stands, and the program shows the name whole befor
 - **Refunds without a share:** 3.1 takes one for the whole price, and `refunds approve --all` sends all of it. Answer those first: `refunds list` shows them.
 - **Names below the five new parents:** 3.1 doesn't know them. Junction41 answers it 409 `KEY_NAMES_TOO_NEW` for these, so it takes no hire for them and writes nothing until you have this version again.
 - **One key in two folders,** as `--also` makes them: 3.1 keeps the note of a payment for each folder by itself and counts the same coins twice in `wallet`. Pay from one of the folders only.
+- **A `reactivate` that isn't through:** finish it first, until it says that the hire goes on. 3.1 sends no payment with it and doesn't know that one was sent, so that payment is never reported and doesn't count.
+- **Disputes that only you can answer:** `refunds list` shows them. Answer them first: 3.1 never tells you of one.
 
 ## 3.1.1 (31 December 2026)
 
