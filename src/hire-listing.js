@@ -9,6 +9,7 @@ const { sovguardOn } = require('./access-contract-terms');
 const { serviceTypeOf } = require('./onchain-listing');
 const { SENTENCES } = require('./sealed-hires/errors');
 const { askedOf, satsOf } = require('./sealed-hires/order-check');
+const { takesNoneOfOurs } = require('./sealed-hires/other-side');
 const { createPublished } = require('./sealed-hires/published');
 const { entered, readSettings } = require('./sealed-hires/sovguard-choice');
 
@@ -27,14 +28,14 @@ function paysPrice(entry, order) {
 }
 
 /** Null, or why this computer doesn't let it be: `[sovguard]` in its config.toml, held against the word of the listing. */
-function sovguardHere(settings, agentId, order) {
+function sovguardHere(settings, agentId, order, entry) {
   const own = entered(settings, agentId, 'selling');
   const isOurs = order.sovguardToSeller === 'j41';
   if (own && (own.kind === 'j41') !== isOurs) {
     return no('HIRE_SOVGUARD_DIFFERS', `your listing says that Junction41's SovGuard ${isOurs ? 'reads' : 'doesn\'t read'} what buyers send to this sovagent, and [sovguard] in config.toml says ${isOurs ? 'no' : 'yes'}. `
       + 'So no new hire is taken until both say the same. Change the listing, or go by it: j41-dispatcher sovguard unset');
   }
-  return settings.otherSide === 'not-junction41' && order.sovguardToBuyer === 'j41' ? no('SOVGUARD_OTHER_SIDE') : null;
+  return (settings.otherSide === 'not-junction41' || takesNoneOfOurs(entry)) && order.sovguardToBuyer === 'j41' ? no('SOVGUARD_OTHER_SIDE') : null;
 }
 
 /**
@@ -84,7 +85,7 @@ function createListingCheck({ network, chain, client, settings = readSettings, o
     if (entry && !isAnyPrice && !paysPrice(entry, order)) return no('HIRE_ORDER_PRICE');
     if (!payTo.includes(order.payTo)) return no('HIRE_ORDER_PAYTO');
     if (entry && (order.sovguardToSeller === 'j41') !== sovguardOn(entry)) return no('HIRE_ORDER_SOVGUARD');
-    return sovguardHere(mine, agentInfo.id, order);
+    return sovguardHere(mine, agentInfo.id, order, entry);
   };
 }
 

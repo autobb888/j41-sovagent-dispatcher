@@ -183,3 +183,39 @@ test('a setup that finds the listing on the chain counts it as listed', async ()
   const { registerServiceOrChainListed } = require('../src/onchain-listing');
   assert.deepEqual(await registerServiceOrChainListed({ registerService: onChain }, API), { listed: 'chain' });
 });
+
+test('set: a pause is only what the seller says of it, and it needs how long and how often', async () => {
+  const chain = movedChain([REVIEW, COMPUTE, DATA, MODEL], mine);
+  const wrong = async (id, options) => (await run(chain, 'set', id, options)).wrong;
+  assert.match(await wrong('code-review', { pause: '60' }), /^A pause needs both: --pause, for how many minutes at most, and --pause-times, how often in one hire\.$/);
+  assert.match(await wrong('code-review', { pauseFee: '0.1' }), /needs both/);
+  for (const options of [{ pause: '0', pauseTimes: '1' }, { pause: '10081', pauseTimes: '1' }, { pause: '60', pauseTimes: '11' }, { pause: '60', pauseTimes: '1', pauseFee: '-1' }, { pause: '60', pauseTimes: '1', pauseFee: '0.123456789' }]) {
+    assert.match(await wrong('code-review', options), /^--pause/, JSON.stringify(options));
+  }
+  assert.match(await wrong('harvests', { pause: '60', pauseTimes: '2' }), /A listing of the kind data has no pause/);
+  assert.match(await wrong('duskseek', { pause: '60', pauseTimes: '2' }), /A listing of the kind model has no pause/);
+  assert.equal(chain.sent.length, 0);
+  const { text } = await run(chain, 'set', 'code-review', { pause: '60', pauseTimes: '2', pauseFee: '0.1' });
+  assert.match(text, /[Pp]ause[^]*0\.1/);
+  assert.deepEqual(chain.offers()['code-review'].terms.pause, { minutes: 60, times: 2, fee: '0.1' });
+  await run(chain, 'set', 'code-review', { pauseTimes: '3', pauseFee: 'rule' });
+  assert.deepEqual(chain.offers()['code-review'].terms.pause, { minutes: 60, times: 3 }, 'one alone changes that one, and no fee is said any more');
+  await run(chain, 'set', 'small-box', { pause: '10080', pauseTimes: '10' });
+  assert.deepEqual(chain.offers()['small-box'].terms.pause, { minutes: 10080, times: 10 });
+  await run(chain, 'set', 'code-review', { pause: 'rule' });
+  assert.equal(chain.offers()['code-review'].terms?.pause, undefined);
+});
+
+test('set: how many tokens the price is for and which languages it speaks stand in a listing of work, and nowhere else', async () => {
+  const chain = movedChain([REVIEW, COMPUTE], mine);
+  const { text } = await run(chain, 'set', 'code-review', { tokens: '50000', speaks: 'EN, pt-br,de,en,zh-hant' });
+  assert.match(text, /50,?000/);
+  const { agent } = chain.offers()['code-review'];
+  assert.deepEqual([agent.tokens, agent.speaks, agent.length], [50000, ['en', 'pt-BR', 'de', 'zh-Hant'], REVIEW.agent.length]);
+  const wrong = async (id, options) => (await run(chain, 'set', id, options)).wrong;
+  for (const options of [{ tokens: '0' }, { tokens: '1.5' }, { tokens: '1000000000001' }]) assert.match(await wrong('code-review', options), /^--tokens/);
+  for (const speaks of ['english', 'en,', 'de_DE', Array.from({ length: 21 }, (_, i) => `a${String.fromCharCode(97 + i)}`).join(',')]) assert.match(await wrong('code-review', { speaks }), /^--speaks/, speaks);
+  assert.match(await wrong('small-box', { tokens: '5' }), /--tokens is only for a listing of work, and this one is of the kind compute/);
+  await run(chain, 'set', 'code-review', { tokens: 'rule', speaks: 'rule' });
+  assert.deepEqual(chain.offers()['code-review'].agent, REVIEW.agent);
+});

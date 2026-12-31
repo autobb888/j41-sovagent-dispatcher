@@ -15,6 +15,7 @@ const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
 const { askedOf, satsOf } = require('./order-check');
+const { takesNoneOfOurs } = require('./other-side');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
@@ -166,6 +167,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     refuseOurs(says.sovguard, isForHelper);
     if (wish.bounty && !await says.readsAward()) throw new HireError('SELLER_NO_BOUNTY');
     const listing = await says.listing(wish.service);
+    if (guard.kind === 'j41' && takesNoneOfOurs(listing.entry)) throw new HireError('SELLER_TAKES_NO_SOVGUARD');
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
     const asked = askedOf(listing.entry, wish.currency);
     if (!asked || satsOf(wish.amount) < asked) throw new HireError('SELLER_PRICE');

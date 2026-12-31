@@ -795,6 +795,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   if (!planned || !planned.ok) throw errorOf(planned || fail('PLAN_FAILED', 'The identity update could not be planned.'));
   if (!planned.vdxfAdditions) return { written: false, txid: null, planned };
   const due = require('./sealed-hires/mark').dueWith(identityData);
+  const { alongWith } = require('./sealed-hires/other-side');
   // A plan that needs the operator's yes (a publish that removes services) asks here, before any UTXO is read.
   // `confirm` throws its own refusal, or returns false for the generic one.
   if (confirm && !(await confirm(planned))) {
@@ -809,7 +810,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   }
   const ci = await client.getChainInfo();
   // One transaction for all that is due.
-  const additionsNow = () => ({ ...due, ...newForm.beginning(identityData, planned.vdxfAdditions, ci.blockHeight), ...planned.vdxfAdditions });
+  const additionsNow = () => ({ ...due, ...newForm.beginning(identityData, planned.vdxfAdditions, ci.blockHeight), ...alongWith(identityData, planned.vdxfAdditions) });
   const build = () => key.buildIdentityUpdate({
     identityData,
     utxos,

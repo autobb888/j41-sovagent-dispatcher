@@ -25,6 +25,7 @@ const { createSeller } = require('./seller');
 const { sealedHistory } = require('./history');
 const { readBy, standsAt } = require('./show');
 const { createSovguard, listingFor } = require('./sovguard');
+const otherSide = require('./other-side');
 const { createSaid } = require('./sovguard-said');
 const { jobPaymentReady } = require('../job-payment');
 
@@ -198,6 +199,13 @@ function createSealedService({
     return kind && kind === p.announcer.said() && kind !== p.said.written() ? kind : null;
   }
 
+  /** Do the offers have to say whether they take a buyer who has Junction41's (other-side.js)? True or false, or null: nothing is due. Looked at once in a run, and again when a listing changed. */
+  function dueOfOtherSide(p) {
+    let is = null;
+    try { is = p.sovguard.refusesOurs(); } catch { return null; }
+    return is === p.toldOtherSide || (!is && p.said.writtenOtherSide() !== otherSide.WORD) ? null : is;
+  }
+
   /** What is on the chain isn't ready yet, the mark or the names of the keys: looked for every minute once it was written from here, else every three, because another program may write it. */
   function isMarkDue(p) {
     if (!['MARK_WAITS', 'KEY_NAMES_OLD'].includes(p.announcer.state().code) || p.markAt > now()) return false;
@@ -267,7 +275,7 @@ function createSealedService({
     async announce(agentInfo = null, { isListingNew = false } = {}) {
       for (const p of agentInfo ? [of(agentInfo)].filter(Boolean) : all()) {
         if (isListingNew) p.wroteListing = now();
-        if (agentInfo) p.published.forget();
+        if (agentInfo) { p.published.forget(); p.toldOtherSide = null; }
         if ((!isOn && !needsContracts(p.agentInfo)) || isBuyer(p.agentInfo)) continue; // one that only buys has nothing to announce
         try { await p.announcer.tick(); p.troubles.clear(); } catch (e) {
           const code = codeOf(e);
@@ -283,21 +291,26 @@ function createSealedService({
      */
     async putMark(agentInfo, write) {
       const p = parts.get(agentInfo.id);
-      if (!p || !(p.announcer.state().isAnnounced || p.announcer.state().code === 'MARK_WAITS')) return null;
+      if (!p) return null;
+      const isTaking = p.announcer.state().isAnnounced || p.announcer.state().code === 'MARK_WAITS';
+      const other = dueOfOtherSide(p);
       // A write that never got onto the chain is made once more after an hour.
       if (p.isMarked && p.announcer.state().code === 'MARK_WAITS' && p.tried.until <= now()) p.isMarked = false;
-      const kind = dueInListing(p);
-      const due = `${p.isMarked ? '' : 'mark'} ${kind ?? ''}`;
+      const kind = isTaking ? dueInListing(p) : null;
+      const due = `${p.isMarked || !isTaking ? '' : 'mark'} ${kind ?? ''}${other === null ? '' : ` ${other ? 'not ours' : 'any'}`}`;
       if (due === ' ' || (p.tried.due === due && p.tried.until > now())) return null;
       p.tried = { due, until: now() + HOUR };
       let why = null;
       let listing = null;
+      let isOtherWritten = false;
       const { written, txid } = await write((identityData) => {
-        const mark = p.isMarked ? { why: null, additions: null } : markFor(identityData);
+        const mark = p.isMarked || !isTaking ? { why: null, additions: null } : markFor(identityData);
         ({ why } = mark);
         listing = kind ? listingFor(identityData, kind) : null;
-        if (!mark.additions && !why) p.isMarked = true;
-        const additions = { ...mark.additions, ...listing?.additions };
+        if (isTaking && !mark.additions && !why) p.isMarked = true;
+        const said = other === null ? listing?.additions : otherSide.inAll(identityData, other, listing?.additions);
+        isOtherWritten = other !== null && said !== listing?.additions;
+        const additions = { ...mark.additions, ...said };
         return { ok: true, vdxfAdditions: Object.keys(additions).length ? additions : null };
       });
       if (kind && !listing.why && (written || !listing.additions)) {
@@ -305,9 +318,14 @@ function createSealedService({
         p.published.forget();
         p.wroteListing = now();
       }
+      if (other !== null) {
+        p.said.note({ otherSide: other ? otherSide.WORD : null });
+        p.toldOtherSide = other;
+        if (isOtherWritten) { p.published.forget(); log(`[Sealed hire] ${agentInfo.id}: its offers say that it takes ${other ? 'no buyer whose incoming work Junction41\'s SovGuard reads' : 'every buyer, whoever checks what comes in to them'}, as you chose. It is on its way to the chain (${txid}).`); }
+      }
       if (written && listing?.additions) log(`[Sealed hire] ${agentInfo.id}: its listing says ${kind === 'j41' ? 'that Junction41\'s SovGuard reads what buyers send' : 'no to Junction41\'s SovGuard'}, as you chose. It is on its way to the chain (${txid}).`);
-      if (written && !p.isMarked && !why) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}). Once it is there, sealed hires are taken.`);
-      if (written && !why) p.isMarked = true; // once in a run, whatever the chain is read as afterwards: each one costs
+      if (written && isTaking && !p.isMarked && !why) log(`[Sealed hire] ${agentInfo.id}: the mark that it takes sealed hires is on its way to the chain (${txid}). Once it is there, sealed hires are taken.`);
+      if (written && isTaking && !why) p.isMarked = true; // once in a run, whatever the chain is read as afterwards: each one costs
       return written ? txid : null;
     },
 

@@ -4,6 +4,7 @@
  * One update writes one offer, and no other is touched. Before the question the seller reads what a buyer will read, in the same words.
  */
 const { lengthWords, offerMinutes, termsLines, termsOf } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { LANGUAGE } = require('@junction41/sovagent-sdk/dist/offers/form.js');
 const helpers = require('./helpers/offer');
 const { printableText } = require('./hire');
 const { networkOf } = require('./key-names');
@@ -13,9 +14,25 @@ const { notReadYet, refreshListing, writeIdentityUpdate } = require('./onchain-l
 const { kindByName } = require('./listing-kind');
 const newForm = require('./new-form');
 const { sayWhoReads } = require('./who-can-read');
+const otherSide = require('./sealed-hires/other-side');
+const { readSettings } = require('./sealed-hires/sovguard-choice');
+
+/** Is it entered on this computer that no buyer is taken who has Junction41's SovGuard? */
+const refusesOurs = () => readSettings().otherSide === otherSide.WORD;
 
 const refuse = (message, code = 'OFFER_REFUSED') => Object.assign(new Error(message), { code, exitCode: 1 });
-const between = (from, to) => ({ words: `${from} to ${to}`, read: (typed) => (/^\d{1,4}$/.test(typed) && Number(typed) >= from && Number(typed) <= to ? Number(typed) : null) });
+const between = (from, to) => ({ words: `${from} to ${to}`, read: (typed) => (/^\d{1,13}$/.test(typed) && Number(typed) >= from && Number(typed) <= to ? Number(typed) : null) });
+const amount = { words: 'an amount with a point and at most 8 decimals', read: (typed) => (/^\d{1,7}(\.\d{1,8})?$/.test(typed) ? amountText(typed) : null) };
+const languages = {
+  words: 'at most 20 languages as in en,de,pt-BR',
+  read: (typed) => { const all = [...new Set(typed.split(',').map(languageOf))]; return all.length <= 20 && all.every(Boolean) ? all : null; },
+};
+/** `pt-br` as it is written: `pt-BR`. Null for what is none. */
+function languageOf(typed) {
+  const [first, ...rest] = typed.trim().split('-');
+  const name = [first, ...rest.map((part) => (part.length === 4 ? part[0].toUpperCase() + part.slice(1) : part.toUpperCase()))].join('-');
+  return LANGUAGE(name, 'speaks') === null ? name : null;
+}
 const oneOf = (...words) => ({ words: words.join(' or '), read: (typed) => (words.includes(typed) ? typed : null) });
 /** The promises that have an option of their own: how commander names it, and what it takes. */
 const PROMISES = {
@@ -26,6 +43,11 @@ const PROMISES = {
   away: { flag: '--away', about: 'what comes back for time that you were away', ...oneOf('nothing') },
   stopped: { flag: '--stopped', about: 'what comes back when a pack ends halfway', ...oneOf('nothing', 'unused') },
   redoHours: { flag: '--redo-hours', about: 'data and skills: how long a second try takes when what was sent fails its check', ...between(1, 72) },
+  pause: { flag: '--pause', about: 'work and computers: a hire can be paused, by either side, for so many minutes at most. Not said: it can\'t', ...between(1, 10080) },
+  pauseTimes: { flag: '--pause-times', about: 'how often one hire can be paused', ...between(1, 10) },
+  pauseFee: { flag: '--pause-fee', about: 'what it costs a buyer to go on after a pause, in the chain\'s own coin', ...amount },
+  tokens: { flag: '--tokens', about: 'work: for how many tokens the price is. Your program keeps to it, and more costs the same for each', ...between(1, 1e12) },
+  speaks: { flag: '--speaks', about: 'work: which languages it speaks with a buyer', ...languages },
 };
 /** What `set` takes besides a whole offer. */
 const OPTIONS = { ...PROMISES, ...Object.fromEntries(Object.entries(helpers.FLAGS).map(([name, { flag, about }]) => [name, { flag, about, words: helpers.TAKES }])) };
@@ -44,13 +66,34 @@ function promisesIn(options, calledAs = (name) => PROMISES[name].flag) {
   return said;
 }
 
+/** The promises that stand in the block of a listing of work. */
+const IN_WORK = ['tokens', 'speaks'];
+
+/** The offer with another word on pauses. How long and how often are the seller's to say, both of them: there is no number of ours. */
+function withPause(offer, { pause, pauseTimes, pauseFee }, kind) {
+  const typed = Object.entries({ minutes: pause, times: pauseTimes, fee: pauseFee }).filter(([, v]) => v !== undefined);
+  if (!typed.length) return offer;
+  const { pause: was, ...terms } = offer.terms;
+  if (pause === null) return { ...offer, terms };
+  if (kind !== 'agent' && kind !== 'compute') throw refuse(`A listing of the kind ${kind} has no pause.`);
+  const next = Object.fromEntries(Object.entries({ ...was, ...Object.fromEntries(typed) }).filter(([, v]) => v !== null));
+  if (next.minutes === undefined || next.times === undefined) throw refuse(`A pause needs both: ${PROMISES.pause.flag}, for how many minutes at most, and ${PROMISES.pauseTimes.flag}, how often in one hire.`);
+  return { ...offer, terms: { ...terms, pause: next } };
+}
+
 /** The offer with these promises in place of its own. What a listing of its kind doesn't have is refused by its option. */
 function withPromises(offer, said) {
   const kind = kindOf(offer);
   const isCatalog = kind === 'data' || kind === 'skill';
   const has = { refundPercent: true, refundHours: true, complainHours: !isCatalog && kind !== 'compute', rework: !isCatalog, away: true, stopped: true, redoHours: isCatalog };
-  const next = { ...offer, terms: { ...offer.terms } };
+  const next = withPause({ ...offer, terms: { ...offer.terms } }, said, kind);
   for (const [name, value] of Object.entries(said)) {
+    if (IN_WORK.includes(name)) {
+      if (kind !== 'agent') { if (value === null) continue; throw refuse(`${PROMISES[name].flag} is only for a listing of work, and this one is of the kind ${kind}.`); }
+      const { [name]: _was, ...agent } = next.agent;
+      next.agent = value === null ? agent : { ...agent, [name]: value };
+    }
+    if (!Object.hasOwn(has, name)) continue;
     if (!has[name] && value !== null) throw refuse(`${PROMISES[name].flag} isn't for a listing of the kind ${kind}: ${name === 'complainHours' && kind === 'compute' ? 'a buyer can complain as long as the rented time runs' : 'it has no such promise'}.`);
     if (value === null) delete next.terms[name]; else next.terms[name] = value;
     if (name === 'redoHours' && next.data) { // data says it at its old place too, and writeOffer fills that in
@@ -231,7 +274,10 @@ async function runOffer({ action, id, options = {}, sovagent, client, key, expir
   const plan = (identityData) => {
     coin = coinOf(networkOf(identityData.identity));
     planned = action === 'retire' ? planRetire(identityData, id) : planSet(identityData, { id, file, said, sums });
-    if (action === 'set') helpers.needsWallet(planned, { sovagent, wallet });
+    if (action === 'set') {
+      if (refusesOurs()) planned.offer = otherSide.worded(planned.offer, true); // as it is written: other-side.js
+      helpers.needsWallet(planned, { sovagent, wallet });
+    }
     return { ok: true, vdxfAdditions: additionsOf(identityData, planned) };
   };
   const { written, txid } = await writeIdentityUpdate({

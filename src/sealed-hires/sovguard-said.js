@@ -51,6 +51,8 @@ function createSaid({ dir, epochs }) {
     /** 'off', 'own' or 'j41', or null where it never said anything. */
     said: () => epochs().map((e) => kindIn(e.caps)).filter(Boolean).at(-1) ?? selling.kind('said'),
     written: () => selling.kind('written'),
+    /** What was written into its offers of the buyers that it takes (other-side.js), or null. */
+    writtenOtherSide: () => selling.read().otherSide ?? null,
     note: selling.note,
     /** Was that entered here? Null where nothing notes it: an older version said it, or the file is damaged. */
     wasEntered: () => { const is = why.read().selling; return typeof is === 'boolean' ? is : null; },

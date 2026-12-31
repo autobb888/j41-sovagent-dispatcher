@@ -804,6 +804,9 @@ test('an offer that names limits: calls and tokens a minute, calls at once and t
   const answer = offerCalls('answer', { rateLimits: { tokensPerAnswer: 700 } });
   await answer.call({ max_tokens: 5000 });
   assert.equal(JSON.parse(lastUpstreamBody).max_tokens, 700);
+  // What is held for a call is what its answer can cost at most, not what was asked for: a hire with little left still goes on.
+  const little = offerCalls('answer-little', { rateLimits: { tokensPerAnswer: 700 } }, calculateCost(PRICING, MODEL, 4000, 2000));
+  assert.equal((await little.call({ max_tokens: 5000000 })).statusCode, 200);
 });
 
 test('a hire keeps the limits that its own offer had, whatever the listing says by now', async () => {

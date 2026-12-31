@@ -191,7 +191,10 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
     }
     if (onDown !== undefined) out(`✅ When SovGuard doesn't answer: ${onDown}.`);
     if (otherKinds !== undefined) out(`✅ A kind that SovGuard can't look into: ${otherKinds}.`);
-    if (otherSide !== undefined) out(`✅ The other side's SovGuard may be: ${otherSide}.`);
+    if (otherSide !== undefined) {
+      out(`✅ The other side's SovGuard may be: ${otherSide}.`);
+      if (sovagents.length) out(`   A running dispatcher writes it into your offers ${otherSide === 'any' ? 'again, where it had written the other word' : ', where a buyer reads it before they order'}, with one identity update for each sovagent.`.replace(' ,', ','));
+    }
   };
 }
 

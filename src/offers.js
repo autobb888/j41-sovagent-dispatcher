@@ -84,7 +84,7 @@ function entryOf(offer) {
     pricing: offer.price?.map(({ currency, amount }) => ({ currency, amount })), currency: offer.model?.currency,
     turnaround: lengthOf(offer.data?.turnaround ? offer.data.turnaround * 60 : offerMinutes(offer)), sovguard: offer.sovguard === 'junction41', catalog: (offer.data ?? offer.skill)?.catalog,
     modelPricing: offer.model?.models.map((m) => ({ model: m.model, inputTokenRate: m.in, outputTokenRate: m.out })), rateLimits: offer.model?.limits,
-    packs: offer.packs, contractTerms: offer.contract, machine: offer.compute?.machine,
+    packs: offer.packs, contractTerms: offer.contract, machine: offer.compute?.machine, buyerSovguard: offer.buyerSovguard,
   };
   return JSON.parse(JSON.stringify(entry));
 }
@@ -172,6 +172,7 @@ const FIELDS = {
   },
   rateLimits: (o, v, kind) => { setModel(o, kind, { limits: v }); if (o.model && !v) delete o.model.limits; },
   packs: (o, v) => put(o, 'packs', v),
+  buyerSovguard: (o, v) => put(o, 'buyerSovguard', v),
   /** Of a computer: what it is. Only an offer says it. */
   machine: (o, v, kind) => { if (kind === 'compute') { o.compute = { ...o.compute, machine: v }; if (!v) delete o.compute.machine; } },
 };

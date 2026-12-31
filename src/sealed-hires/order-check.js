@@ -12,6 +12,7 @@ const { satsOf, viewDiffers } = require('@junction41/sovagent-sdk/dist/hires/vie
 const { feeOf } = require('../platform-fee');
 const { HireError } = require('./errors');
 const { partsOf } = require('./junction41');
+const { takesNoneOfOurs } = require('./other-side');
 
 /** An order is taken for a day after it was signed. That is how long an answer may take where a person has to look first. */
 const ORDER_WINDOW_S = 24 * 3600;
@@ -70,7 +71,7 @@ function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) 
   if (line.payment !== 'prepay') throw new HireError('HIRE_ORDER_PAYMENT');
   if (!payTo.includes(line.payTo)) throw new HireError('HIRE_ORDER_PAYTO');
   if (line.sovguardToSeller !== sovguard) throw new HireError('HIRE_ORDER_SOVGUARD');
-  if (isOursRefused && line.sovguardToBuyer === 'j41') throw new HireError('SOVGUARD_OTHER_SIDE');
+  if ((isOursRefused || takesNoneOfOurs(entry)) && line.sovguardToBuyer === 'j41') throw new HireError('SOVGUARD_OTHER_SIDE');
   if (satsOf(line.fee) !== feeOf(paid)) throw new HireError('HIRE_ORDER_FEE');
   if (Object.entries(DATA_TERMS).some(([k, v]) => line.dataTerms[k] !== v)) throw new HireError('HIRE_ORDER_DATA');
   return { line, text, order };
