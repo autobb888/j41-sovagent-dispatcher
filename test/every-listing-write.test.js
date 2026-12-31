@@ -14,7 +14,7 @@ const { valueText } = require('../src/key-names');
 const { contentOf, shown } = require('./helpers/offer-chain');
 const { identityOfTx } = require('./helpers/real-identity');
 const { SKILL, folderWith } = require('./helpers/skills');
-const { homeOf, runWrites, running } = require('./helpers/write-run');
+const { homeOf, runWrites, running, writeWaits, WAITS } = require('./helpers/write-run');
 
 const TIP = 1371134; // as write-scenes.js has it
 const KINDS = { agent: 'sovagent', compute: 'sovcompute', data: 'sovdata', model: 'sovmodel', skill: 'sovskill' };
@@ -40,7 +40,7 @@ async function newName(t, kind, { held, isOld = false } = {}) {
       const more = Object.fromEntries(Object.entries(texts).map(([key, text]) => [keyAddress(key, 'verustest'), [Buffer.from(text).toString('hex')]]));
       updates.push({ height: TIP + updates.length, contentmultimap: { ...updates.at(-1).contentmultimap, ...more } });
     },
-    run: (...args) => runWrites(home, args, { env: { ...(!isOld && { KIND: kind }), UPDATES: JSON.stringify(updates), J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_ALLOW_INSECURE: '1', J41_CONTRACT_MODES: '', REFUSED: n.refused ?? '' } }),
+    run: (...args) => runWrites(home, args, { env: { ...(!isOld && { KIND: kind }), UPDATES: JSON.stringify(updates), J41_API_URL: `http://127.0.0.1:${server.address().port}`, J41_ALLOW_INSECURE: '1', J41_CONTRACT_MODES: '', REFUSED: n.refused ?? '', ...(n.waits && writeWaits(home)) } }),
     async go(sends, ...args) {
       const before = { since: content()?.since, ids: n.offers().map((o) => o.id) };
       const { code, said, sent } = await n.run(...args);
@@ -66,7 +66,7 @@ const FIRST = {
   agent: (n) => n.go(1, 'function', 'publishVdxf'),
   async compute(n) {
     fs.writeFileSync(path.join(n.dir, 'agent-config.json'), JSON.stringify({ kind: 'compute', computeProvider: 'vast' }));
-    await n.go(1, 'rental-setup', 'a', '--price', '1', '--hours', '4', '--description', 'A computer.', '--gpu', 'RTX 4090', '--region', 'NL');
+    return n.go(1, 'rental-setup', 'a', '--price', '1', '--hours', '4', '--description', 'A computer.', '--gpu', 'RTX 4090', '--region', 'NL');
   },
   model: (n) => n.go(1, 'api-setup', 'a', '--name', 'llama', '--upstream-url', 'http://10.0.0.7:8000/v1', '--public-url', 'https://seller.example.com', '--model', 'm:2:8', '--price', '0.1'),
   data: (n) => n.go(1, 'datasets', 'publish', 'a', '--yes'),
@@ -174,9 +174,50 @@ test('another program writes on the VerusID between the question and the answer:
       if (args[0] !== 'deactivate') assert.doesNotMatch(said, /✅/);
     }
   }
+  // A catalog is written beside it: what is served stays what the chain names.
+  const served = path.join(n.dir, 'datasets', 'catalog.json');
+  const before = fs.readFileSync(served, 'utf8');
+  const config = JSON.parse(fs.readFileSync(path.join(n.dir, 'agent-config.json'), 'utf8'));
+  config.datasets[0].title = 'Orchard, once more';
+  fs.writeFileSync(path.join(n.dir, 'agent-config.json'), JSON.stringify(config));
+  const { said, sent } = await n.run('datasets', 'publish', 'a', '--yes');
+  assert.match(said, /The catalog was not published: Another program changed this VerusID/);
+  assert.doesNotMatch(said, /may still land/);
+  assert.deepEqual([sent, fs.readFileSync(served, 'utf8')], [[], before]);
   n.refused = 'bad-txns-failed-precheck';
   assert.match((await n.run(...commands[0])).said, /rejected by the network/, 'another reason keeps its words');
 });
+
+/** Every command that writes on a VerusID with a listing of that kind. `n.offers()[0]` is what `FIRST` wrote. */
+const WRITES = {
+  agent: ({ name }) => [['service-price', 'a', 's-0', '--price', '2.25', '--yes'], ['packs', 'add', 'a', name, '--units', '50', '--days', '30', '--price', '5', '--yes'], ['update-profile', 'a', '--markup', '10']],
+  compute: () => [['service-price', 'a', 's-0', '--price', '2.25', '--yes']],
+  model: () => [['tunnel-setup', 'a', '--http-host', 'proxy.example.com', '--ssh-host', 'gpu.example.com']],
+  data: () => [['data-setup', 'a', '--network-endpoints', 'https://data.example.com']],
+  skill: () => [],
+  every: ({ id, name }) => [
+    ['offer', 'set', 'a', id, '--refund-percent', '50', '--yes'], ['offer', 'retire', 'a', id, '--yes'], ['service-remove', 'a', name, '--yes'], ['account', 'page', 'a', '--tagline', 'Hello.', '--yes'], ['account', 'sovguard', 'a', 'none', '--yes'],
+    ['update-profile', 'a', '--description', 'Other words.'], ['sales-mode', 'a', 'invite'], ['sales-mode', 'a', 'open'], ['deactivate', 'a', '--yes'], ['deactivate-all'],
+  ],
+};
+for (const kind of Object.keys(KINDS)) {
+  test(`while an earlier write waits for its block, no command writes beside it, and each says so: ${kind}`, async (t) => {
+    const n = await newName(t, kind);
+    const beside = []; // each that wrote all the same, or that doesn't say why it didn't
+    const look = async (...args) => {
+      const { said, sent } = await n.run(...args);
+      if (sent.length || !WAITS.test(said)) beside.push([args.slice(0, 2).join(' '), sent.length, said.slice(-600)]);
+    };
+    n.waits = true;
+    await FIRST[kind]({ ...n, go: (_sends, ...args) => look(...args) }, t);
+    n.waits = false;
+    await FIRST[kind](n, t);
+    n.waits = true;
+    const [offer] = n.offers();
+    for (const args of [...WRITES[kind](offer), ...WRITES.every(offer)]) await look(...args);
+    assert.deepEqual(beside, []);
+  });
+}
 
 test('a dispatcher that ran before the seller was there doesn\'t hand out its catalog, and whoever writes the address or publishes reads it', async (t) => {
   const n = await newName(t, 'data');

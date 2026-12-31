@@ -7,7 +7,7 @@
 const { APP, READS } = require('../app-id');
 const { isBuyer, paysFromItself } = require('../buying/role');
 const { withoutKept } = require('../kept-coins');
-const { saysOvertaken } = require('../last-write');
+const { mindsOthers } = require('../last-write');
 const { addressOfName } = require('../verus-primitives');
 const { historyThroughNode } = require('./history');
 const { sendThroughNode } = require('./send');
@@ -34,7 +34,7 @@ function newAgent(key, options) {
     agent.client.getIdentityHistory = (o = {}, ...more) => (o.identity || !own ? theirs(o, ...more) : historyThroughNode({ node, who: own, ...o }));
   }
   if (key) withoutKept(agent.client, async () => (node ? node.call('getblockcount', []) : (await agent.client.getChainInfo())?.blockHeight));
-  saysOvertaken(agent);
+  mindsOthers(agent);
   return isBuyer(key) ? paysFromItself(agent, 'iAddress' in options ? options.iAddress : key.iAddress) : agent;
 }
 

@@ -17,6 +17,10 @@ const UNSURE_MS = 30 * 60 * 1000;
 const fileOf = (iAddress) => path.join(os.homedir(), '.j41', 'dispatcher', 'last-writes', `${iAddress}.json`);
 const isKnown = (iAddress) => typeof iAddress === 'string' && I_ADDRESS.test(iAddress);
 
+const isNoted = (iAddress) => isKnown(iAddress) && fs.existsSync(fileOf(iAddress));
+/** The transaction whose state this answer of identity/raw shows. */
+const standingIn = (raw) => (raw?.data ?? raw)?.prevOutput?.txid;
+
 /** Notes what was sent. The update is out already, so nothing here fails it. */
 function keepWrite(iAddress, txid, now = Date.now()) {
   if (!isKnown(iAddress) || !TXID.test(txid)) return;
@@ -36,7 +40,19 @@ async function whatWaits(client, iAddress, standing, now = Date.now()) {
   let note;
   try { note = JSON.parse(ifThere(() => fs.readFileSync(fileOf(iAddress), 'utf8')) ?? 'null'); } catch { return null; }
   if (!TXID.test(note?.txid)) return null;
-  const isWaiting = note.txid !== standing && await client.getTxStatus(note.txid).then(({ confirmations }) => !(confirmations > 0), (e) => e?.code !== 'TX_NOT_FOUND' && now - note.at < UNSURE_MS);
+  let isWaiting = false;
+  if (note.txid !== standing) {
+    let isGone = false;
+    try {
+      const { confirmations, orphaned = false } = await client.getTxStatus(note.txid);
+      isGone = orphaned; // its block was replaced, and it isn't on its way into another one
+      isWaiting = !orphaned && !(confirmations > 0);
+    } catch (e) {
+      isGone = e?.code === 'TX_NOT_FOUND';
+      isWaiting = !isGone && now - note.at < UNSURE_MS;
+    }
+    if (isGone) console.warn(`⚠️  The update ${note.txid.slice(0, 16)}… that this computer sent for this VerusID before isn't in the chain, so what it changed isn't there: look at it, and run that command once more if you still want it.`);
+  }
   if (!isWaiting) { fs.rmSync(fileOf(iAddress), { force: true }); return null; }
   return Object.assign(new Error('An earlier change of this VerusID isn\'t in a block yet, and the next one has to start from it. Nothing was written. Try again in a few minutes.'), { code: 'NODE_WRITE_WAITS' });
 }
@@ -52,16 +68,36 @@ function overtaken(e) {
   });
 }
 
+/** What `sending` gives, the transaction of a write on that VerusID, once it is noted. It is also where nobody knows whether it went out: then too the next one has to wait for it. */
+async function noteWrite(iAddress, sending) {
+  try {
+    const txid = await sending;
+    keepWrite(iAddress, txid);
+    return txid;
+  } catch (e) {
+    if (e?.broadcastAmbiguous) keepWrite(iAddress, e.txid);
+    throw overtaken(e);
+  }
+}
+
 /** Sends an update of a VerusID, and no payment. */
 const sendUpdate = (client, rawhex) => client.broadcast(rawhex).catch((e) => { throw overtaken(e); });
 
-/** The same session, whose own writes on its VerusID say it too. */
-function saysOvertaken(agent) {
+/** The same session, whose own writes on its VerusID wait for the one before, are noted, and say where somebody else was faster. */
+function mindsOthers(agent) {
   for (const write of ['setOnChainStatus', 'setRevokeRecoverAuthorities']) {
     const its = agent[write];
-    if (typeof its === 'function') agent[write] = (...a) => its.apply(agent, a).catch((e) => { throw overtaken(e); });
+    if (typeof its !== 'function') continue;
+    agent[write] = async (...a) => {
+      const { client, iAddress } = agent;
+      if (isNoted(iAddress)) {
+        const waits = await whatWaits(client, iAddress, standingIn(await client.getIdentityRaw()));
+        if (waits) throw waits;
+      }
+      return noteWrite(iAddress, its.apply(agent, a));
+    };
   }
   return agent;
 }
 
-module.exports = { keepWrite, whatWaits, overtaken, sendUpdate, saysOvertaken };
+module.exports = { keepWrite, noteWrite, whatWaits, overtaken, sendUpdate, mindsOthers, standingIn };

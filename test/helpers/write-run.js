@@ -41,6 +41,17 @@ async function runWrites(home, args, { env = {}, killAt } = {}) {
   return { code, said, sent: fs.readFileSync(SENT, 'utf8').split('\n').filter(Boolean) };
 }
 
+/** An earlier update of `a` from this home is out and in no block yet: the environment for the next command. */
+function writeWaits(home) {
+  const { iAddress } = JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'agents', 'a', 'keys.json'), 'utf8'));
+  const folder = path.join(home, '.j41', 'dispatcher', 'last-writes');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, `${iAddress}.json`), JSON.stringify({ txid: 'e1'.repeat(32), at: Date.now() }));
+  return { WAITS: 'e1'.repeat(32) };
+}
+/** What each command says then. */
+const WAITS = /An earlier change of this VerusID isn't in a block yet, and the next one has to start from it\. Nothing was written\. Try again in a few minutes\./;
+
 /** A dispatcher that is running, and answers every question on its socket with `answer`. */
 async function running(t, home, answer) {
   fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'dispatcher.pid'), String(process.pid));
@@ -49,4 +60,4 @@ async function running(t, home, answer) {
   t.after(() => server.close());
 }
 
-module.exports = { homeOf, runWrites, running };
+module.exports = { homeOf, runWrites, running, writeWaits, WAITS };

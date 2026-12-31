@@ -81,6 +81,7 @@ function makeState({ job, dispute, respondCalls, events, resolveNames }) {
       client: {
         getMyJobs: async () => ({ data: [job] }),
         getDispute: async () => dispute,
+        getJob: async () => job,
         // Live resolveNames returns a MAP { iaddress: name }, not an array.
         resolveNames: resolveNames || (async () => ({})),
       },
@@ -206,6 +207,20 @@ test('a dispute that only the seller can answer is said at each start and once a
   await sweep(answered.state);
   assert.doesNotMatch(await heard(() => refundsList({ agents: [] })), /job-silent/);
   assert.deepEqual([readLedger(), events.length], [{}, 1]);
+});
+
+test('the buyer of a sealed hire whose keys aren\'t here is told once they are, and the seller reads once why they weren\'t', async () => {
+  const { state } = silentHire([], { id: 'job-keyless', sealed: { last: 1 } });
+  let hire = null;
+  const wrote = [];
+  state.sealedHires = { of: () => ({ seller: {}, sealed: { byJob: () => hire } }), isSealed: () => true };
+  const sweep = () => heard(() => sweepDisputesForRefund(state));
+  assert.match(await sweep(), /The buyer of job-keyless couldn't be told that you answer their dispute yourself \(its keys aren't on this computer\)\. It is tried again/);
+  assert.doesNotMatch(await sweep(), /couldn't be told/, 'not with every look');
+  hire = { say: async (o) => { wrote.push(o); } };
+  await sweep();
+  await sweep();
+  assert.deepEqual(wrote.map((o) => [o.id, o.kind]), [['seller-answers', 'chat']]);
 });
 
 test('an offer that gives nothing back says so to its seller, and a dispute without a time names none', async () => {

@@ -183,12 +183,18 @@ function planFields(identityData, { displayName, description, payAddress, profil
  * @returns {Promise<{writeTxid: string|null, left: string[], of: number}>} no txid: all of it stands there like that
  */
 async function writeFields({ agent, identityName, fieldsToUpdate, keyHolder, onProgress }) {
+  const client = agent.client || agent._client;
   if (!kindOfParent(identityName, keyHolder.network)) {
-    return { left: [], of: 0, ...await require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js').removeAndRewriteVdxfFields({ agent, identityName, fieldsToUpdate, keyHolder, onProgress }) };
+    const { noteWrite, standingIn, whatWaits } = require('./last-write');
+    const identityData = await client.getIdentityRaw();
+    const own = keyHolder.iAddress ?? (identityData.data ?? identityData).identity?.identityaddress;
+    const waits = await whatWaits(client, own, standingIn(identityData));
+    if (waits) throw waits;
+    const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+    return { left: [], of: 0, writeTxid: await noteWrite(own, removeAndRewriteVdxfFields({ agent, identityName, fieldsToUpdate, keyHolder, onProgress, identityData }).then((is) => is.writeTxid)) };
   }
   const { refreshListing, writeIdentityUpdate } = require('./onchain-listing');
   const { expiryForIdentity } = require('./broker-executors');
-  const client = agent.client || agent._client;
   const { txid, planned } = await writeIdentityUpdate({ client, key: keyHolder, expiryForIdentity, plan: (data) => planFields(data, fieldsToUpdate) });
   onProgress?.(txid ? `Write TX broadcast: ${txid}` : 'All of it stands there like that already. Nothing was written.');
   if (txid) await refreshListing(client, identityName);
