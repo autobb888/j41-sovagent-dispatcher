@@ -116,7 +116,7 @@ function rentalExtensionGrant({ amount, periodAmount, periodMin } = {}) {
 }
 
 // Acquire a rental lease for a job: canSsh-gated, on-demand pinned (a Cat-1 rental
-// must not be reclaimed mid-hour), job-bound with an expiry. Returns the lease plus
+// must not be reclaimed mid-hour), job-bound with an expiry. `renterKey`: the buyer's own key, of a sealed hire. Returns the lease plus
 // the credentials deliverable the (owner-reviewed) worker hook will hand to the buyer.
 // WS4: the lease length is the job's lease hours (J41 jobs.lease_hours: listing period x
 // periods, grown by paid extensions) when present, else the listing period. Never the amount.
@@ -143,7 +143,7 @@ function leaseNotSaved() {
   return err;
 }
 
-async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, paidExtensions = null, providerName, now = Date.now(), waitOpts = {} }) {
+async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, paidExtensions = null, renterKey = null, providerName, now = Date.now(), waitOpts = {} }) {
   assertProviderCanSsh(provider);
   const cands = await provider.discover({ ...spec, interruptible: false });
   if (!cands.length) throw new Error('RENTAL_NO_CAPACITY: no on-demand offer matched the spec');
@@ -152,7 +152,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
   // crash/timeout can't leak an untracked billing box. interruptible:false is passed through
   // to acquire so Vast omits the bid price (on-demand, not reclaimable).
   const pending = await controller.acquireUnderCeiling(provider, cand, {
-    agentId, providerName, jobId, interruptible: false,
+    agentId, providerName, jobId, interruptible: false, renterKey,
   });
   // jobTimeoutMin is the listing PERIOD (extension pricing unit); leaseMin the bought length.
   const leaseLenMin = Number(leaseMin) > 0 ? Number(leaseMin) : jobTimeoutMin;
@@ -192,7 +192,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
     // Wave 2: the buyer's signed data-sharing terms ride on the lease too (persisted, readopted
     // after a restart). They are recorded only: the dispatcher has no confidential compute or
     // verified deletion yet, so nothing here acts on them (J41 grants no discount for them).
-    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions) },
+    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions), ...(renterKey && { isSealed: true, isElsewhere: provider.capabilities.isElastic === true }) },
     provider, agentId, { providerName },
   );
   const lease = recorded.lease;
@@ -207,10 +207,12 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
     throw leaseNotSaved();
   }
   // M4 — never hand degraded / ssh:null / credential-less SSH to a paying buyer. Release + fail.
-  if (lease.state !== 'ready' || !hasSshCredential(lease.ssh)) {
+  if (lease.state !== 'ready' || !(renterKey ? lease.ssh?.hostKey : hasSshCredential(lease.ssh))) {
     await controller.releaseLease(lease);
     throw new Error('RENTAL_NOT_READY: the rental box did not come up in time (released; no charge should stand)');
   }
+  // The buyer of a sealed hire has their key already, and its messages say the rest.
+  if (renterKey) return { lease, deliverable: { ssh: lease.ssh, expiresAt } };
   try {
     return { lease, deliverable: formatRentalDeliverable(lease, { jobTimeoutMin: leaseLenMin }) };
   } catch (e) {

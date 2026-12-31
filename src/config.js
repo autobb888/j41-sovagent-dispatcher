@@ -102,6 +102,7 @@ function activeJobRow(active) {
     reworkCount: active.reworkCount || 0,
     ...(asked ? { asked } : {}),
     ...(active.kind ? { kind: active.kind } : {}), // a rental is not started again as a worker
+    ...(active.isSealed && { isSealed: true }), // its hire's own folder says how it goes on
   };
 }
 

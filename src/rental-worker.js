@@ -1,6 +1,7 @@
 'use strict';
-// Cat-1 gpu-rental worker. Accepted rental jobs acquire a lease, seal SSH via
-// POST /v1/jobs/:id/rental-secret, and deliverJob a notice with NO host/password.
+// Cat-1 gpu-rental worker. A sealed hire (`renterKey`) starts the computer with its buyer's own key, and says itself how to reach it
+// (accessOf, sealed-hires/computer-way.js). A hire from before all of them were sealed gets its SSH login via
+// POST /v1/jobs/:id/rental-secret, and a notice with NO host/password.
 // Never calls startJob / startJobContainer / startJobLocal / JOB_IMAGE.
 const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant, rentalLeaseMinutes } = require('./rental-job');
 const { deliverSealed } = require('./rental-delivery');
@@ -77,9 +78,38 @@ async function ensureComputeController(state, cfg) {
   return ctrl;
 }
 
+/** Is this computer reached through Junction41's relay? One elsewhere has an address of its own. */
+const isRelayed = (isOn, lease) => Boolean(isOn) && !(lease?.isSealed && lease.isElsewhere);
+
+/**
+ * The buyer hears how to reach the computer now: by Junction41, which keeps the login for them, or, in a sealed hire, by the hire itself, which looks at it anew
+ * (accessOf) and writes a message where it is another way than it told them.
+ */
+async function giveAccess({ state, jobId, active, lease, client, deliverable }) {
+  if (!lease.isSealed) { await require('./rental-delivery').postRentalSecret(client, jobId, deliverable); return; }
+  active.isAccessNew = true;
+  state.sealedHires?.of(active.agentInfo)?.seller.heard(jobId);
+}
+
+/**
+ * What the buyer of a sealed hire has to know of their computer now, or null: it is gone, or held for a payment. The host key is read out of it each time, and
+ * where it can't be, this throws: a buyer isn't sent to a computer that they can't tell from another one.
+ */
+async function accessOf(state, jobId) {
+  const active = state.active.get(jobId);
+  const ctrl = resolveComputeController(state);
+  const lease = findRentalLease(ctrl, active, jobId);
+  if (!active?.isSealed || active.paymentHoldAt || rentalLeaseGoneOrExpired(lease)) return null;
+  const { host, port, user } = lease.ssh;
+  return { at: isRelayed(state.outboundSshV1, lease) ? 'relay' : { host, port: Number(port) }, hostKey: await ctrl.hostKeyOf(lease), user };
+}
+
+/** Where it is reached, for a line of the log. A sealed hire says that to its buyer and to nobody else. */
+const placeOf = (lease, ssh) => (lease?.isSealed || !ssh ? '' : ` at ${ssh.host}:${ssh.port}`);
+
 async function startRentalJob(opts) {
   const {
-    state, job, agentInfo, controller, provider, spec = {}, now = Date.now(),
+    state, job, agentInfo, controller, provider, spec = {}, now = Date.now(), renterKey = null,
     client, signDeliver, signer, providerName, ackPostpayVastRisk, jobTimeoutMin, periodPrice, isSeen,
     startJobContainer: _startJobContainer,
   } = opts || {};
@@ -124,12 +154,15 @@ async function startRentalJob(opts) {
     periodAmount,
     dataTerms,
     paidExtensions: counted.paid,
+    renterKey,
     providerName,
     now,
   });
-  try {
-    require('./config').persistRentalSshSecret(job.id, deliverable && deliverable.ssh);
-  } catch { /* restart re-seal is best-effort */ }
+  if (!renterKey) {
+    try {
+      require('./config').persistRentalSshSecret(job.id, deliverable && deliverable.ssh);
+    } catch { /* restart re-seal is best-effort */ }
+  }
 
   try {
     if (typeof client.confirmWorkerAttached === 'function') {
@@ -137,39 +170,6 @@ async function startRentalJob(opts) {
     }
   } catch (e) {
     console.warn(`[Rental] confirmWorkerAttached failed for ${job.id}: ${e && e.message}`);
-  }
-
-  let edge = null;
-  if (opts.outboundSshV1) {
-    try {
-      const attached = await attachRentalOutbound({
-        client,
-        jobId: job.id,
-        deliverable,
-        signMessage: opts.signMessage,
-        attachEdge: opts.attachEdge,
-        connect: opts.connect,
-      });
-      edge = attached.edge;
-      deliverable = attached.deliverable;
-    } catch (e) {
-      try { await controller.releaseLease(lease); } catch (relErr) {
-        console.error(`[Rental] release after edge attach failure: ${relErr && relErr.message}`);
-      }
-      throw e;
-    }
-  }
-
-  try {
-    await deliverSealed({ client, signDeliver, signer, job, deliverable });
-  } catch (e) {
-    try { await controller.releaseLease(lease); } catch (relErr) {
-      console.error(`[Rental] release after deliver failure: ${relErr && relErr.message}`);
-    }
-    if (edge) {
-      try { require('./compute-edge').dropEdgeSockets(edge); } catch { /* ignore */ }
-    }
-    throw e;
   }
 
   const rec = {
@@ -186,8 +186,46 @@ async function startRentalJob(opts) {
     buyerPayAddress: job.buyerPayAddress || (job.buyer && job.buyer.payAddress) || null,
     buyerVerusId: job.buyerVerusId || (job.buyer && job.buyer.verusId) || null,
     currency: job.currency || null,
-    edge,
+    edge: null,
+    ...(renterKey && { isSealed: true }),
   };
+  let edge = null;
+  if (isRelayed(opts.outboundSshV1, lease)) {
+    try {
+      const attached = await attachRentalOutbound({
+        client,
+        jobId: job.id,
+        deliverable,
+        lease,
+        give: (its) => giveAccess({ state, jobId: job.id, active: rec, lease, client, deliverable: its }),
+        signMessage: opts.signMessage,
+        attachEdge: opts.attachEdge,
+        connect: opts.connect,
+      });
+      edge = attached.edge;
+      deliverable = attached.deliverable;
+    } catch (e) {
+      try { await controller.releaseLease(lease); } catch (relErr) {
+        console.error(`[Rental] release after edge attach failure: ${relErr && relErr.message}`);
+      }
+      throw e;
+    }
+  }
+
+  try {
+    if (renterKey) require('./ssh-host').assertPublicSshHost(deliverable.ssh.host);
+    else await deliverSealed({ client, signDeliver, signer, job, deliverable });
+  } catch (e) {
+    try { await controller.releaseLease(lease); } catch (relErr) {
+      console.error(`[Rental] release after deliver failure: ${relErr && relErr.message}`);
+    }
+    if (edge) {
+      try { require('./compute-edge').dropEdgeSockets(edge); } catch { /* ignore */ }
+    }
+    throw e;
+  }
+
+  rec.edge = edge;
   state.active.set(job.id, rec);
   if (Array.isArray(state.available)) {
     state.available = state.available.filter((a) => a.id !== agentInfo.id);
@@ -196,7 +234,8 @@ async function startRentalJob(opts) {
     state.seen.set(job.id, now);
   }
   try { require('./config').persistActiveJobs(state.active); } catch { /* crash-recovery best-effort */ }
-  state.emitEvent?.('job.started', { jobId: job.id, agentId: agentInfo.id, kind: 'gpu-rental', leaseId: lease.id });
+  state.emitEvent?.('job.started', { jobId: job.id, agentId: agentInfo.id, kind: 'gpu-rental', leaseId: lease.id, ...(renterKey && { sealed: true }) });
+  if (renterKey) await giveAccess({ state, jobId: job.id, active: rec, lease });
   return { lease, deliverable };
 }
 
@@ -674,15 +713,18 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   }
   // Follow-up 1: an edge-mode rental whose hold had no edge to drop (its edge was already down)
   // still owes one: arm the poll's retry (due now) unless one is armed already.
-  if (!hadEdge && state.outboundSshV1 && !active.edge && !active.edgeRetry) {
+  if (!hadEdge && isRelayed(state.outboundSshV1, lease) && !active.edge && !active.edgeRetry) {
     active.edgeRetry = { failures: 0, nextAt: now };
   }
   if (hadEdge && lease) {
     try {
       if (!opts.client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
+      const give = (deliverable) => giveAccess({ state, jobId, active, lease, client: opts.client, deliverable });
       const attached = await attachRentalOutbound({
         client: opts.client,
         jobId,
+        lease,
+        give,
         deliverable: rentalDeliverableForAdopt(lease),
         signMessage: opts.signMessage,
         attachEdge: opts.attachEdge,
@@ -694,8 +736,7 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
       active.paymentHoldEdge = false;
       delete active.edgeRetry;
       delete active.edgeAttachError;
-      const { postRentalSecret } = require('./rental-delivery');
-      await postRentalSecret(opts.client, jobId, attached.deliverable);
+      await give(attached.deliverable);
     } catch (e) {
       if (active.edge) {
         console.error(`[Rental] re-seal after payment hold failed for ${jobId}: ${(e && e.message) || e} (the edge is up)`);
@@ -705,7 +746,7 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
         console.error(`[Rental] re-issue after payment hold failed for ${jobId}: ${active.edgeAttachError} — retrying in ${Math.round(delay / 60000)}m`);
       }
     }
-  }
+  } else if (lease?.isSealed) await giveAccess({ state, jobId, active, lease });
   return true;
 }
 
@@ -718,11 +759,10 @@ const YANK_RENTAL_STATUSES = Object.freeze([
 
 /**
  * Seller→edge TCP for a sealed gpu-rental. Rewrites deliverable.ssh host:port
- * from attach 200. keepOutboundUntilBuyer POSTs rental-secret on later TCP death.
- * Caller posts the first secret (deliverSealed on hire, postRentalSecret on adopt).
+ * from attach 200. When that TCP dies later and is made anew, `give` hears of the new port. The first one is the caller's to give.
  */
 async function attachRentalOutbound({
-  client, jobId, deliverable, signMessage, attachEdge, connect,
+  client, jobId, lease, deliverable, give, signMessage, attachEdge, connect,
 } = {}) {
   const { attachAndDial, keepOutboundUntilBuyer } = require('./compute-edge');
   const attach = typeof attachEdge === 'function' ? attachEdge : attachAndDial;
@@ -749,14 +789,13 @@ async function attachRentalOutbound({
       attach,
       attachOpts,
       onReattached: async ({ host, port }) => {
-        // Upsert after deliver is allowed; buyer re-GETs rental-access for the live port.
-        console.warn(`[Rental] outbound TCP died — re-sealed ${host}:${port} for ${jobId}`);
+        // Upsert after deliver is allowed; buyer re-GETs rental-access for the live port. In a sealed hire they ask the relay for it.
+        console.warn(`[Rental] outbound TCP died — made anew${placeOf(lease, { host, port })} for ${jobId}`);
         live = {
           ...live,
           ssh: { ...live.ssh, host, port },
         };
-        const { postRentalSecret } = require('./rental-delivery');
-        await postRentalSecret(client, jobId, live);
+        await give(live);
       },
     });
   }
@@ -764,6 +803,7 @@ async function attachRentalOutbound({
 }
 
 function rentalDeliverableForAdopt(lease) {
+  if (lease?.isSealed) return { ssh: lease.ssh, expiresAt: lease.expiresAt };
   const saved = (() => {
     try { return require('./config').loadRentalSshSecret(lease && lease.jobId); } catch { return null; }
   })();
@@ -839,7 +879,6 @@ async function adoptLiveRentalsOnce({
   const ctrl = resolveComputeController(state);
   if (!ctrl || typeof ctrl.getLeases !== 'function' || !state || !state.active) return 0;
   let adopted = 0;
-  const wantEdge = !!(outboundSshV1 || (state && state.outboundSshV1));
   for (const lease of ctrl.getLeases() || []) {
     if (!lease || !lease.jobId) continue;
     if (lease.state === 'released' || lease.state === 'release-pending') continue;
@@ -847,6 +886,7 @@ async function adoptLiveRentalsOnce({
     if (state.active.has(lease.jobId)) continue;
     const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
     if (!agentInfo) continue;                            // cannot act for an agent we do not hold
+    const wantEdge = isRelayed(outboundSshV1 || state.outboundSshV1, lease);
 
     // Confirm the job is not one of the statuses that yank a rental. A fetch failure is NOT
     // a reason to skip: leaving it unadopted is what strands the box. Adopt, and let the
@@ -889,6 +929,7 @@ async function adoptLiveRentalsOnce({
       // WS5 fix round 4 (#1b): why it was held survives the restart with the hold.
       paymentHoldKind: lease.paymentHoldAt ? (lease.paymentHoldKind || null) : null,
       paymentHoldExt: lease.paymentHoldAt ? (lease.paymentHoldExt || null) : null,
+      ...(lease.isSealed && { isSealed: true }),
     };
     state.active.set(lease.jobId, rec);
     if (Array.isArray(state.available)) {
@@ -952,9 +993,12 @@ async function adoptLiveRentalsOnce({
         const sign = typeof signMessage === 'function'
           ? (message) => signMessage(message, agentInfo)
           : undefined;
+        const give = (deliverable) => giveAccess({ state, jobId: lease.jobId, active: rec, lease, client, deliverable });
         const attached = await attachRentalOutbound({
           client,
           jobId: lease.jobId,
+          lease,
+          give,
           deliverable: rentalDeliverableForAdopt(lease),
           signMessage: sign,
           attachEdge,
@@ -964,10 +1008,9 @@ async function adoptLiveRentalsOnce({
         if (!edgeAttachStillWanted(state, lease.jobId, rec, attached, 'restart')) continue;
         rec.edge = attached.edge;
         const ssh = attached.deliverable && attached.deliverable.ssh;
-        console.log(`[Rental] Re-attached public SSH ${ssh && ssh.host}:${ssh && ssh.port} for ${lease.jobId}`);
-        const { postRentalSecret } = require('./rental-delivery');
+        console.log(`[Rental] Re-attached public SSH${placeOf(lease, ssh)} for ${lease.jobId}`);
         try {
-          await postRentalSecret(client, lease.jobId, attached.deliverable);
+          await give(attached.deliverable);
         } catch (secretErr) {
           console.error(
             `[Rental] re-seal after restart failed for ${lease.jobId}: ${secretErr && secretErr.message} `
@@ -982,7 +1025,7 @@ async function adoptLiveRentalsOnce({
           + `(jail kept; public SSH is down; retrying in ${Math.round(delay / 60000)}m)`,
         );
       }
-    }
+    } else if (lease.isSealed) await giveAccess({ state, jobId: lease.jobId, active: rec, lease });
   }
   if (adopted) {
     // Rewrite active-jobs.json so the NEXT boot's orphan sweep still sees these as live.
@@ -1114,10 +1157,11 @@ async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, 
   // or the job reads a status that yanks it (the cleanup loop tears it down).
   if (rentalLeaseGoneOrExpired(lease, now)) return false;
   if (job && YANK_RENTAL_STATUSES.includes(job.status)) return false;
+  const give = (deliverable) => giveAccess({ state, jobId, active, lease, client, deliverable });
   try {
     if (!client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
     const attached = await attachRentalOutbound({
-      client, jobId, deliverable: rentalDeliverableForAdopt(lease), signMessage, attachEdge, connect,
+      client, jobId, lease, give, deliverable: rentalDeliverableForAdopt(lease), signMessage, attachEdge, connect,
     });
     // Follow-up 2: held or replaced meanwhile — drop it; the retry state stays for after the lift.
     if (!edgeAttachStillWanted(state, jobId, active, attached, 'retry')) return false;
@@ -1126,10 +1170,9 @@ async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, 
     delete active.edgeRetry;
     delete active.edgeAttachError;
     const ssh = attached.deliverable && attached.deliverable.ssh;
-    console.log(`[Rental] edge re-attached for ${jobId} at ${ssh && ssh.host}:${ssh && ssh.port} (attempt ${attempt})`);
-    const { postRentalSecret } = require('./rental-delivery');
+    console.log(`[Rental] edge re-attached for ${jobId}${placeOf(lease, ssh)} (attempt ${attempt})`);
     try {
-      await postRentalSecret(client, jobId, attached.deliverable);
+      await give(attached.deliverable);
     } catch (e) {
       console.error(`[Rental] re-seal after edge re-attach failed for ${jobId}: ${e && e.message}`);
     }
@@ -1270,6 +1313,7 @@ async function stopRentalJob(state, jobId, { skipReturnAgent = false } = {}) {
 }
 
 module.exports = {
+  accessOf,
   noteEdgeAttachFailed,
   retryRentalEdge,
   retryOwedRestore,
