@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { bringIn, kindsBeside, othersOf, sortOut } = require('../src/more-names');
+const { askForMore, bringIn, kindsBeside, othersOf, sortOut } = require('../src/more-names');
 const { summarizeFleet } = require('../src/wallet');
 const { onboardingRig: rig, until, I } = require('./helpers/onboarding-j41.js');
 
@@ -104,6 +104,36 @@ test('Ctrl+C while they are on their way: recover brings in what has come, and s
   assert.match(second.out, /newbie\.sovskill@ couldn't be registered: no coins[^]*already registered/);
   assert.equal(facts('alice').moreNames, undefined);
   assert.equal(j41.signed, 1);
+});
+
+test('another first name after one that failed: what came with the first one is still brought in', { timeout: 120_000 }, async (t) => {
+  const { home, j41, facts, start } = await rig(t, { isQuick: true, parents: PARENTS });
+  const run = start(...SETUP, '--also', 'data');
+  assert.ok(await until(() => j41.numbers['o-agent'] && facts('alice').onboardId), run.out);
+  Object.assign(j41.numbers['o-agent'], { status: 'failed', error: 'no coins' });
+  assert.equal(await run.done, 1, run.out);
+  // The stand-in numbers them by their kind alone.
+  j41.numbers = { 'o-data-before': j41.numbers['o-data'] };
+  const its = facts('alice');
+  fs.writeFileSync(path.join(home, '.j41', 'dispatcher', 'agents', 'alice', 'keys.json'), JSON.stringify({ ...its, moreNames: [{ ...its.moreNames[0], onboardId: 'o-data-before' }] }), { mode: 0o600 });
+
+  const other = start(...SETUP.map((word) => (word === 'newbie' ? 'second' : word)), '--also', 'data');
+  assert.ok(await until(() => facts('alice').moreNames?.length === 2), other.out);
+  assert.deepEqual(facts('alice').moreNames.map((one) => [one.identity, one.onboardId]), [['newbie.sovdata@', 'o-data-before'], ['second.sovdata@', 'o-data']]);
+  other.child.kill('SIGINT');
+  await other.done;
+});
+
+test('a name with another first part is no reason not to ask', async () => {
+  const facts = {
+    alice: { identity: 'second.sovagent@', iAddress: I, address: 'R1', moreNames: [{ kind: 'skill', identity: 'newbie.sovskill@', onboardId: 'o-1' }, { kind: 'model', identity: 'Second.sovmodel@', onboardId: 'o-2' }] },
+    old: { identity: 'newbie.sovdata@', iAddress: DATA, address: 'R1' }, own: { identity: 'second.sovcompute@', iAddress: 'iOther', address: 'R1' },
+  };
+  const asked = [];
+  const door = { list: () => Object.keys(facts), facts: (id) => facts[id], saveFacts: (id, more) => Object.assign(facts[id], more) };
+  const client = { onboard: async (_name, _address, _publicKey, kinds) => { asked.push(kinds); throw Object.assign(new Error('none'), { code: 'NO_NAME_FREE', details: { names: [] } }); } };
+  await askForMore({ client, key: { address: 'R1', publicKey: '02' }, door, id: 'alice', also: ['data', 'skill', 'model', 'compute'], say: () => {} });
+  assert.deepEqual(asked, [['data', 'skill']]);
 });
 
 test('for a name that is here already, --also asks for the others alone, and once', { timeout: 120_000 }, async (t) => {

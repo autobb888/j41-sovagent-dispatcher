@@ -102,7 +102,8 @@ async function bringIn(o) {
 async function askForMore({ client, key, door, id, also, say }) {
   const { identity, moreNames = [] } = door.facts(id);
   const here = door.list().map((one) => door.facts(one)).filter((one) => one?.address === key.address && one.iAddress);
-  const missing = also.filter((kind) => !moreNames.some((one) => one.kind === kind) && !here.some((one) => kindByName(one.identity) === kind));
+  const name = leafFromIdentity(identity).toLowerCase(); // the same key can have names with another first part
+  const missing = also.filter((kind) => ![...moreNames, ...here].some((one) => kindByName(one.identity) === kind && leafFromIdentity(one.identity).toLowerCase() === name));
   if (!missing.length) return;
   let sent;
   try { ({ sent } = await signFor({ client, key, name: leafFromIdentity(identity), kinds: missing })); } catch (e) {

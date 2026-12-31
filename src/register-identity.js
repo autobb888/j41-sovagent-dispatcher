@@ -173,7 +173,7 @@ async function registerIdentity({ client, key, name, shown = null, kind, also = 
     };
     const { asked, sent } = await signFor({ client, key, name, kinds: isSet ? [kind, ...also] : kind, check });
     const more = isSet ? moreOf(sent.names, kind, say) : [];
-    if (more.length) save({ moreNames: more });
+    if (more.length) save({ moreNames: [...(facts.moreNames ?? []), ...more] }); // those of an earlier first name are still on their way
     if (isSet) check(sent);
     const its = own(sent).identity ?? own(asked).identity ?? shown;
     const { onboardId } = own(sent);
