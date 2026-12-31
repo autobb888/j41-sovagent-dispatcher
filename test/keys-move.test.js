@@ -541,6 +541,26 @@ test('a refusal leaves nothing behind; no answer to the broadcast is no refusal;
   assert.deepEqual([again.asked, statusNow(two), Object.keys(two.offers()).length], [[], 'active', 3]);
 });
 
+test('while an update of another command waits for its block, nothing is moved from the state before it', async (t) => {
+  const home = process.env.HOME;
+  process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'keys-move-home-'));
+  t.after(() => { fs.rmSync(process.env.HOME, { recursive: true, force: true }); process.env.HOME = home; });
+  const chain = chainOf();
+  const m = machine(t, chain);
+  const iAddress = prim.Identity.fromJson(chain.held()).getIdentityAddress();
+  m.agent.key = keyOf({ ...mine, iAddress });
+  const status = chain.client.getTxStatus;
+  chain.client.getTxStatus = async (txid) => (txid === 'd'.repeat(64) ? { txid, confirmations: 0 } : status(txid));
+  require('../src/last-write').keepWrite(iAddress, 'd'.repeat(64));
+  assert.equal(await m.run(), false);
+  assert.match(m.text(), /An earlier change of this VerusID isn't in a block yet[^\n]*Nothing was written\. Try again in a few minutes\./);
+  assert.deepEqual([chain.sent, fs.existsSync(m.note)], [[], false]);
+
+  chain.client.getTxStatus = async (txid) => (txid === 'd'.repeat(64) ? { txid, confirmations: 1 } : status(txid));
+  assert.equal(await m.run(), true, m.text());
+  isMoved(chain);
+});
+
 test('another write came first: before the question was answered nothing is sent, after it the move is not called done', async (t) => {
   const chain = chainOf();
   const m = machine(t, chain, { deps: { confirm: async () => { chain.elsewhere(); return true; } } });

@@ -55,6 +55,8 @@ test('TX_REJECTED with a spent-inputs detail is still contention', () => {
   // Someone else spent the output first — self-resolving, must not burn budget.
   assert.strictEqual(classifyInboxFailure(rejected('-26 - bad-txns-inputs-spent')), 'contention');
   assert.strictEqual(classifyInboxFailure(rejected('-26 - txn-mempool-conflict')), 'contention');
+  // The same in the words that a person reads.
+  assert.strictEqual(classifyInboxFailure(require('../src/last-write').overtaken(rejected('-26 - bad-txns-inputs-missing'))), 'contention');
 });
 
 test('TX_REJECTED with a malformed-tx detail is HARD, not contention', () => {
