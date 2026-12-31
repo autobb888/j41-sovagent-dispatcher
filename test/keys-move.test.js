@@ -900,3 +900,73 @@ test('a renewal goes by what stands there when it is sent', async (t) => {
   assert.equal(await renew({ agent: m.agent, client: chain.client, deps: m.deps }), true);
   assert.equal(chain.offers().translate, undefined);
 });
+
+// ── What is sold: listing.kind ───────────────────────────────────────────────
+
+const CATALOG = 'a'.repeat(64);
+const SHELF = { name: 'Prices', turnaround: '1 day', status: 'active', serviceType: 'dataset', pricing: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: false, catalog: CATALOG };
+const DATA = { ...text('listing.status', 'active'), ...text('terms.policy', { kind: 'data' }), ...text('agent.services', [SHELF]) };
+const kindNow = (chain) => textNow(chain, 'listing.kind');
+
+test('what it sells comes from its VerusID; where Junction41 or keys.json says something else, nothing is written, and a person can name it', async (t) => {
+  // Junction41 hasn't read its first updates yet, so to it this seller is what everybody is at first.
+  const chain = chainOf(DATA, { kind: 'agent' });
+  const m = machine(t, chain);
+  assert.equal(await m.run(), false);
+  assert.match(m.text(), /its VerusID says data, Junction41 says agent[^]*may not have read[^]*in a few minutes[^]*keys move maple --kind data\. Nothing was changed\./);
+  assert.deepEqual([chain.sent, m.asked], [[], []]);
+  assert.equal(await m.run({ kind: 'agent' }), false, 'the VerusID counts');
+  assert.match(m.said.at(-1), /its VerusID says that it sells data/);
+  assert.equal(await m.run({ kind: 'data' }), true, m.text());
+  assert.deepEqual([kindNow(chain), Object.keys(chain.offers())], ['data', ['prices']]);
+
+  const here = machine(t, chainOf(DATA, { kind: 'data' }));
+  here.agent.kind = 'model';
+  assert.equal(await here.run(), false);
+  assert.match(here.text(), /its VerusID says data, keys\.json here says model/);
+  here.agent.kind = 'data';
+  assert.equal(await here.run(), true, here.text());
+
+  // One from before the kinds: its VerusID says nothing, and then the other two have to agree.
+  const old = machine(t, chainOf(undefined, { kind: 'agent' }));
+  old.agent.kind = 'compute';
+  assert.equal(await old.run(), false);
+  assert.match(old.text(), /keys\.json here says compute, Junction41 says agent/);
+  assert.equal(await old.run({ kind: 'data' }), false, 'a kind that nobody says');
+  assert.equal(await old.run({ kind: 'compute' }), true, old.text());
+});
+
+/** One whose move wrote the wrong kind: `offers` stand there after it, and `before` is what its VerusID said until then. */
+function wronglyMoved(offers, { before = DATA, kind = 'agent' } = {}) {
+  const chain = chainOf(before, { kind });
+  chain.elsewhere((c) => {
+    for (const key of Object.keys(c)) delete c[key];
+    Object.assign(c, { ...text('listing.status', 'active', 'new'), [at('listing.since')]: [hexOf('101')], [at('listing.kind')]: [hexOf(kind)], ...(offers.length && { [at('listing.offer')]: offers.map((o) => hexOf(JSON.stringify(o))) }) });
+  });
+  return chain;
+}
+const SHELF_OFFER = { v: 1, id: 'prices', name: 'Prices', status: 'active', data: { catalog: CATALOG } };
+
+test('a move that wrote the wrong kind is put right by the same command, where everything that it offers is of the kind from before', async (t) => {
+  for (const offers of [[SHELF_OFFER], []]) {
+    const chain = wronglyMoved(offers, { before: offers.length ? DATA : { ...DATA, ...text('agent.services', []) } });
+    const look = machine(t, chain);
+    assert.equal(await look.run({ dryRun: true }), true, look.text());
+    assert.match(look.text(), /listing\.kind says agent, and before its move its VerusID said data/);
+    assert.doesNotMatch(look.text(), /cut off/);
+    const m = machine(t, chain);
+    m.agent.kind = 'data';
+    assert.equal(await m.run(), true, m.text());
+    assert.deepEqual([m.asked, kindNow(chain), statusNow(chain), chain.content().since, Object.keys(chain.offers()), chain.sent.length], [['Put this right for maple?'], 'data', 'active', 101, offers.map((o) => o.id), 1]);
+    assert.equal(await m.run(), true);
+    assert.match(m.said.at(-1), /There is nothing to do/);
+  }
+  // It sells work since then, or keys.json says the same as the VerusID now: nobody can say that this is wrong.
+  const both = machine(t, wronglyMoved([SHELF_OFFER, REVIEW]));
+  assert.equal(await both.run(), true);
+  assert.match(both.text(), /There is nothing to do/);
+  const same = machine(t, wronglyMoved([SHELF_OFFER]));
+  same.agent.kind = 'agent';
+  assert.equal(await same.run(), true);
+  assert.match(same.text(), /There is nothing to do/);
+});

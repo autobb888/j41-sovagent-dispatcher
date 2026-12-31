@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Transaction, networks } = require('./verus-utxo-lib');
 const { formOf, fullKeyName } = require('@junction41/sovagent-sdk/dist/keys/index.js');
-const { addUp, readSince } = require('@junction41/sovagent-sdk/dist/offers/index.js');
+const { addUp, readOffer, readSince } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { MAX_IDENTITY_BYTES, renameKeys } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { summarizeUtxos } = require('./fee-tank');
 const { keepPolicyBefore } = require('./hire-terms');
@@ -30,7 +30,8 @@ const { printableText } = require('./hire');
 const offers = require('./offers');
 const { leftInWords } = require('./plain-coins');
 const { keptWords } = require('./kept-coins');
-const { readOnChainServices, serviceStatusOf, valueText } = require('./onchain-listing');
+const { parseListingKind } = require('./listing-kind');
+const { kindSaid, readOnChainServices, serviceStatusOf, valueText } = require('./onchain-listing');
 
 const WAIT_MS = 20 * 60 * 1000;
 const LOOK_EVERY_MS = 15 * 1000;
@@ -122,6 +123,27 @@ function statusOf(held, network) {
   return hex ? renameKeys({ [key]: [shown(hex)] }, { network, form: 'new' })[key] : null;
 }
 
+/** An output's identity as the node shows it: its labelled values opened. */
+const shownAll = (held) => ({ ...held, contentmultimap: Object.fromEntries(Object.entries(held.contentmultimap).map(([key, values]) => [key, values.map(shown)])) });
+
+/**
+ * What is sold, for `listing.kind`. The VerusID counts, and nobody writes over it: Junction41 says `agent` of everybody whose first updates it hasn't read
+ * yet. What keys.json (`agent.kind`) and Junction41 say is held against it. Where one of them differs, a person has to name the kind (`deps.kind`).
+ */
+async function kindFor(client, agent, held, network, deps) {
+  const onChain = kindSaid(shownAll(held), network);
+  const others = [['keys.json here', parseListingKind(agent.kind)], ['Junction41', deps.kind && onChain ? null : await deps.kindOf(client, agent)]];
+  const said = [['its VerusID', onChain], ...others].filter(([, kind]) => kind);
+  const [[who, kind]] = said;
+  if (deps.kind) {
+    if (onChain ? deps.kind === onChain : said.some(([, one]) => one === deps.kind)) return deps.kind;
+    throw new Error(`${who} says that it sells ${kind}, and not ${deps.kind}. Nothing was changed.`);
+  }
+  if (said.every(([, one]) => one === kind)) return kind;
+  throw new Error(`what it sells isn't clear: ${said.map(([by, one]) => `${by} says ${one}`).join(', ')}. Junction41 may not have read its newest update yet, so run this again in a few minutes. `
+    + `If it stays so, name it yourself: j41-dispatcher keys move ${agent.id} --kind ${kind}. Nothing was changed.`);
+}
+
 /** A listing that only Junction41 has, as an entry. */
 const entryOfRow = (row) => ({
   name: row.name, description: row.description ?? undefined, category: row.category ?? undefined, serviceType: row.serviceType, status: row.status, turnaround: row.turnaround ?? undefined,
@@ -134,7 +156,7 @@ const entryOfRow = (row) => ({
  * only there. `left` says what doesn't go along, and why. A listing that can't be sold as it is doesn't keep the others; any other fault does.
  */
 function offersFrom(held, rows, network) {
-  const identity = { ...held, contentmultimap: Object.fromEntries(Object.entries(held.contentmultimap).map(([key, values]) => [key, values.map(shown)])) };
+  const identity = shownAll(held);
   const read = readOnChainServices({ identity });
   if (!read.ok) throw new Error(read.message);
   const isOn = (s) => serviceStatusOf(s) !== 'deprecated';
@@ -202,12 +224,16 @@ async function cutOff(client, agent, { data, held }, network, deps) {
   const was = updates[from - 1]?.cmm ?? {};
   const stood = statusIn(was);
   const isClosed = formOf(was, network) !== 'none' && stood !== 'inactive' && updates.slice(from).every(({ cmm }) => statusIn(cmm) === 'inactive');
-  if (!missing.length && !isClosed) return null;
-  const kind = valuesOf(held, 'listing.kind', network)?.at(-1);
+  // Older versions took the kind from Junction41 alone. What this seller said before the move is right, where all that they offer is of that kind.
+  const now = valuesOf(held, 'listing.kind', network)?.at(-1);
+  const kindBefore = kindSaid({ ...held, contentmultimap: before }, network);
+  const isWrong = Boolean(now && kindBefore) && valueText(now) !== kindBefore && (parseListingKind(agent.kind) ?? kindBefore) === kindBefore
+    && [...known.values()].every(({ hex }) => { const { offer } = readOffer(hex); return offer && (offer.status === 'retired' || offers.kindOf(offer) === kindBefore); });
+  if (!missing.length && !isClosed && !isWrong) return null;
   return {
-    missing, isClosed,
+    missing, isClosed, wrongKind: isWrong ? valueText(now) : null,
     goal: {
-      kind: kind ? valueText(kind) : await deps.kindOf(client, agent), offers: [...counts.filter((o) => o.offer?.status !== 'retired'), ...missing].map(({ id, hex }) => ({ id, hex })),
+      kind: isWrong ? kindBefore : now ? valueText(now) : await kindFor(client, agent, held, network, deps), offers: [...counts.filter((o) => o.offer?.status !== 'retired'), ...missing].map(({ id, hex }) => ({ id, hex })),
       status: isClosed ? [statusAs(stood ?? 'active', held, network)] : statusOf(held, network),
     },
   };
@@ -262,10 +288,11 @@ function nextUpdate({ data, held }, note, network, tip) {
   }
   const there = new Set((data.content?.values ?? []).filter((v) => v.key === 'listing.offer').map((v) => v.item));
   const missing = goal.offers.filter((o) => !there.has(o.id));
-  if (!missing.length && !note.isClosed) return null;
+  const kind = valueText(valuesOf(held, 'listing.kind', network)?.at(-1)) === goal.kind ? {} : { [key('listing.kind')]: [hexOfText(goal.kind)] };
+  if (!missing.length && !note.isClosed && !Object.keys(kind).length) return null;
   const stays = repeatedIn(held, network);
   const [next, ...more] = spread(held, network, { stays, goal: { ...goal, status, offers: missing }, tip });
-  return { clears: false, since: note.since, isLast: !more.length, additions: { ...offered(next.offers), ...(more.length ? {} : { [key('listing.status')]: status }) } };
+  return { clears: false, since: note.since, isLast: !more.length, additions: { ...kind, ...offered(next.offers), ...(more.length ? {} : { [key('listing.status')]: status }) } };
 }
 
 // ── what a person reads ────────────────────────────────────────────────────
@@ -303,12 +330,13 @@ const costOf = (updates) => updates.reduce((sum, u) => sum + u.fee, 0);
 const offerLine = (o) => `    ${o.id}  ${Buffer.from(o.hex, 'hex').toString('utf8')}`;
 
 /** What is missing of a move that was cut off. */
-function restLines(agent, { missing, isClosed, updates }, network) {
+function restLines(agent, { missing, isClosed, wrongKind, goal, updates }, network) {
   const total = costOf(updates);
   const paused = missing.filter((o) => o.isPausedThere).map((o) => o.id);
   return [
     `\n${agent.id}  ${agent.identity}`,
-    '  It has moved to offers, but its move was cut off.',
+    ...(missing.length || isClosed ? ['  It has moved to offers, but its move was cut off.'] : []),
+    ...(wrongKind ? [`  Its move wrote the wrong kind: listing.kind says ${wrongKind}, and before its move its VerusID said ${goal.kind}. It offers nothing else, so listing.kind becomes ${goal.kind}.`] : []),
     ...(missing.length ? [`  These listings aren't there yet (${missing.length}):`, ...missing.map(offerLine)] : []),
     ...(paused.length ? [
       `  Paused at Junction41, and so in ${paused.length === 1 ? 'its offer' : 'their offers'} too: ${paused.join(', ')}. The cut-off itself can have done that, because Junction41 pauses what isn't among the offers.`,
@@ -344,7 +372,8 @@ const isMoved = ({ data }) => offers.hasMoved(data) && !offers.whyOpen(data.cont
 
 /**
  * @param {object} o
- * @param {{id: string, identity: string, iAddress: string, key: object}[]} o.agents the sovagents to move
+ * @param {{id: string, identity: string, iAddress: string, kind?: string, key: object}[]} o.agents the sovagents to move, `kind` as keys.json has it
+ * @param {string} [o.kind] what is sold, named by the person: for where the VerusID, keys.json and Junction41 don't say the same
  * @param {object} o.deps from cli.js: `network`, `agentDir(id)`, `readsOffers()` (whether this Junction41 reads offers), `clientOf(agent)`,
  *   `kindOf(client, agent)` (what Junction41 says that it sells), `olderDispatcher()` (why the one that runs now keeps us from it, or null),
  *   `writing(id)` (the same, while a write of that dispatcher on this identity is on its way), `coins(client, id, ours)` (keeps payments and
@@ -352,7 +381,8 @@ const isMoved = ({ data }) => offers.hasMoved(data) && !offers.whyOpen(data.cont
  *   `expiryForIdentity`, `refresh(client, agent)`, `confirm(question)` (null when nobody is there), `say`, `now`, `sleep`
  * @returns {Promise<boolean>} whether everything that was asked for is done
  */
-async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
+async function runKeysMove({ agents, dryRun = false, yes = false, kind = null, deps: machine }) {
+  const deps = { ...machine, kind };
   const { network, say } = deps;
   const older = await deps.olderDispatcher();
   if (older) {
@@ -400,7 +430,7 @@ async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
       if (rest) {
         for (const line of restLines(agent, rest, network)) say(line);
         if (dryRun) await pays(rest);
-        todo.push({ ...t, over, isRest: true, isNew: true, note: freshNote(rest.goal, { since: is.data.content.since, isBegun: true, isClosed: rest.isClosed }) });
+        todo.push({ ...t, over, isRest: true, isWrong: Boolean(rest.wrongKind), isNew: true, note: freshNote(rest.goal, { since: is.data.content.since, isBegun: true, isClosed: rest.isClosed }) });
         return;
       }
       if (isMoved(is) || formOf(is.held.contentmultimap, network) === 'none') {
@@ -421,8 +451,8 @@ async function runKeysMove({ agents, dryRun = false, yes = false, deps }) {
   const fresh = todo.filter((t) => t.isNew);
   if (fresh.length) {
     if (fresh.some((t) => !t.isRest)) say(AFTERWARDS);
-    const [{ agent, isRest }] = fresh;
-    const answer = yes || await deps.confirm(fresh.length > 1 ? `Move these ${fresh.length} sovagents to offers?` : isRest ? `Finish the move of ${agent.id}?` : `Move ${agent.id} to offers?`);
+    const [{ agent, isRest, isWrong }] = fresh;
+    const answer = yes || await deps.confirm(fresh.length > 1 ? `Move these ${fresh.length} sovagents to offers?` : isWrong ? `Put this right for ${agent.id}?` : isRest ? `Finish the move of ${agent.id}?` : `Move ${agent.id} to offers?`);
     if (!answer) {
       if (answer === false) say('Nothing was changed.'); // null: nobody was there, and that is said already
       return false;
@@ -442,7 +472,7 @@ async function planOf(client, agent, { data, held }, network, deps) {
     : offersFrom(held, await myServices(client), network);
   const written = isAnew && valuesOf(held, 'listing.kind', network)?.at(-1);
   const goal = {
-    kind: written ? valueText(written) : await deps.kindOf(client, agent), offers: list.map(({ id, hex }) => ({ id, hex })), status: statusOf(held, network),
+    kind: written ? valueText(written) : await kindFor(client, agent, held, network, deps), offers: list.map(({ id, hex }) => ({ id, hex })), status: statusOf(held, network),
   };
   const { blockHeight: tip } = await client.getChainInfo();
   return { stays, goal, left, tip, updates: spread(held, network, { stays: stays.content, goal, tip }), status: goal.status && valueText(goal.status.at(-1)) };

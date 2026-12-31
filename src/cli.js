@@ -25318,8 +25318,8 @@ program
   .option('--dry-run', 'show what would change, and send nothing')
   .option('--yes', 'don\'t ask')
   .action(async (action, sovagent, options) => {
-    if (action !== 'move' || Boolean(sovagent) === Boolean(options.all)) {
-      console.error('❌ Usage: keys move <sovagent> | keys move --all   (with --dry-run it only shows what would change)');
+    if (action !== 'move' || Boolean(sovagent) === Boolean(options.all) || (options.kind && (options.all || !parseListingKind(options.kind)))) {
+      console.error(`❌ Usage: keys move <sovagent> [--kind <kind>] | keys move --all   (with --dry-run it only shows what would change; a kind is ${KINDS_IN_WORDS})`);
       process.exit(1);
     }
     await ensureKeystoreUnlockedIfEncrypted();
@@ -25332,7 +25332,7 @@ program
       console.error(`❌ ${options.all ? 'No sovagent that sells is registered here yet.' : `No sovagent '${sovagent}' is registered here.${names ? ` There are: ${names}` : ''}`}`);
       process.exit(1);
     }
-    const isDone = await require('./keys-move').runKeysMove({ agents, dryRun: options.dryRun, yes: options.yes, deps: keysMoveParts(state) });
+    const isDone = await require('./keys-move').runKeysMove({ agents, dryRun: options.dryRun, yes: options.yes, kind: options.kind, deps: keysMoveParts(state) });
     process.exit(isDone ? 0 : 1);
   });
 
@@ -25341,6 +25341,7 @@ program
 /**
  * Build a minimal dispatcher state for refund CLI commands (no running process needed).
  * Loads all registered agent keys so getAgentSession can authenticate for re-verify.
+  .option('--kind <kind>', `what one sovagent sells (${KINDS_IN_WORDS}), for where its VerusID, keys.json and Junction41 don't say the same`)
  */
 function buildRefundsState() {
   const agentIds = listRegisteredAgents();
