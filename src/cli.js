@@ -11084,6 +11084,7 @@ program
       const { told: _told, isWaiting, ok: _ok, ...shown } = result;
       emitBuyerJson({ ok: true, code: isWaiting ? 'REACTIVATION_PAID' : 'REACTIVATED', ...shown, ...about.fields() });
     }
+    tell();
   }));
 
 // One note to the seller, the platform fee, and the job tag. Off unless the API
