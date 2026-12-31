@@ -135,16 +135,14 @@ const until = async (what, ms = 20_000) => {
 };
 
 /**
- * `start(...args)` runs the command; its waits of three and ten seconds take 20 ms with `isQuick`. `form`: the key names Junction41 gives ('new', 'before'). `parents`: as `junction41` has it.
+ * `start(...args)` runs the command; where it waits before it asks again it waits 20 ms with `isQuick` (quick-waits.js). `form`: the key names Junction41 gives ('new', 'before'). `parents`: as `junction41` has it.
  * `answer(question)`: somebody sits at a terminal and types that. `j41.more`: routes of the test's own, as `routes` has them. `env`: more of the environment.
  */
 async function onboardingRig(t, { isQuick = false, form, parents, answer, env: more } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reg-'));
   fs.mkdirSync(path.join(home, '.j41', 'dispatcher'), { recursive: true });
-  const quick = path.join(home, 'quick.js');
   const terminal = path.join(home, 'terminal.js');
   fs.writeFileSync(terminal, 'process.stdin.isTTY = true;');
-  fs.writeFileSync(quick, 'const real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 10_000 || ms === 3_000 ? 20 : ms, ...a);');
   const j41 = await junction41({ form, parents });
   const runs = [];
   t.after(async () => {
@@ -156,7 +154,7 @@ async function onboardingRig(t, { isQuick = false, form, parents, answer, env: m
   const start = (...args) => {
     const env = { ...process.env, HOME: home, J41_API_URL: j41.url, J41_NETWORK: 'verustest', J41_ALLOW_INSECURE: '1', J41_SIGNING_MODE: 'light', ...more?.(j41) };
     delete env.NODE_ENV;
-    const child = spawn(process.execPath, [...(isQuick ? ['-r', quick] : []), ...(answer ? ['-r', terminal] : []), CLI, ...args], { env, stdio: [answer ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [...(isQuick ? ['-r', path.join(__dirname, 'quick-waits.js')] : []), ...(answer ? ['-r', terminal] : []), CLI, ...args], { env, stdio: [answer ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     const run = { out: '', child, code: undefined, answered: 0 };
     child.stdout.on('data', (d) => {
       run.out += d;

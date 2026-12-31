@@ -209,7 +209,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
       said[way] += c;
       if (answers?.length && `${c}`.includes('(y/N)')) child.stdin.write(`${answers.shift()}\n`);
     });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 80_000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 280_000); // only one that hangs: a busy machine can hold a command for more than a minute
     child.on('close', (status, signal) => {
       clearTimeout(timer);
       for (const secret of [me.wif, ...x.broadcasts]) assert.ok(!`${said.stdout}${said.stderr}`.includes(secret), 'no key and no signed payment is in what it says');

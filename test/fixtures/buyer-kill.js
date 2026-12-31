@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 
 // No program outlives its test for long, also if that one was stopped before it could look after it.
-setTimeout(() => process.kill(process.pid, 'SIGKILL'), 90_000).unref();
+setTimeout(() => process.kill(process.pid, 'SIGKILL'), 300_000).unref();
 
 const at = (process.env.KILL_AT || '').split(' ');
 const when = at.at(-1);

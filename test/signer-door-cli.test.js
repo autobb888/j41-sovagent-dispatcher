@@ -30,8 +30,7 @@ const at = require.resolve('@junction41/sovagent-sdk/dist/index.js', { paths: [$
 const real = require(at);
 const say = JSON.parse(process.env.STANDIN);
 let chainByJ41;
-const later = globalThis.setTimeout;
-globalThis.setTimeout = (f, ms, ...a) => later(f, ms === 10_000 ? 0 : ms, ...a); // so often it asks for a name that isn't there yet
+require(${JSON.stringify(path.join(__dirname, 'helpers', 'quick-waits.js'))}); // so often it asks for a name that isn't there yet
 const its = say.registered ?? { identity: say.timeout?.identityName };
 const junction41 = {
   onboard: async () => ({ status: 'challenge', challenge: 'Is this key yours?', token: 't', identity: its.identity }),
