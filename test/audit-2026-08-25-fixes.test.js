@@ -222,7 +222,7 @@ test('B11: quickstart, interactiveProfileSetup and interactiveOnboarding guard o
 
   const ipsStart = CLI.indexOf('async function interactiveProfileSetup(');
   const ipsBody = CLI.slice(ipsStart, ipsStart + 900);
-  assert.match(ipsBody, /requireInteractiveConfirm\('interactive profile setup'\)/);
+  assert.match(ipsBody, /if \(!process\.stdin\.isTTY\) \{[^]*?process\.exit\(2\)/);
 
   const ioStart = CLI.indexOf('async function interactiveOnboarding(');
   const ioBody = CLI.slice(ioStart, ioStart + 300);

@@ -99,7 +99,44 @@ test('a service that is written anew with flags keeps what an older version wrot
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   Object.assign(saved.services[0], old);
   fs.writeFileSync(file, JSON.stringify(saved));
+  fs.rmSync(path.join(dir, 'profile.json')); // an older setup left none
   assert.deepEqual((await run('finalize', 'agent-1', ...FLAGS.slice(4), '--service-category', 'writing')).services, [{ ...had, category: 'writing' }]);
+});
+
+test('setup once more with one service keeps the others that stand in profile.json', async (t) => {
+  const { dir, run } = await seller(t);
+  await run(...FLAGS);
+  const file = path.join(dir, 'profile.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.services.push({ ...saved.services[0], name: 'Letters' });
+  fs.writeFileSync(file, JSON.stringify(saved));
+  await run(...FLAGS);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).services.map((s) => s.name).sort(), ['Letters', 'Reviews']);
+});
+
+test('a service that a person takes out in the walkthrough of setup is out of profile.json too', async (t) => {
+  const { dir, words, run } = await seller(t);
+  await run(...FLAGS);
+  const file = path.join(dir, 'profile.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.services.push({ ...saved.services[0], name: 'Letters' });
+  fs.writeFileSync(file, JSON.stringify(saved));
+  words['Keep "Letters"'] = 'n';
+  await run(...SETUP, '-i');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).services.map((s) => s.name), ['Reviews']);
+});
+
+test('a listing whose update waits for its block isn\'t called updated yet; an older Junction41 says nothing of it, and all is as before', async (t) => {
+  const { j41, run } = await seller(t);
+  const answers = [{ refreshed: true, waitsForBlock: true }, { refreshed: true }];
+  const refresh = () => [200, { data: answers.shift() }];
+  j41.more = new Proxy(j41.more, { get: (more, at) => (/^POST \/v1\/agents\/[^/]+\/refresh$/.test(at) ? refresh : more[at]) });
+  const waits = (await run(...FLAGS)).out;
+  assert.match(waits, /Your update is sent and waits for its block\. Junction41 takes it over by itself some minutes after that\. There is nothing more to do\./);
+  assert.doesNotMatch(waits, /marketplace updated/);
+  const before = (await run('finalize', 'agent-1', ...FLAGS.slice(4), '--service-category', 'writing')).out;
+  assert.match(before, /Backend refreshed — marketplace updated/);
+  assert.doesNotMatch(before, /waits for its block/);
 });
 
 test('--service-private-mode never did anything: it isn\'t offered, and a command that still has it goes on and says so', async (t) => {

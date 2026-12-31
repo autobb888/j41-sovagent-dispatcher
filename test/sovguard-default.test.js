@@ -133,7 +133,7 @@ test('setup at a terminal asks it too, and begins with what the listing says', a
   };
   const enter = () => { sovguard = ''; };
   assert.deepEqual(await after(t, { answer }, ['setup', 'agent-1', 'newbie', '--yes', '-i'], enter, ['setup', 'agent-1', 'newbie', '--yes', '-i']), [true, true]);
-  assert.deepEqual(asked, ['N', 'N', 'Y', 'Y']); // each run asks for the profile twice
+  assert.deepEqual(asked, ['N', 'N', 'Y']); // a run asks for the listing twice, and the second time it keeps a service that profile.json has already
 });
 
 // Below, src/cli.js runs in this process: it sets up the environment, which the commands above would take along.

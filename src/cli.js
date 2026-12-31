@@ -1102,7 +1102,10 @@ async function interactiveProfileSetup(keys, soulContent, savedServices = [], go
   // rl.question's callback), the ~15-prompt walkthrough hung forever with no
   // error and no exit code. This is also the exact prompt a first-timer
   // following the README's `register`/`finalize` flow is most likely to hit.
-  requireInteractiveConfirm('interactive profile setup');
+  if (!process.stdin.isTTY) { // here the name is registered already, so "nothing was done" would be wrong
+    console.error(`❌ The profile is asked for at a terminal, and there is none here. Nothing was published, and the name stays as it is. Go on at one with: ${goOn}`);
+    process.exit(2);
+  }
   const { ask, done } = walkthrough(`the profile wasn't saved or published. Go on with: ${goOn}`);
   const yesNo = async (q, def = 'Y') => {
     const a = (await ask(q, def)).toLowerCase();
@@ -2176,6 +2179,7 @@ program
     const shown = await newName.nameNow(anybody(), identityName, kind); // null: Junction41 doesn't say it now
     const preview = shown ?? identityName;
     if (options.profileName) exitOnProfile(options, Boolean(kindByName(preview)), 'Nothing was registered.');
+    else if (options.finalize || options.interactive) requireInteractiveConfirm('interactive profile setup'); // before anything is registered
     assertDataDescriptions(kind, preview, [options.profileDescription, options.serviceDescription]);
     const allAgents = listRegisteredAgents();
     for (const other of allAgents) {
@@ -2217,6 +2221,10 @@ program
       let serviceData = [];
       let disputePolicyData;
 
+      if (!options.profileName && !process.stdin.isTTY) {
+        console.log(`   ${result.identity} has no profile and no listing yet. They come next, at a terminal: j41-dispatcher finalize ${agentId} --interactive   or with what you type for them: j41-dispatcher finalize ${agentId} --profile-name <name> --profile-description <text>`);
+        return;
+      }
       if (options.profileName) {
         // Headless mode — use CLI flags
         profileData = buildFullProfile(options, keys);
@@ -6533,6 +6541,7 @@ program
 
     checkListingOptions(options, { kind: options.kind, identity: identityName, needsLength }); // hire duration: refused before keys, identity or listing
     if (options.profileName) exitOnProfile(options, await isOfNewForm(loadAgentKeys(agentId)?.identity ?? identityName, options.kind), 'Nothing was registered.');
+    else requireInteractiveConfirm('interactive profile setup'); // step 3 asks for it, and until then a name is registered
     const also = await alsoAskedFor(options, requireListingKind(options.kind));
     let stillToAsk = also;
 
@@ -6635,7 +6644,8 @@ program
     const soulPath = path.join(agentDir, 'SOUL.md');
     const soul = fs.existsSync(soulPath) ? fs.readFileSync(soulPath, 'utf-8').trim() : '';
 
-    if (options.interactive || !options.profileName) {
+    const isAsked = options.interactive || !options.profileName;
+    if (isAsked) {
       // Interactive walkthrough — prompt for every VDXF field
       const result = await interactiveProfileSetup(keys, soul, (loadSavedProfile(agentId) || {}).services, `j41-dispatcher finalize ${agentId} --interactive`, listedServices(agentId));
       profileData = result.profile;
@@ -6655,8 +6665,11 @@ program
       profileData && profileData.description,
       ...services.map((s) => s && s.description),
     ]);
-    // Kept before it is sent, so that `finalize` finds what was typed where Junction41 doesn't take it now.
-    try { saveProfile(agentId, profileData, services, disputePolicyData); } catch (e) { console.error(`  ⚠️  Could not save profile.json: ${e.message}`); }
+    // Kept before it is sent, so that `finalize` finds what was typed where Junction41 doesn't take it now. The walkthrough has asked about each service that was there.
+    try {
+      const kept = loadSavedProfile(agentId);
+      saveProfile(agentId, profileData, isAsked ? services : mergeServicesByName(kept?.services ?? [], services), disputePolicyData ?? kept?.disputePolicy);
+    } catch (e) { console.error(`  ⚠️  Could not save profile.json: ${e.message}`); }
 
     let profileAttempt = { ok: false, indexerLag: false, error: null, result: null };
     try {

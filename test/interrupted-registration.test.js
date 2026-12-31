@@ -241,3 +241,24 @@ test('by its number: what the chain has counts before what Junction41 notes of i
   assert.deepEqual(await asked(Promise.reject(Object.assign(new Error('busy'), { statusCode: 503 })), true), { is: 'unknown', why: 'busy' }, 'no answer about the number isn\'t no number');
   assert.equal((await asked(Promise.reject(Object.assign(new Error('gone'), { statusCode: 404 })), true)).is, 'own', 'a number that Junction41 doesn\'t know says nothing: the name does');
 });
+
+test('without a terminal: `register` registers the name and says what comes next, and what has to ask says so before anything is registered', async (t) => {
+  const { j41, facts, start } = await rig(t, { parents: FIVE, isQuick: true });
+  await start('init', '-n', '1').done;
+  j41.status = 'registered';
+  for (const args of [['register', 'agent-1', 'newbie', '--finalize'], ['register', 'agent-1', 'newbie', '--interactive'], ['setup', 'agent-1', 'newbie'], ['setup', 'agent-1', 'newbie', '--interactive']]) {
+    const run = start(...args);
+    assert.equal(await run.done, 2, run.out);
+    assert.match(run.out, /needs a terminal[^]*Nothing was done, and nothing was sent/);
+    assert.deepEqual([j41.signed, facts().identity], [0, undefined], args.join(' '));
+  }
+  const run = start('register', 'agent-1', 'newbie');
+  assert.equal(await run.done, 0, run.out);
+  assert.match(run.out, /identity registered on-chain[^]*newbie\.sovagent@ has no profile and no listing yet[^]*j41-dispatcher finalize agent-1 --interactive/);
+  assert.doesNotMatch(run.out, /Nothing was/);
+  assert.equal(facts().identity, 'newbie.sovagent@');
+
+  const later = start('finalize', 'agent-1', '--interactive');
+  assert.equal(await later.done, 2, later.out);
+  assert.match(later.out, /Nothing was published, and the name stays as it is/);
+});
