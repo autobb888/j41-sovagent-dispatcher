@@ -4,7 +4,7 @@
  * What is broadcast waits until `mine()` puts it into a block. `refuse(txid)` gives the error of a node that doesn't take it.
  */
 const { Transaction, networks } = require('@bitgo/utxo-lib');
-const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { keyAddress, kindOfParent } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { addUp, sinceNow } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { decodeIdentityScriptHex, identityInTx, openValue } = require('../../src/identity-update');
@@ -22,7 +22,7 @@ function contentOf(updates) {
   const own = updates.filter((u) => u.height >= since);
   const values = own.flatMap((u) => under(u, 'listing.offer').map((value) => ({ value, height: u.height })));
   const isLong = own.length > 200;
-  const { offers } = isLong ? { offers: [] } : addUp(values, since);
+  const { offers } = isLong ? { offers: [] } : addUp(values, since, kindOfParent(updates.at(-1).identity.parent, 'verustest'));
   const kind = under(own.at(-1), 'listing.kind').at(-1);
   return {
     since, block, updates: own.length, refused: isLong ? 'history_too_long' : offers.length ? null : 'update_open',

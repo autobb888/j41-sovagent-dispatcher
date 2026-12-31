@@ -6,17 +6,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const g = require('./signing-goldens');
+const { addressOfName } = require('../../src/verus-primitives');
 const { ME } = require('./write-scenes');
 
 const ORCHARD = { id: 'orchard-2026', file: 'data/orchard.json', title: 'Orchard 2026', description: 'Apples of 2026.', edition: 1, fields: [{ name: 'name', type: 'string' }], price: { currency: 'VRSCTEST', amount: '0.5' } };
 
-/** That home, for the length of the test `t`. */
-function homeOf(t, kind = 'agent') {
+/** That home, for the length of the test `t`. `identity`: the name of `a`, where it isn't golden.agentplatform@. */
+function homeOf(t, kind = 'agent', identity = 'golden.agentplatform@') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'writes-cli-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const dir = path.join(home, '.j41', 'dispatcher', 'agents', 'a');
   fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ wif: g.goldenWif(), address: g.GOLDEN_ADDRESS, network: 'verustest', identity: 'golden.agentplatform@', iAddress: ME, kind }), { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ wif: g.goldenWif(), address: g.GOLDEN_ADDRESS, network: 'verustest', identity, iAddress: identity === 'golden.agentplatform@' ? ME : addressOfName(identity, 'verustest'), kind }), { mode: 0o600 });
   fs.writeFileSync(path.join(dir, ORCHARD.file), JSON.stringify({ items: [{ name: 'Elstar' }] }));
   if (kind === 'data') fs.writeFileSync(path.join(dir, 'agent-config.json'), JSON.stringify({ kind, datasets: [ORCHARD] }));
   return home;

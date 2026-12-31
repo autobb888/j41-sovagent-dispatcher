@@ -9,13 +9,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Transaction, networks } = require('@bitgo/utxo-lib');
-const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { PARENTS, keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { makeSubDD, VDXF_KEYS, buildAgentContentMultimap, removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { inspectChainSalesStatus } = require('../../src/buyer-allowlist');
 const { decodeIdentityScriptHex } = require('../../src/identity-update');
 const { runListingTerms } = require('../../src/access-contract-terms');
 const { expectedStatusMessage } = require('../../src/availability');
 const { runDatasetsPublish } = require('../../src/datasets-cli');
+const { entriesOf } = require('../../src/offers');
 const { runListingPause, shouldWriteChainActiveOnActivate } = require('../../src/listing-pause');
 const { runProfilePublish } = require('../../src/profile-publish');
 const { writeReputationTallyAdditions } = require('../../src/reputation-tally-inbox');
@@ -44,14 +45,20 @@ const HELD = {
   [VDXF_KEYS.agent.services]: [makeSubDD(VDXF_KEYS.agent.services, JSON.stringify([LISTING, MODEL, DATA]))],
 };
 
-/** Junction41 for one write: it says what is on chain, and keeps what is broadcast. `mines`: that is in a block at once. */
-function junction41(sent, content = HELD, { mines = false } = {}) {
-  let data = realIdentityData(content, keys, { name: 'golden', blockHeight: TIP - 900 });
-  const counts = contentOf([{ height: TIP + 1, identity: decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson() }]);
+/**
+ * Junction41 for one write: it says what is on chain, and keeps what is broadcast. `mines`: that is in a block at once. `kind`: the name stands below the parent
+ * of that kind, and `updates` ([{ height, contentmultimap }], the last one in place of `content`) is what was written on it so far.
+ */
+function junction41(sent, content = HELD, { mines = false, kind, updates } = {}) {
+  let data = realIdentityData(updates ? updates.at(-1)?.contentmultimap ?? {} : content, keys, { name: 'golden', blockHeight: TIP - 900, parent: PARENTS.find((p) => p.kind === kind)?.verustest });
+  const now = decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson();
+  const history = updates?.map(({ height, contentmultimap }) => ({ height, identity: { ...now, contentmultimap } })) ?? [];
+  const counts = updates ? contentOf(history) : contentOf([{ height: TIP + 1, identity: now }]);
   if (counts) data.content = counts;
+  const me = kind ? now.identityaddress : ME;
   return {
     getIdentityRaw: async () => ({ data: structuredClone(data) }),
-    getIdentityHistory: async () => ({ data: { history: [{ height: data.blockHeight, identity: structuredClone(data.identity) }] } }),
+    getIdentityHistory: async () => ({ data: { history: history.length ? structuredClone(history) : [{ height: data.blockHeight, identity: structuredClone(data.identity) }] } }),
     getUtxos: async () => utxosFor(keys),
     getChainInfo: async () => ({ blockHeight: TIP }),
     broadcast: async (hex) => {
@@ -65,13 +72,13 @@ function junction41(sent, content = HELD, { mines = false } = {}) {
     },
     getTxStatus: async (txid) => ({ txid, confirmations: !mines || txid === data.prevOutput.txid ? 1 : 0 }),
     refreshAgent: async () => ({}),
-    getMyServices: async () => ({ data: [LISTING, MODEL].map((s, i) => ({ id: `s-${i}`, name: s.name, serviceType: s.serviceType, currency: 'VRSCTEST', status: 'active', source: 'chain' })) }),
+    getMyServices: async () => ({ data: updates ? entriesOf(data).map(({ pricing, currency, ...e }, i) => ({ id: `s-${i}`, ...e, currency: pricing?.[0].currency ?? currency, price: pricing?.[0].amount, source: 'chain' })) : [LISTING, MODEL].map((s, i) => ({ id: `s-${i}`, name: s.name, serviceType: s.serviceType, currency: 'VRSCTEST', status: 'active', source: 'chain' })) }),
     checkMyDatasetCatalog: async () => ({ ok: true }),
     getDatasets: async () => ({ data: [] }),
     acceptInboxItem: async () => ({}),
     request: async (_how, url) => {
       const o = { status: new URL(url, 'http://j41').searchParams.get('status'), timestamp: Math.floor(Date.now() / 1000), nonce: 'n-1' };
-      return { data: { ...o, signer: ME, message: expectedStatusMessage({ agent: ME, ...o }) } };
+      return { data: { ...o, signer: me, message: expectedStatusMessage({ agent: me, ...o }) } };
     },
   };
 }

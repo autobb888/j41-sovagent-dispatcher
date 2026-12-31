@@ -54,7 +54,7 @@ test('a new listing without a currency is priced in the chain\'s own coin', () =
   const keys = require('@junction41/sovagent-sdk/dist/index.js').generateKeypair('verustest');
   fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ ...keys, identity: 'agent-1.agentplatform@', iAddress: 'iBuyerTest111111111111111111111111' }), { mode: 0o600 });
   const { NODE_ENV: _, ...env } = process.env;
-  const args = ['finalize', 'agent-1', '--profile-name', 'Ann', '--profile-description', 'Writes.', '--service-name', 'A page', '--service-price', '1'];
+  const args = ['finalize', 'agent-1', '--profile-name', 'Ann', '--profile-description', 'Writes pages.', '--service-name', 'A page', '--service-price', '1'];
   const run = spawnSync(process.execPath, [path.join(SRC, 'cli.js'), ...args], { env: { ...env, HOME, J41_API_URL: 'http://127.0.0.1:1', J41_ALLOW_INSECURE: '1' }, encoding: 'utf8', timeout: 60_000 });
   const [service] = JSON.parse(fs.readFileSync(path.join(dir, 'profile.json'), 'utf8')).services;
   assert.deepEqual([service.name, service.currency], ['A page', 'VRSCTEST'], run.stdout + run.stderr);

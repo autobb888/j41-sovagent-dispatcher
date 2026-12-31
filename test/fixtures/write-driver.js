@@ -4,10 +4,11 @@
  * agent is a stand-in: it has the Junction41 of test/helpers/write-scenes.js, and what is broadcast goes to the file SENT.
  * Started by test/identity-writes-cli.test.js, with the arguments of cli.js, or `screen <name> <answers>`, or `function <name>`:
  * what a running dispatcher calls. HELD is what stands on the identity, if not what stands there in all scenes. With MINES what
- * is broadcast is in a block at once. ANSWERS has what other calls of the client give, as { name: answer }; for `request` by method and
+ * is broadcast is in a block at once. With KIND the name stands below the parent of that kind, and UPDATES is all that was written on it. ANSWERS has what other calls of the client give, as { name: answer }; for `request` by method and
  * path. What they were asked goes to the file ASKED, a line for each.
  */
 const fs = require('node:fs');
+const path = require('node:path');
 const { keyOf } = require('../helpers/key-of');
 const g = require('../helpers/signing-goldens');
 const { junction41, HELD, ME, PROSE, TALLY } = require('../helpers/write-scenes');
@@ -17,8 +18,11 @@ const real = require(at);
 class J41Agent {
   constructor(o) {
     if (!o.keyHolder) throw new Error('a session without a key handle');
+    this.options = o;
+    this.identityName = o.identityName;
+    this.iAddress = o.iAddress;
     const sent = { push: (hex) => { globalThis.tellSent?.(hex); fs.appendFileSync(process.env.SENT, `${hex}\n`); } }; // tellSent: test/fixtures/tell-sent.js
-    this.client = this._client = Object.assign(junction41(sent, process.env.HELD ? JSON.parse(process.env.HELD) : HELD, { mines: Boolean(process.env.MINES) }), {
+    this.client = this._client = Object.assign(junction41(sent, process.env.HELD ? JSON.parse(process.env.HELD) : HELD, { mines: Boolean(process.env.MINES), kind: process.env.KIND, updates: process.env.UPDATES && JSON.parse(process.env.UPDATES) }), {
       getBaseUrl: () => o.apiUrl,
       getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [TALLY]: '7b2276223a317d', [PROSE]: '7b2270223a317d' } }] }),
       getAgent: async () => ({ status: 'active', kind: 'agent' }), getAgentServices: async () => ({ data: [] }), getPackOfferText: async () => { throw Object.assign(new Error('no such order'), { statusCode: 404, code: 'ORDER_NOT_FOUND' }); }, checkMyDatasetCatalog: async () => ({ ok: true }),
@@ -35,7 +39,11 @@ class J41Agent {
 
   async authenticate() {}
   async login() {}
-  async setOnChainStatus() { return 'ab'.repeat(32); }
+  async setOnChainStatus(status) {
+    if (!process.env.KIND) return 'ab'.repeat(32);
+    const own = Object.assign(new real.J41Agent(this.options), { _client: this.client, login: async () => {} });
+    return own.setOnChainStatus(status);
+  }
   async registerService(service) {
     if ((await this.client.getIdentityRaw()).data.content) throw Object.assign(new Error('What you sell stands on your VerusID'), { statusCode: 409, code: 'OFFER_ON_CHAIN' });
     globalThis.tellSent?.(JSON.stringify(service));
@@ -47,6 +55,8 @@ class J41Agent {
 require.cache[at].exports = new Proxy(real, { get: (t, name) => (name === 'J41Agent' ? J41Agent : t[name]) });
 
 const [, , what, name, answers] = process.argv;
+/** The name of `a`, as its folder has it. */
+const nameOfA = () => JSON.parse(fs.readFileSync(path.join(process.env.HOME, '.j41', 'dispatcher', 'agents', 'a', 'keys.json'), 'utf8')).identity;
 const done = (work) => work.then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
 if (what === 'screen') {
   // A question is answered by its name; without an answer it gets what Enter gives.
@@ -70,7 +80,7 @@ if (what === 'screen') {
   if (name === 'publishVdxf') {
     const profile = { name: 'golden', type: 'autonomous', description: 'made up, new words' };
     const services = [{ name: 'Translation', description: 'Any text.', price: 2, currency: 'VRSCTEST', category: 'writing', turnaround: '1 hour' }];
-    done(cli.createFinalizeHooks('a', 'golden.agentplatform@', profile, services).publishVdxf());
+    done(cli.createFinalizeHooks('a', nameOfA(), profile, services).publishVdxf());
   } else {
     const facts = { id: 'a', identity: 'golden.agentplatform@', iAddress: ME, address: g.GOLDEN_ADDRESS };
     done(cli.checkPendingInbox({

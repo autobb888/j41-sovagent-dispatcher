@@ -31,7 +31,7 @@ const { networkCurrency } = require('./wallet.js');
 const { isBuyer, sellersOf } = require('./buying/role');
 const { readKeys } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { resolveVdxfFieldRef } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { holdsOne, labelOf, namesOf } = require('./key-names');
+const { holdsOne, labelOf, namesOf, valueText } = require('./key-names');
 const { marked, untrusted, untrustedField } = require('./untrusted.js');
 const { marked: withMark, markOf, NOT_SAID, notSaidOf, warningsAt } = require('./warning-mark');
 const { turnaroundPromptValidate, turnaroundValidatorFor } = require('./session-length');
@@ -123,19 +123,8 @@ function getDispatcherStatus() {
   try { process.kill(pid, 0); return { running: true, pid }; } catch { return { running: false, stalePid: pid }; }
 }
 
-function extractVdxfValue(entry) {
-  if (typeof entry === 'string') {
-    // Hex-encoded (like review records)
-    try { return Buffer.from(entry, 'hex').toString('utf8'); } catch { return entry; }
-  }
-  if (entry && typeof entry === 'object') {
-    // Nested DD format
-    const inner = Object.values(entry)[0];
-    if (inner?.objectdata?.message) return inner.objectdata.message;
-    if (inner?.objectdata) return JSON.stringify(inner.objectdata);
-  }
-  return JSON.stringify(entry);
-}
+/** A value of an identity as a person reads it. */
+const extractVdxfValue = (entry) => valueText(entry) ?? (typeof entry === 'string' ? entry : JSON.stringify(entry));
 
 // ── Agent factory (suppress SDK logs) ──
 

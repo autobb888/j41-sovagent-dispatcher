@@ -129,5 +129,5 @@ const REPLACED = ['agent.services', 'terms.dispute', 'terms.policy'];
 const hasMoved = (identityData) => Boolean(identityData?.content) || Boolean(sellsByParent(identityData?.identity)) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
 
 module.exports = {
-  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isInHistory, isRepeated, isWritten, keyAddress, keyValue, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, sellsByParent, valuesOf,
+  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isInHistory, isRepeated, isWritten, keyAddress, keyValue, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, sellsByParent, valueText, valuesOf,
 };

@@ -131,12 +131,6 @@ test('hasAllowlistedRequestedSibling scans other requested jobs on the merged li
 test('readChainSalesStatus reads VDXF agent.status from contentmultimap (invite)', () => {
   const key = VDXF_KEYS.agent.status;
   assert.equal(key, 'iLy373iaKafmRCY43ahty4m8aLQx32y8Fh');
-  assert.equal(readChainSalesStatus({
-    contentmultimap: { [key]: 'invite' },
-  }), 'invite');
-  assert.equal(readChainSalesStatus({
-    identity: { contentmultimap: { [key]: [{ message: 'active' }] } },
-  }), 'active');
   assert.equal(readChainSalesStatus({ contentmultimap: {} }), null);
 });
 
@@ -185,7 +179,7 @@ test('inspectChainSalesStatus distinguishes missing vs unparseable vs unread', (
   assert.equal(garbage.present, true);
   assert.equal(garbage.unparseable, true);
   assert.equal(garbage.status, null);
-  assert.equal(inspectChainSalesStatus({ contentmultimap: { [key]: 'invite' } }).status, 'invite');
+  assert.equal(inspectChainSalesStatus({ contentmultimap: { [key]: 'invite' } }).unparseable, true, 'no node gives a bare word: a value is hex or labelled');
 });
 
 test('resolveAllowlistEntries falls back to getAgent when getIdentityKeys throws', async () => {

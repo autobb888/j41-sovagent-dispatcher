@@ -20,11 +20,11 @@ const { nameClashGroups } = require('./listing-names');
 const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 // assertContentmultimapValueSizes: the chain truncates a value past 5,000 bytes; the SDK's check refuses it (fix round 1,
 // M6: never a no-op stand-in; the vendored SDK exports it).
-const { DATA_DESCRIPTOR_KEY, assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
+const { assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
 const { verifyIdentityWrite } = require('./identity-update');
 const { keptWords } = require('./kept-coins');
-const { keyAddress, keyValue, namesOf, valuesOf } = require('./key-names');
-const { kindByName } = require('./listing-kind');
+const { keyAddress, keyValue, namesOf, valueText, valuesOf } = require('./key-names');
+const { kindByName, parseListingKind } = require('./listing-kind');
 const newForm = require('./new-form');
 const offers = require('./offers');
 
@@ -116,21 +116,10 @@ function errorOf(result) {
 
 // ── reading ────────────────────────────────────────────────────────────────
 
-function hexToUtf8(s) {
-  if (typeof s !== 'string' || s.length === 0 || s.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(s)) return null;
-  return Buffer.from(s, 'hex').toString('utf8');
-}
-
-/** The text of one contentmultimap value: a DataDescriptor (objectdata.message or hex objectdata) or raw hex. */
-function valueText(value) {
-  if (typeof value === 'string') return hexToUtf8(value);
-  if (!value || typeof value !== 'object') return null;
-  const dd = value[DATA_DESCRIPTOR_KEY];
-  if (!dd || typeof dd !== 'object') return null;
-  const od = dd.objectdata;
-  if (od && typeof od === 'object' && typeof od.message === 'string') return od.message;
-  if (typeof od === 'string') return hexToUtf8(od);
-  return null;
+/** What an identity says that it sells, in so many words: `listing.kind`, or the mark from before beside its terms. Null: it says nothing that anybody can read. */
+function kindSaid(identity, network) {
+  const said = (name) => valueText(valuesOf(identity, name, network)?.at(-1));
+  try { return parseListingKind(said('listing.kind') ?? JSON.parse(said('terms.policy'))?.kind); } catch { return null; }
 }
 
 /**
@@ -923,6 +912,7 @@ module.exports = {
   SERVICE_TEXT_LIMITS,
   serviceLimitsError,
   ZERO_PRICE_SERVICE_TYPES,
+  kindSaid,
   readOnChainServices,
   valueText,
   findOne,

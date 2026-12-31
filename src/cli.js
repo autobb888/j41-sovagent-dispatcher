@@ -6200,7 +6200,7 @@ program
               try {
                 const decoded = decodeContentMultimap(id.contentmultimap, J41_NETWORK);
                 result.chain.decodedProfile = decoded.profile || null;
-                result.chain.decodedServices = decoded.services || [];
+                result.chain.decodedServices = readOnChainServices(idRaw.data ?? idRaw).services ?? [];
               } catch {
                 result.chain.decodedProfile = '(decode failed)';
               }
@@ -11852,7 +11852,7 @@ async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {
     if (id?.contentmultimap) {
       const decoded = decodeContentMultimap(id.contentmultimap, J41_NETWORK);
       const hasWorkspace = !!decoded.profile?.workspaceCapability;
-      const { offersJailbox, sellsByParent, valuesOf } = require('./key-names');
+      const { offersJailbox, sellsByParent, valueText, valuesOf } = require('./key-names');
       // Below one of the five parents its own address stands under a key of its own. It is the way to this program, and never to a model's.
       const program = sellsByParent(id, J41_NETWORK) ? require('./new-form').saysNow({ identity: id }).says.endpoints?.program : undefined;
       const hasWorkspaceKey = offersJailbox(id.contentmultimap, J41_NETWORK);
@@ -11888,9 +11888,7 @@ async function loadAgentCapabilities(state, agentInfo, { log = console.log } = {
         let onChainEndpoint = '';
         if (endpointsRaw) {
           try {
-            const epEntry = endpointsRaw.at(-1); // what was written last counts
-            const dd = epEntry['i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv'];
-            const endpoints = JSON.parse(dd?.objectdata?.message || '[]');
+            const endpoints = JSON.parse(valueText(endpointsRaw.at(-1)) || '[]'); // what was written last counts
             onChainEndpoint = endpoints[0] || '';
           } catch {}
         }

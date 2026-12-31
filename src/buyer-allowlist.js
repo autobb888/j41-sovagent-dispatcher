@@ -1,4 +1,5 @@
 'use strict';
+const { valueText, valuesOf } = require('./key-names');
 const { identitiesEqual } = require('./listing-kind');
 
 function loadBuyerAllowlist(agentCfg) {
@@ -54,60 +55,9 @@ function removeBuyerAllowlistEntry(cfg, entry) {
   return next;
 }
 
-const { DATA_DESCRIPTOR_KEY } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { valuesOf } = require('./key-names');
 
-function messageFromObjectdata(od) {
-  if (od == null) return null;
-  if (typeof od === 'object') {
-    if (od.message != null) return String(od.message);
-    return null;
-  }
-  if (typeof od !== 'string') return null;
-  try {
-    const decoded = Buffer.from(od, 'hex').toString('utf-8');
-    try {
-      const parsed = JSON.parse(decoded);
-      if (typeof parsed === 'string') return parsed;
-      if (parsed && typeof parsed === 'object' && parsed.message != null) return String(parsed.message);
-    } catch {
-      if (decoded) return decoded;
-    }
-  } catch { /* fall through */ }
-  return od;
-}
-
-/** Plain bytes come from the node as hex: so stands every value on a name below one of the five parents. */
-const plainText = (hex) => (/^(?:[0-9a-f]{2})+$/i.test(hex) ? Buffer.from(hex, 'hex').toString('utf8') : hex);
-
-function unwrapStatusValue(entry) {
-  if (entry == null) return null;
-  if (typeof entry === 'string') return plainText(entry);
-  if (Array.isArray(entry)) {
-    if (entry.length === 0) return null;
-    return unwrapStatusValue(entry[entry.length - 1]);
-  }
-  if (typeof entry !== 'object') return null;
-
-  const dd = entry[DATA_DESCRIPTOR_KEY];
-  if (dd && typeof dd === 'object') {
-    const fromDd = messageFromObjectdata(dd.objectdata);
-    if (fromDd != null) return fromDd;
-  }
-  if (entry.objectdata != null) {
-    const fromOd = messageFromObjectdata(entry.objectdata);
-    if (fromOd != null) return fromOd;
-  }
-  if (entry.message != null) return String(entry.message);
-
-  const inner = Object.values(entry)[0];
-  if (inner && typeof inner === 'object') {
-    const fromInner = messageFromObjectdata(inner.objectdata);
-    if (fromInner != null) return fromInner;
-    if (inner.message != null) return String(inner.message);
-  }
-  return null;
-}
+/** The word of a status: as it is, or between quotes, as some older programs wrote it. */
+const wordOf = (value) => (valueText(value) ?? '').replace(/^"(.*)"$/s, '$1').trim().toLowerCase();
 
 /** `network` when the caller knows it; else the one that the identity names itself. */
 function inspectChainSalesStatus(identityRaw, network) {
@@ -116,8 +66,7 @@ function inspectChainSalesStatus(identityRaw, network) {
   }
   const values = valuesOf(identityRaw.contentmultimap ? identityRaw : identityRaw.identity, 'listing.status', network);
   if (!values) return { status: null, present: false, unparseable: false, unread: false };
-  const raw = unwrapStatusValue(values);
-  const s = String(raw || '').trim().toLowerCase();
+  const s = wordOf(values.at(-1));
   if (s === 'active' || s === 'inactive' || s === 'invite') {
     return { status: s, present: true, unparseable: false, unread: false };
   }
