@@ -25,12 +25,36 @@ below which parent a new name stands, and the program shows the name whole befor
 **What an offer says, and a hire keeps**
 
 - **`offer set` takes `--tokens`:** for how many tokens the price is. Such a hire holds exactly that, a rework has it again, and more is asked for at the same price for each. Without it no number is promised, and what you set on this computer goes on.
-- **`offer set` takes `--pause`, `--pause-times` and `--pause-fee`,** and **`--speaks`** for the languages of a sovagent. No pause is allowed where an offer names none.
-- **No hire is paused from here any more.** Only its seller can, where its offer says so, and then its buyer lets it go on. A hire without an end time hands in what is done once nobody says anything any more.
+- **`offer set` takes `--pause`, `--pause-times` and `--pause-fee`,** and **`--speaks`** for the languages of a sovagent. No pause is allowed where an offer names none, and none for a computer.
+- **No hire is paused by itself any more.** Its seller can pause it with the new `pause <sovagent> <job-id>`, as often and as long as the hire's own terms allow. A hire without an end time hands in what is done once nobody says anything any more.
+- **`reactivate` pays where going on costs something.** It says the sum first and asks, keeps to the same limits as `pay`, and refuses more than the hire's terms say. A payment of which nobody knows whether it left isn't sent twice.
 - **A model's limits are the ones of its listing,** and a hire keeps those of its day. The limits of ours are gone (10 calls a second, 4 at once, 200,000 tokens in an answer): where a listing names none there are none. Numbers that you
   wrote under `[proxy]` in config.toml go on for a listing of before that names none.
 - **`rental-setup` takes `--gpu`, `--gpus`, `--vram`, `--cpu`, `--cores`, `--ram`, `--disk` and `--region`** for a new name. What you don't type comes from your own settings for that computer.
 - **`sovguard --other-side not-junction41` goes into your offers,** so a buyer reads it before they sign. A running dispatcher writes it into the offers that stand there, once, and takes it out again only where it wrote it.
+
+- **`keys move` reads what is sold from the VerusID.** Where this computer or Junction41 says something else it stops, and goes on with your word (`--kind data`). One whose move wrote a wrong kind gets the right one back with the same command, as
+  long as all that it offers is of that kind.
+
+**Disputes and refunds**
+
+- **A dispute that only you can answer is said,** at each start and once a day, with the time that it ends, and as `dispute.needs_answer` on the feed: that is one whose hire promises no share after a breakdown. `refunds list` shows it, and its
+  buyer reads one line in the chat that promises nothing.
+- **`refunds approve` names the command as you need it,** with `--refund-percent` only where you have to say it.
+
+**Writing on a VerusID**
+
+- **A second change while the first waits for its block is refused,** with the reason. Before, it could have been built on what stood there before the first.
+- **"It was changed meanwhile":** where another program changed the VerusID while you were asked, you read that nothing was written and that the same command does it now. Before, you read that the network had refused it.
+- **Coins that wait for their block are no empty wallet.** You read that you can go on after the block, and nobody is told to send money. A name that is only just registered is told that its first coins are on their way.
+- **`activate` and `deactivate` say when it didn't work,** with what is done and what isn't, and end with an error. `sales-mode` says "can't be read" where it said "not set".
+- **A profile is checked before anything is registered,** for the parts that Junction41 has limits for, and what you typed is kept for the next try. `register` without a terminal says that the name is registered and what comes next.
+- **`data-setup` and `datasets publish` say when a running dispatcher has to be started again** before it serves the catalog.
+
+**Paying**
+
+- **A VerusID made with `buyer add` pays for everything:** data, skills, more time, reworks and going on after a pause bring its money over by themselves, as a hire did.
+- **A fault of this program is said in words,** with whether anything was paid, and what it was stands in `~/.j41/dispatcher/last-fault.txt` for a report.
 
 **What an account says of itself**
 
@@ -46,7 +70,15 @@ below which parent a new name stands, and the program shows the name whole befor
 
 - New codes: `ACCOUNT_ASKS_FOR_SOVGUARD`, `ACCOUNT_SOVGUARD_UNREADABLE`, `ACCOUNT_UNREAD` (ask again in a minute) and `SELLER_TAKES_NO_SOVGUARD`. `SOVGUARD_LISTING_UNREAD` is gone.
 - `--idle-timeout`, `--pause-ttl` and `--reactivation-fee` do nothing, as before, and are no longer in the README.
-- With a Junction41 that doesn't know these things all goes on as before: a name stands below `agentplatform@`, and `account show` says that it doesn't show the pages of accounts yet. What you write stands on your VerusID all the same.
+- With a Junction41 that doesn't know these things all goes on as before: a name stands below `agentplatform@`, and `account show` and `account page` say that it doesn't show the pages of accounts yet. What you write stands on your VerusID all the same.
+- New codes: `COINS_WAIT_FOR_BLOCK`, `NODE_WRITE_WAITS` and `CHANGED_MEANWHILE` (nothing was written or sent, the same command later), `PAY_NO_OUTPUTS` and `STATUS_UNREADABLE`. For `pause`: `PAUSE_NOT_OFFERED`, `PAUSE_LIMIT` and `PAUSE_COMPUTER`.
+- `refund.pending_approval` has `refundPercent` where a share of a hire goes back. It is null where you still have to say how much goes back, and `amount` is the whole price then.
+
+**Before you go back to 3.1**
+
+- **Refunds without a share:** 3.1 takes one for the whole price, and `refunds approve --all` sends all of it. Answer those first: `refunds list` shows them.
+- **Names below the five new parents:** 3.1 doesn't know them. Junction41 answers it 409 `KEY_NAMES_TOO_NEW` for these, so it takes no hire for them and writes nothing until you have this version again.
+- **One key in two folders,** as `--also` makes them: 3.1 keeps the note of a payment for each folder by itself and counts the same coins twice in `wallet`. Pay from one of the folders only.
 
 ## 3.1.1 (31 December 2026)
 

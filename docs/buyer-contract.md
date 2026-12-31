@@ -301,6 +301,7 @@ ends no dispute. The answer is `SETTLED` with `settledAt`; asked again, it is th
 | `complete` | Already completed returns the stored receipt. Exit `0`, code `COMPLETE_ALREADY`. While its record is still to come, `message` and `next` say so. |
 | `artifacts` | Safe to repeat while the platform still has the files. |
 | `extend` | Run again, it first finishes a payment that was cut off, as `pay` does. After that it is a new payment on the open window. `EXTEND_NOT_OPEN` once the window is closed. |
+| `reactivate` | Safe to repeat. It first finishes a payment that was cut off, as `pay` does, and pays each part once. `INVALID_STATE` once the hire isn't paused any more. |
 
 Every `hire` that ends without `ok: true` has `ordered`: `true` with the `jobId`, `false`, or `"unknown"`. (For data from a catalog
 `step` says it instead, see "Hiring a dataset".) Without a more exact code it is one of these:
@@ -316,7 +317,7 @@ Every `hire` that ends without `ok: true` has `ordered`: `true` with the `jobId`
 
 If only the answer to the order got lost and the job is there, `hire` goes on with it: that is no failure.
 
-How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
+How a payment of `hire --pay`, `pay`, `extend` or `reactivate` can end without `ok: true`:
 
 | Code | When |
 |---|---|
@@ -333,6 +334,7 @@ How a payment of `hire --pay`, `pay` or `extend` can end without `ok: true`:
 | `PAY_AMOUNT_UNKNOWN` | the job wasn't ordered on this computer, or with an older version, so what you agreed to isn't known here. The same in `pay-rework` for a rework that was accepted on the website, or before `2.42.0`. Nothing was paid: add `--amount <coins>` with what you agreed to, without the fee |
 | `PAY_AMOUNT_DIFFERS` | Junction41 asks for more than the order was for, or in `pay-rework` for more than the price that was accepted, or than `--amount`. Nothing was paid: tell support |
 | `PAY_OTHER_JOB` | Junction41 answered with another job. Nothing was paid: tell support |
+| `PAY_NO_OUTPUTS` | a fault of this program: it doesn't know whom to pay and how much. Nothing was sent. Bring it up to date |
 | `PAY_SELLER_REVOKED` | the seller's identity is revoked, so somebody else may have its keys. Nothing was paid: ask support |
 | `PAY_FEE_ADDRESS` | the fee is for an address that this computer doesn't know (`fee_address` under `[platform]`). Nothing was paid |
 | `PAY_NOT_CHECKED` | that node (`rpc_url` under `[chain]`) didn't say who the seller is, or how far the chain is. Nothing was paid: with `retryable: true` run `pay` or `extend` again in a few minutes, else set `rpc_url` first |
@@ -438,6 +440,8 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 ## Labour that never delivers
 
 `complete` requires `delivered`. Only the hire of a model is ended with it while it is `in_progress`, because nobody delivers that: it takes no more calls then, and what isn't used up doesn't come back by itself. A chat line that says done is not delivery. On a paused job, `complete` returns `COMPLETE_NOT_DELIVERED`.
+
+Only its seller can pause a hire, and only where the hire's own terms allow it. The buyer goes on with it with `reactivate <buyer> <job-id>`. Where the terms say that going on costs something, that is paid from the buyer's wallet, with Junction41's fee, and goes through the same limits as `pay`. `REACTIVATED` means that the hire goes on, `REACTIVATION_PAID` that it is paid and waits for its block; nobody pays it again. Junction41 asking for more than the hire's terms say is `PAY_AMOUNT_DIFFERS`. Terms that can't be read here are `PAY_AMOUNT_UNKNOWN`: `--amount <coins>` is the most that you want to pay, without the fee. `REACTIVATION_AWAITING_CONFIRMATION`: it is paid already. `REACTIVATION_CHANGED`: somebody paid a part of it meanwhile, on the website or a phone; nothing was sent, and the same command shows what is left.
 
 While the window is open the buyer can `reactivate` a paused job, `extend` it, or `dispute` it. `refunds approve` is the seller, after the seller answers the dispute with a refund. Filing a dispute does not move coins. Pause expiry auto-disputes a paid undelivered job. It does not deliver it.
 
