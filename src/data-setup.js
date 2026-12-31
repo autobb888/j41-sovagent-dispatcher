@@ -246,6 +246,7 @@ function dataEndpointRefusal(agentConfig, { allowHosts } = {}) {
   if (!url) {
     return {
       code: 'data.endpoint',
+      why: 'DATA_NO_ADDRESS',
       message: 'data.endpoint: no HTTP(S) website or networkEndpoints — run data-setup --website https://...',
     };
   }
@@ -257,12 +258,14 @@ function dataEndpointRefusal(agentConfig, { allowHosts } = {}) {
   if (blockedDataHost(host) || (!allowed && descriptionHasEphemeralUrl(url))) {
     return {
       code: 'data.endpoint',
+      why: 'DATA_ADDRESS_PASSING',
       message: 'data.endpoint: website/networkEndpoints is ephemeral (trycloudflare/ngrok/localhost/RFC1918) — run data-setup --website https://...',
     };
   }
   if (agentConfig.dataEndpointLocalOnly) {
     return {
       code: 'data.endpoint',
+      why: 'DATA_ADDRESS_HERE',
       message: 'data.endpoint: website is local-only — browse will not see it until data-setup writes VDXF (drop --no-register)',
     };
   }

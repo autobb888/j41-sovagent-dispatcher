@@ -388,6 +388,7 @@ function inspectJobAgentCanonicalize(deps, dockerUsable) {
   return { inspectable: true, ok, pin: ver, status: ok ? 'pass' : 'fail' };
 }
 
+/** Why `start` leaves out what this sovagent sells, or null. `kind` and `why` are for the sentence that a person reads (notNow in sealed-hires/can-take.js). */
 function listingAdvertiseRefusal({
   agentId,
   keys,
@@ -412,27 +413,27 @@ function listingAdvertiseRefusal({
       require('./ssh-host').assertRentalHostPublic(agentId, cfg);
     } catch (e) {
       if (e && (e.code === 'RENTAL_LAN_HOST' || /RENTAL_LAN_HOST/.test(String(e.message || e)))) {
-        return { code: 'rental.ssh_public', message: e.message || 'RENTAL_LAN_HOST' };
+        return { code: 'rental.ssh_public', kind: 'computer', why: 'RENTAL_LAN_HOST', message: e.message || 'RENTAL_LAN_HOST' };
       }
       throw e;
     }
   }
   if (model) {
     if (!agentPublicUrl(agentCfg)) {
-      return { code: 'model.public_url', message: 'model.public_url: api-endpoint missing publicUrl — run tunnel-setup or api-setup --public-url' };
+      return { code: 'model.public_url', kind: 'model', why: 'MODEL_NO_ADDRESS', message: 'model.public_url: api-endpoint missing publicUrl — run tunnel-setup or api-setup --public-url' };
     }
     if (!webhookBindActive(cfg, webhookUrl)) {
-      return { code: 'model.webhook', message: 'model.webhook: api-endpoint listed but webhook bind is not active — set runtime.webhook_url or start --webhook-url' };
+      return { code: 'model.webhook', kind: 'model', why: 'MODEL_DOOR_SHUT', message: 'model.webhook: api-endpoint listed but webhook bind is not active — set runtime.webhook_url or start --webhook-url' };
     }
   }
   const data = require('./listing-description').isDataListing(row.kind, keys && keys.identity);
   if (data) {
     const { dataEndpointRefusal, webhookAllowHosts } = require('./data-setup');
     const refuse = dataEndpointRefusal(agentCfg, { allowHosts: webhookAllowHosts(cfg, webhookUrl) });
-    if (refuse) return refuse;
+    if (refuse) return { ...refuse, kind: 'data' };
   }
   if ((compute || model) && canonicalizeStatus === 'fail') {
-    return { code: 'image.canonicalize', message: 'image.canonicalize: job-agent image is missing json-canonicalize@2.0.0 — run j41-dispatcher build-image' };
+    return { code: 'image.canonicalize', kind: compute ? 'computer' : 'model', why: 'JOB_IMAGE_OLD', message: 'image.canonicalize: job-agent image is missing json-canonicalize@2.0.0 — run j41-dispatcher build-image' };
   }
   return null;
 }

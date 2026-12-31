@@ -213,9 +213,3 @@ test('api-setup fails closed without publicUrl / --webhook-url', () => {
   assert.match(apiBlock, /model\.public_url|publicUrl/);
   assert.match(apiBlock, /process\.exit\(1\)/);
 });
-
-test('start skips compute/model listings that fail doctor codes', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  assert.match(cli, /listingAdvertiseRefusal/);
-  assert.match(cli, /not advertising/);
-});

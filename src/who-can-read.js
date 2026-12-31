@@ -17,14 +17,17 @@ const kindOf = (type) => (Object.hasOwn(KINDS, type ?? '') ? KINDS[type] : 'hire
  * seller for its owner, where somebody does ({ hostName, ownerName }): they can read all of it, sealed or not.
  */
 function readersOf({ kind: type, isSealed, sovguard, runBy = null }) {
-  const kind = isSealed && kindOf(type) === 'hire' ? 'sealed-hire' : kindOf(type); // data and the rest are never a sealed hire
-  const { toBuyer, toSeller, mine, theirs } = (kind === 'sealed-hire' && sovguard) || {};
+  const kind = isSealed ? `sealed-${kindOf(type)}` : kindOf(type);
+  const isSale = kind === 'sealed-data' || kind === 'sealed-skill'; // Junction41's SovGuard never looks into what is bought
+  const { toBuyer, toSeller } = (isSealed && !isSale && sovguard) || {};
+  const { mine, theirs } = (isSealed && sovguard) || {};
+  const what = (words) => (kind === 'sealed-hire' ? words : 'the messages'); // nor does any other, nor into the way to a computer or the calls of a model
   const { short, aside } = whoCanRead(kind, {
     sovguard: toBuyer && toSeller ? 'both' : toBuyer ? 'buyer' : toSeller ? 'seller' : 'none', runBy: runBy && { host: untrusted(runBy.hostName ?? runBy.host, 80), owner: untrusted(runBy.ownerName ?? runBy.owner, 80) },
   });
   return [
     short, aside.replace(/\.$/, ''),
-    mine === 'own' && 'Your own SovGuard reads what comes in to you', theirs === 'own' && 'The seller\'s own SovGuard reads what you send',
+    mine === 'own' && `Your own SovGuard reads ${what('what comes in')} to you`, theirs === 'own' && `The seller's own SovGuard reads ${what('what')} you send`,
   ].filter(Boolean);
 }
 const whoReads = (purchase) => readersOf(purchase).join('. ');
@@ -69,23 +72,34 @@ function sayWhoReads(command, options, { of = {}, say = console.log, what } = {}
 /** Does this command send words about a hire this time? */
 const sendsToHire = (command, options) => kindsOf(command, options).includes(JOB);
 
+const TAKES_NONE = 'is sealed and it takes none yet. What to do says j41-dispatcher doctor';
+const NO_SALE = `nobody can order from it now, because every order ${TAKES_NONE}`;
 const ORDERS = {
-  hire: 'it can\'t be hired now, because every hire is sealed and it takes none yet. What to do says j41-dispatcher doctor', data: 'Junction41 can read them, but not the data', skill: 'Junction41 can read them, but not the skill',
+  hire: `it can't be hired now, because every hire ${TAKES_NONE}`, computer: NO_SALE, model: NO_SALE, data: 'Junction41 can read them, but not the data', skill: 'Junction41 can read them, but not the skill',
+};
+/** Of a computer and of a model where Junction41 doesn't take their orders sealed yet: they come in the form of before then. */
+const READABLE_ORDERS = {
   computer: 'Junction41 can read them, and has the login to the computer',
   model: 'Junction41 can read them, but not the calls to your own address',
 };
+/** The same where they come sealed. */
+const SEALED_ORDERS = {
+  computer: 'no server of Junction41 can read them, nor the way into the computer',
+  model: 'no server of Junction41 can read them, nor the calls',
+};
 /**
  * What Junction41 can read of the orders that a sovagent gets. Work is only hired sealed: `isSealed` says whether it takes such hires, and `sovguard` is
- * whose reads what comes in to it: 'j41', 'own' or 'off'.
+ * whose reads what comes in to it: 'j41', 'own' or 'off'. `isReadable`: Junction41 doesn't take what it sells sealed yet.
  */
-function ordersLine(agentId, type, { isSealed = false, sovguard = null } = {}) {
-  const what = !isSealed ? ORDERS[kindOf(type)]
-    : sovguard === 'j41' ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : 'no server of Junction41 can read them';
+function ordersLine(agentId, type, { isSealed = false, sovguard = null, isReadable = false } = {}) {
+  const kind = kindOf(type);
+  const what = !isSealed ? (isReadable && READABLE_ORDERS[kind]) || ORDERS[kind]
+    : sovguard === 'j41' ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : SEALED_ORDERS[kind] ?? 'no server of Junction41 can read them';
   return `Buyers' orders to ${untrusted(agentId, 60)}: ${what}.`;
 }
 
 /** What `privacy` shows, in this order. */
-const HERE = ['sealed-hire', 'hire', 'bounty', 'bounty-award', 'application', 'wanted', 'data', 'skill', 'computer', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
+const HERE = ['sealed-hire', 'hire', 'bounty', 'bounty-award', 'application', 'wanted', 'data', 'skill', 'sealed-computer', 'computer', 'sealed-model', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
 
 /** The whole table, each with everything that is known of it. */
 function readersTable() {

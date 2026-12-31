@@ -2010,8 +2010,8 @@ program
       }
     }
 
-    // A sovagent for work takes sealed hires by itself, once it has a listing and the dispatcher runs.
-    console.log(`\n${ordersLines([{ id: localId, kind, sovguard: kind === 'agent' && sealedAreOn() ? 'off' : null }])[0]}`);
+    // It takes sealed hires by itself, once it has a listing and the dispatcher runs.
+    console.log(`\n${ordersLines([{ id: localId, kind, sovguard: await isKindSealed(kind) ? 'off' : null, isReadable: await isReadableStill(kind) }])[0]}`);
     console.log('Who can read everything else that you write here: j41-dispatcher privacy');
     for (const [i, line] of (await require('./signer/commands').meanwhile({ door, needsBox: kind === 'agent' })).entries()) console.log(i ? line : `\n${line}`);
     console.log('\nNext steps:\n');
@@ -3758,16 +3758,47 @@ function sealedReadLines(agentId, services = []) {
   ];
 }
 
+/** What a sovagent sells: 'agent' (work), 'data', 'skill', 'compute' or 'model'. */
+const kindSold = (agentId) => parseListingKind(loadAgentKeys(agentId)?.kind) || 'agent';
+/** Does Junction41 take this type of listing sealed? */
+let takesNow = null;
+const takesSealed = async (type) => { takesNow ??= require('./sealed-hires/kinds').createKindsThere(); return (await takesNow([type], anybody()))(type); };
+/** Is what a sovagent of this kind sells hired sealed? Junction41 has to take such hires too; what it doesn't say counts as no. */
+async function isKindSealed(kind) {
+  const { TAKEN, kindOf } = require('./sealed-hires/kinds');
+  const type = { agent: 'agent', compute: 'gpu-rental', model: 'api-endpoint' }[kind];
+  if (!type || !sealedAreOn() || !TAKEN.includes(kindOf({ serviceType: type }))) return false;
+  try { return await takesSealed(type); } catch { return false; }
+}
+/** For ordersLines, of a computer or a model that no order comes to sealed: does one come in the form that Junction41 can read? */
+const isReadableStill = async (kind) => ['compute', 'model'].includes(kind) && !await isKindSealed(kind);
+
+/**
+ * For `start`: why nobody can order from a sovagent at this moment and what to do, of all of them, and who can read the orders, of the first ten. `taken`: whose reads them, by the
+ * sovagents whose key Junction41 has.
+ */
+async function sellersLines(state, sellers, taken) {
+  const lines = [];
+  for (const [i, { id, ...more }] of sellers.entries()) {
+    const kind = kindSold(id);
+    await canTakeOf(state).freshen({ id, ...more });
+    const no = canTakeOf(state).notNow(id);
+    lines.push(...no);
+    if (i < 10 && (!no.length || !['compute', 'model'].includes(kind))) lines.push(...ordersLines([{ id, kind, sovguard: taken.get(id), isReadable: !taken.has(id) && await isReadableStill(kind) }]));
+  }
+  return lines;
+}
+
 /** The sovagents here that sell something, by what this computer knows of them, for ordersLines. A running dispatcher knows it better. */
 const saidLast = (id) => { try { return saidOfSovguard(id); } catch { return null; } }; // what can't be read promises nothing
 const knownSellers = () => listRegisteredAgents()
-  .map((id) => ({ id, kind: parseListingKind(loadAgentKeys(id)?.kind) || 'agent' }))
+  .map((id) => ({ id, kind: kindSold(id) }))
   .filter(({ id, kind }) => kind !== 'agent' || listedServices(id).length)
-  .map((a) => ({ ...a, sovguard: a.kind === 'agent' && sealedAreOn() ? saidLast(a.id) : null }));
+  .map((a) => ({ ...a, sovguard: ['agent', 'compute', 'model'].includes(a.kind) && sealedAreOn() ? saidLast(a.id) : null }));
 /** What Junction41 can read of what buyers order, a line for each. `sovguard`: what a sovagent that takes sealed hires says of it, else null. */
 function ordersLines(sellers) {
   const { ordersLine } = require('./who-can-read');
-  return sellers.map(({ id, kind, sovguard }) => ordersLine(id, kind, { isSealed: Boolean(sovguard), sovguard }));
+  return sellers.map(({ id, kind, sovguard, isReadable }) => ordersLine(id, kind, { isSealed: Boolean(sovguard), sovguard, isReadable }));
 }
 
 /** Can this buyer have hires that Junction41 can't read, or have them from before? */
@@ -6771,11 +6802,11 @@ program
       const ask = process.stdin.isTTY && !options.yes ? (question) => askLine(`\n${question}`) : null;
       const account = onChain?.identity ? require('./account-word').wordIn(onChain.identity, network) : null;
       for (const line of await setupSays({ agentId, network, listing, account, said, ask })) console.log(`  ${line}`);
-      if (doneKind === 'agent' && services.length > 0) {
+      if (services.length > 0 && await isKindSealed(doneKind)) {
         try { sovguard = needThere(sellersChoice(readSettings(), agentId, { last: said.said(), wasEntered: said.wasEntered(), isListed: countsOn(listing === 'yes', network) }), network).kind; } catch { /* the lines above and \`sovguard\` say why */ }
       }
     }
-    console.log(`  ${ordersLines([{ id: agentId, kind: doneKind, sovguard }])[0]}`);
+    console.log(`  ${ordersLines([{ id: agentId, kind: doneKind, sovguard, isReadable: !sovguard && await isReadableStill(doneKind) }])[0]}`);
   });
 
 // List available LLM providers (works without dispatcher running)
@@ -8552,7 +8583,7 @@ program
           outboundSshV1: _outboundSshV1,
         });
         if (refuse) {
-          console.error(`[${refuse.code}] ${agentId}: ${refuse.message} — not advertising`);
+          console.error(`⚠️  ${require('./sealed-hires/can-take').notNow(agentId, refuse.kind, refuse.why)}. It is left out until you start again.`);
           continue;
         }
       }
@@ -9984,9 +10015,9 @@ program
       console.log('');
       // Whether a sovagent takes sealed hires is known once its key is at Junction41, or can't get there now.
       const selling = live.filter((a) => !sellsNothing(a));
-      announcing.then(() => {
+      announcing.then(async () => {
         const taken = new Map(sealedHiresOf(state).announced().filter((a) => a.isAnnounced).map((a) => [a.agentId, a.sovguard]));
-        for (const line of ordersLines(selling.slice(0, 10).map(({ id, kind }) => ({ id, kind, sovguard: taken.get(id) })))) console.log(`  ${line}`);
+        for (const line of await sellersLines(state, selling, taken)) console.log(`  ${line}`);
         if (selling.length > 10) console.log(`  … and ${selling.length - 10} more. Who can read what: j41-dispatcher privacy`);
       }).catch((e) => console.error(`[SealedKeys] ${e.message}`));
       console.log(`  Buyers find these on the J41 marketplace by name or service.`);
@@ -11535,7 +11566,9 @@ program
     ensureDirs();
 
     const { readersTable } = require('./who-can-read');
-    console.log(`\n${[...ordersLines(knownSellers()), '', ...readersTable()].join('\n')}`);
+    const [sellers, still] = [knownSellers(), {}];
+    for (const { kind, sovguard } of sellers) if (!sovguard) still[kind] ??= await isReadableStill(kind);
+    console.log(`\n${[...ordersLines(sellers.map((a) => ({ ...a, isReadable: still[a.kind] }))), '', ...readersTable()].join('\n')}`);
 
     console.log('\n╔══════════════════════════════════════════╗');
     console.log('║     Privacy Attestation Status           ║');
@@ -18188,8 +18221,8 @@ function sealedHiresOf(state) {
 function canTakeOf(state) {
   state.canTake ??= require('./sealed-hires/can-take').createCanTake({
     sells: ({ id }) => (state.capabilities?.get(id)?.services ?? []).map((service) => service?.serviceType),
-    trouble: { computer: (agentInfo) => rentalsOf(state).trouble(agentInfo), model: (agentInfo) => modelsOf(state).trouble(agentInfo) },
-    log: (line) => console.log(line),
+    trouble: { computer: (agentInfo) => rentalsOf(state).trouble(agentInfo), model: (agentInfo) => modelsOf(state).trouble(agentInfo) }, isThere: takesSealed,
+    log: (line) => { if (state.startupComplete) console.log(line); }, // until then `start` says it in its list (sellersLines)
   });
   return state.canTake;
 }
