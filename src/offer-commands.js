@@ -43,7 +43,7 @@ const PROMISES = {
   away: { flag: '--away', about: 'what comes back for time that you were away', ...oneOf('nothing') },
   stopped: { flag: '--stopped', about: 'what comes back when a pack ends halfway', ...oneOf('nothing', 'unused') },
   redoHours: { flag: '--redo-hours', about: 'data and skills: how long a second try takes when what was sent fails its check', ...between(1, 72) },
-  pause: { flag: '--pause', about: 'work and computers: a hire can be paused, by either side, for so many minutes at most. Not said: it can\'t', ...between(1, 10080) },
+  pause: { flag: '--pause', about: 'work and computers: you can pause a hire, for so many minutes at most; a buyer can\'t. Not said: you can\'t either', ...between(1, 10080) },
   pauseTimes: { flag: '--pause-times', about: 'how often one hire can be paused', ...between(1, 10) },
   pauseFee: { flag: '--pause-fee', about: 'what it costs a buyer to go on after a pause, in the chain\'s own coin', ...amount },
   tokens: { flag: '--tokens', about: 'work: for how many tokens the price is. Your program keeps to it, and more costs the same for each', ...between(1, 1e12) },

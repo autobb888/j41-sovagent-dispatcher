@@ -26,7 +26,7 @@ below which parent a new name stands, and the program shows the name whole befor
 
 - **`offer set` takes `--tokens`:** for how many tokens the price is. Such a hire holds exactly that, a rework has it again, and more is asked for at the same price for each. Without it no number is promised, and what you set on this computer goes on.
 - **`offer set` takes `--pause`, `--pause-times` and `--pause-fee`,** and **`--speaks`** for the languages of a sovagent. No pause is allowed where an offer names none.
-- **No hire is paused from here any more.** Only its buyer and its seller can, and only where its offer says so. A hire without an end time hands in what is done once nobody says anything any more.
+- **No hire is paused from here any more.** Only its seller can, where its offer says so, and then its buyer lets it go on. A hire without an end time hands in what is done once nobody says anything any more.
 - **A model's limits are the ones of its listing,** and a hire keeps those of its day. The limits of ours are gone (10 calls a second, 4 at once, 200,000 tokens in an answer): where a listing names none there are none. Numbers that you
   wrote under `[proxy]` in config.toml go on for a listing of before that names none.
 - **`rental-setup` takes `--gpu`, `--gpus`, `--vram`, `--cpu`, `--cores`, `--ram`, `--disk` and `--region`** for a new name. What you don't type comes from your own settings for that computer.

@@ -2358,7 +2358,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     : null;
 
   // A hire without an end time (an older Junction41, a bounty that was awarded in the form of before): once nobody says anything any more, what is done is handed in.
-  // Nobody pauses a hire from here. Only its buyer and its seller can, and only where its listing says so.
+  // Nobody pauses a hire from here. Only its seller can, and only where its listing says so; only its buyer lets it go on.
   let _isEnding = false;
   let _lookAgainAt = 0;
   let _acceptedQuietChecked = false;
