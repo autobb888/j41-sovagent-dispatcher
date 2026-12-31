@@ -70,7 +70,8 @@ function sayWhoReads(command, options, { of = {}, say = console.log, what } = {}
 const sendsToHire = (command, options) => kindsOf(command, options).includes(JOB);
 
 const ORDERS = {
-  hire: 'it can\'t be hired now, because every hire is sealed and it takes none yet. What to do says j41-dispatcher doctor', data: 'Junction41 can read them, but not the data', computer: 'Junction41 can read them, and has the login to the computer',
+  hire: 'it can\'t be hired now, because every hire is sealed and it takes none yet. What to do says j41-dispatcher doctor', data: 'Junction41 can read them, but not the data', skill: 'Junction41 can read them, but not the skill',
+  computer: 'Junction41 can read them, and has the login to the computer',
   model: 'Junction41 can read them, but not the calls to your own address',
 };
 /**

@@ -70,7 +70,7 @@ test('a command that takes words is in the table of who can read them, or it say
   assert.deepEqual(Object.keys(WRITES).filter((name) => !commands.includes(name) && !commands.includes(name.split(' ')[0])), []);
 });
 
-const WORD = 'zwetschge';
+const WORD = 'zwetschgen';
 const ENV = { WORD, NODE_OPTIONS: `--require ${path.join(__dirname, 'fixtures', 'tell-sent.js')}` };
 /** The program printed who can read it, and then the words went. */
 function isFirst(name, kind, { stdout, stderr = '', said = stdout }, { at = said, what = 'it', more = {} } = {}) {
@@ -178,7 +178,7 @@ test('the menu says it for a bounty before its question', async (t) => {
 test('a name and a profile that go up with a registration', async (t) => {
   const rig = await onboardingRig(t, { isQuick: true, env: () => ({ ...ENV, J41_PLATFORM_SIGNER: '' }) });
   rig.j41.status = 'registered';
-  const profile = ['--profile-name', 'n', '--profile-description', WORD, '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd'];
+  const profile = ['--profile-name', 'Newbie', '--profile-description', WORD, '--service-name', 'Reviews', '--service-price', '1', '--service-description', 'd'];
   const go = async (name, ...args) => {
     const r = rig.start(name, ...args);
     await r.done;

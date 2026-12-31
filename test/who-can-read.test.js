@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { READERS_KINDS, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
+const { LISTING_KINDS } = require('../src/listing-kind');
 const { HERE, ofJob, ordersLine, readersOf, readersTable, writingLine } = require('../src/who-can-read');
 
 /** What nobody writes with this program: an order for a pack, words about a review for the seller alone, a hire on the website, and the hire out of a bounty of before. */
@@ -45,7 +46,8 @@ test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of 
 
 test('the orders of a sovagent: never "can\'t" where Junction41 can', () => {
   for (const type of ['agent', undefined]) assert.equal(ordersLine('x', type), 'Buyers\' orders to x: it can\'t be hired now, because every hire is sealed and it takes none yet. What to do says j41-dispatcher doctor.');
-  for (const [type, kind] of [['data', 'data'], ['compute', 'computer'], ['model', 'model']]) {
+  for (const type of LISTING_KINDS) assert.doesNotMatch(ordersLine('x', type), /undefined/, type);
+  for (const [type, kind] of [['data', 'data'], ['compute', 'computer'], ['model', 'model'], ['skill', 'skill']]) {
     assert.equal(whoCanRead(kind).junction41, 'yes');
     assert.match(ordersLine('x', type), /^Buyers' orders to x: Junction41 can read them/, kind);
   }
@@ -71,6 +73,8 @@ test('privacy: a line for each sovagent that sells, by what it sells and what it
   has('buys', 'agent');
   has('rows', 'data');
   has('gpu', 'compute');
+  has('calls', 'model');
+  has('folder', 'skill');
   const run = () => {
     const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'cli.js'), 'privacy'], { env: { PATH: process.env.PATH, HOME: home }, encoding: 'utf8', timeout: 60_000 });
     assert.equal(r.status, 0, r.stderr);
@@ -78,7 +82,7 @@ test('privacy: a line for each sovagent that sells, by what it sells and what it
   };
   fs.writeFileSync(path.join(base, 'agents', 'seals', 'sovguard-said.json'), JSON.stringify({ said: 'off' }));
   const said = run();
-  for (const line of ['Buyers\' orders to seals: no server of Junction41 can read them.\n', 'Buyers\' orders to reads: it can\'t be hired now, ', 'Buyers\' orders to rows: Junction41 can read them, but not the data.', 'Buyers\' orders to gpu: Junction41 can read them, and has the login to the computer.']) assert.ok(said.includes(line), said);
+  for (const line of ['Buyers\' orders to seals: no server of Junction41 can read them.\n', 'Buyers\' orders to reads: it can\'t be hired now, ', 'Buyers\' orders to rows: Junction41 can read them, but not the data.', 'Buyers\' orders to folder: Junction41 can read them, but not the skill.', 'Buyers\' orders to calls: Junction41 can read them, but not the calls to your own address.', 'Buyers\' orders to gpu: Junction41 can read them, and has the login to the computer.']) assert.ok(said.includes(line), said);
   assert.doesNotMatch(said, /orders to buys/);
   assert.ok(said.includes(whoCanRead('sealed-hire').short) && said.includes('Payments are on the public chain'), said);
 });
