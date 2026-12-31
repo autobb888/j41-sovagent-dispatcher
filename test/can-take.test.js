@@ -17,7 +17,7 @@ const { test } = require('node:test');
 const { READS } = require('../src/app-id');
 const { registerProvider } = require('../src/providers');
 const { getAgentSession, pollForJobs } = require('../src/cli.js');
-const { createCanTake } = require('../src/sealed-hires/can-take');
+const { WHY, createCanTake, notNow } = require('../src/sealed-hires/can-take');
 const { createModels } = require('../src/sealed-hires/models');
 const { createRentals } = require('../src/sealed-hires/rentals');
 const { newAgent } = require('../src/signer/session');
@@ -39,6 +39,30 @@ test('a word stands there while its kind is sold and can be given, by the last l
   its.computer = Promise.reject(new Error('broken'));
   await can.freshen({ id: 'new' }).catch(() => assert.fail('it never throws'));
   assert.deepEqual(can.words('new'), []);
+});
+
+test('why nobody can order now is one sentence with what to do, said once until it changes', async () => {
+  let its = null;
+  const lines = [];
+  const can = createCanTake({ sells: () => ['api-endpoint'], trouble: { model: () => its }, log: (line) => lines.push(line) });
+  const look = async (code) => { its = code; await can.freshen({ id: 'm' }); await new Promise(setImmediate); };
+  for (const code of [null, 'MODEL_AWAY', 'MODEL_AWAY', 'MODEL_NO_ADDRESS', null]) await look(code);
+  assert.deepEqual(lines, [
+    '[Sealed hire] Nobody can order its model from m now. The model behind it doesn\'t answer. Look whether its program runs. Once it answers, orders come again by themselves',
+    '[Sealed hire] Nobody can order its model from m now. Buyers call the model at an address of this dispatcher, and it has none on the internet. Give it one: j41-dispatcher tunnel-setup m --help',
+    '[Sealed hire] Its model can be ordered from m again',
+  ]);
+  assert.deepEqual(can.notNow('m'), []);
+  await look('MODEL_NOT_SET');
+  assert.equal(can.notNow('m').length, 1);
+  // Every code that the parts give has a sentence, and names a command that is there.
+  const commands = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
+  for (const [code, [why, todo]] of Object.entries(WHY)) {
+    assert.doesNotMatch(notNow('m', 'model', code), /undefined|<sovagent>|[A-Z]{3,}_/, code);
+    assert.ok(!why.endsWith('.') && !todo.endsWith('.'), code);
+    for (const [, name] of todo.matchAll(/j41-dispatcher ([a-z-]+)/g)) assert.match(commands, new RegExp(`\\.command\\('${name}[ ']`), name);
+  }
+  assert.match(notNow('m', 'computer', 'SOMETHING_NEW'), /SOMETHING_NEW.*j41-dispatcher doctor/);
 });
 
 test('a model can be called where its door is set, has an address of its own, and the model answers', async (t) => {
