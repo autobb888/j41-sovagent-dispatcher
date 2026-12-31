@@ -55,7 +55,7 @@ const { jobsOfPoll, createTurns } = require('./job-pages');
 const { complainWith, promisedLine, promisedOf } = require('./promised-work');
 const { reviewUntil, reviewLine } = require('./review-window');
 const { deliveredOf, noteOffer, offeredOf, readReworks } = require('./rework-cycles');
-const { APP } = require('./app-id');
+const { APP, READS } = require('./app-id');
 const { markOf, marked: withMark, markOrNotSaid, runnerLines, warningFields, warningsAt } = require('./warning-mark');
 const { ofJob, sayWhoReads, sendsToHire } = require('./who-can-read');
 const { createNotices } = require('./seller-notices');
@@ -829,7 +829,7 @@ const ownSovagents = () => require('./hosting/commands').onlyOwn(listRegisteredA
  * An SDK session for a sovagent, on the network that this dispatcher is set to, also without a key. `keys` as `loadAgentKeys` gave them, or one of a
  * running dispatcher's agents: its key handle, and the names that were set on it since. Leave out what isn't known yet.
  */
-const sessionOf = ({ key, identity, iAddress }) => require('./signer/session').newAgent(key, { apiUrl: J41_API_URL, identityName: identity, iAddress, network: J41_NETWORK });
+const sessionOf = ({ key, identity, iAddress }, more = {}) => require('./signer/session').newAgent(key, { apiUrl: J41_API_URL, identityName: identity, iAddress, network: J41_NETWORK, ...more });
 /** A client of nobody's, for what Junction41 says to everybody. */
 const anybody = () => { const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js'); return new J41Client({ app: APP, apiUrl: J41_API_URL }); };
 
@@ -9256,6 +9256,7 @@ program
                 return jobClient.getJob(jobId);
               },
               mayOpen: (job) => mayOpenModelSession(state, a, job),
+              cameEarly: (jobId) => { sealedHiresOf(state).heard(a, 'job.updated', jobId, { sealed: true }).catch(() => {}); }, // the poll comes to it soon as well
               getIdentityKeys: async (id) => {
                 const session = await getAgentSession(state, a);
                 const jobClient = session._client || session.client;
@@ -11888,14 +11889,16 @@ async function runHireabilityDoctor(agentId, options) {
   return anyBlocked ? 1 : 0;
 }
 
-/** Does this session still say what its sovagent reads? That changes when its owner names a wallet for helpers, or takes it away (helpers/setting.js). */
-const saysTheSame = ({ client }, key) => !key?.reads || !Array.isArray(client?.reads) || String(client.reads) === String(key.reads());
+/** What a sovagent of the running program reads now: its own words, and those for what it can give at this moment (sealed-hires/can-take.js). */
+const readsNow = (state, { id, key }) => [...(key?.reads?.() ?? READS), ...canTakeOf(state).words(id)];
+/** Does this session still say that? It changes when its owner names a wallet for helpers, or takes it away (helpers/setting.js), and when its computer or its model comes or goes. */
+const saysTheSame = (state, { client }, agentInfo) => !Array.isArray(client?.reads) || String(client.reads) === String(readsNow(state, agentInfo));
 
 async function getAgentSession(state, agentInfo) {
   if (process.env.NODE_ENV === 'test' && state._testAgentSession) return state._testAgentSession;
 
   const cached = state.agentSessions.get(agentInfo.id);
-  if (cached && (Date.now() - cached.authedAt) < SESSION_TTL_MS && saysTheSame(cached.agent, agentInfo.key)) {
+  if (cached && (Date.now() - cached.authedAt) < SESSION_TTL_MS && saysTheSame(state, cached.agent, agentInfo)) {
     return cached.agent;
   }
 
@@ -11916,7 +11919,7 @@ async function getAgentSession(state, agentInfo) {
     throw e;
   }
 
-  const agent = sessionOf(agentInfo);
+  const agent = sessionOf(agentInfo, { reads: readsNow(state, agentInfo) });
   try {
     await agent.authenticate();
   } catch (e) {
@@ -17871,7 +17874,7 @@ function jobOwnsModelWindow(job) {
 
 /** Opens the window of a paid model hire, if its buyer signed it. */
 async function ensureModelSession(state, agentInfo, job) {
-  if (!jobOwnsModelWindow(job) || !job || !job.id) return;
+  if (!jobOwnsModelWindow(job) || !job || !job.id || job.sealed) return; // a sealed hire opens its own (sealed-hires/model-way.js)
   if (job.status !== 'in_progress' && job.status !== 'paused') return;
   const allowUnpriced = process.env.J41_ALLOW_UNPRICED_JOBS === '1';
   if (!jobPaymentReady(job, { allowUnpriced })) return;
@@ -17910,10 +17913,11 @@ async function closeOwnedModelSession(state, agentInfo, jobId, statuses) {
 }
 
 async function tombstoneResolvedModelSessions(agentInfo, client) {
-  const { listOpenSessionJobIds, closeSession, sellerOwnsJob, jobOwnsModelWindow: owns } = require('./session-allowance');
+  const { listOpenSessionJobIds, closeSession, readSession, sellerOwnsJob, jobOwnsModelWindow: owns } = require('./session-allowance');
   let ids = [];
   try { ids = listOpenSessionJobIds(agentInfo.id); } catch { return; }
   for (const jobId of ids) {
+    if (readSession(agentInfo.id, jobId)?.sealed) continue; // a sealed hire closes its own
     let job;
     try { job = await client.getJob(jobId); } catch { continue; }
     if (!job || (job.status !== 'resolved' && job.status !== 'resolved_rejected')) continue;
@@ -18165,20 +18169,18 @@ function sealedHiresOf(state) {
     const { areOn } = require('./sealed-hires/announce');
     const { createDataWay } = require('./sealed-hires/data-way');
     const { createComputerWay } = require('./sealed-hires/computer-way');
-    const { createRentals } = require('./sealed-hires/rentals');
-    const rentals = createRentals({
-      state, settings: loadDispatcherConfig, clientOf: (agentInfo) => agentClientProxy(state, agentInfo), agentCfgOf: (agentInfo) => loadAgentConfig(agentInfo.id),
-      refused: (agentInfo, job, e) => skipRefusedRentalStart(state, job, agentInfo, agentClientProxy(state, agentInfo), e),
-    });
+    const { createModelWay } = require('./sealed-hires/model-way');
+    const rentals = rentalsOf(state);
     state.sealedHires = createSealedService({
       sovagents: () => state.agents, agentDir: (id) => path.join(AGENTS_DIR, id), keystore, network: IS_MAINNET ? 'verus' : J41_NETWORK,
       clientOf: (agentInfo) => agentClientProxy(state, agentInfo), chain: () => chainSourceOf(state), checks: () => hireChecksOf(state),
       rules: (agentInfo, job, line, kind) => sealedHireRules(state, agentInfo, job, line, kind),
       hasRoom: (agentInfo) => !setAside.fullForNewHires(state, MAX_AGENTS) && !guestIsFull(state, agentInfo) && hasMemoryHeadroom(os.freemem(), SIZING_DEFAULTS.perContainerMemBytes),
-      mayExtend: (hire, { amount }) => {
+      mayExtend: (agentInfo, hire, { amount }) => {
         const cfg = loadConfig();
         if (cfg.extensionAutoApprove === false) return 'no';
         if (hire.kind === 'computer') return rentals.mayExtend(hire.jobId, amount); // how busy this computer is says nothing of one that runs already
+        if (hire.kind === 'model') return modelsOf(state).known(agentInfo.id) ? 'later' : 'yes'; // nor of a model
         const { queueEmpty, slotsOpen, cpuOk, memOk } = roomForMore(state, cfg);
         return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
       },
@@ -18186,7 +18188,7 @@ function sealedHiresOf(state) {
       keepPayer: (agentInfo, { jobId, who, amount, line, offer }) => keepBuyer(DISPATCHER_DIR, { id: jobId, buyerVerusId: who, amount, hire: { text: line }, terms: { text: offer } }),
       keepSeller: (jobId, o) => keepSeller(DISPATCHER_DIR, jobId, o), sellersIn: DISPATCHER_DIR,
       needsContracts: (agentInfo) => Boolean(state.contractRuntimes?.has(agentInfo.id)),
-      ways: { data: createDataWay({ sales: () => datasetSalesOf(state), complained: (agentInfo, job) => tellSaleDispute(state, agentInfo, job) }), computer: createComputerWay(rentals) },
+      ways: { data: createDataWay({ sales: () => datasetSalesOf(state), complained: (agentInfo, job) => tellSaleDispute(state, agentInfo, job) }), computer: createComputerWay(rentals), model: createModelWay(modelsOf(state)) },
       checkPayment: (agentInfo, job, hire) => paymentLookOf(state).atStart(agentInfo, job, { ...hire, isData: false }),
       onFailed: (agentInfo, { jobId, code, job, seller }) => {
         const { amount, currency, who, to } = require('./sealed-hires/disputes').paidForFailed({ seller, job });
@@ -18203,6 +18205,30 @@ function sealedHiresOf(state) {
     });
   }
   return state.sealedHires;
+}
+
+/** Which sealed orders the sovagents here can keep at this moment, for what they say to Junction41. */
+function canTakeOf(state) {
+  state.canTake ??= require('./sealed-hires/can-take').createCanTake({
+    sells: ({ id }) => (state.capabilities?.get(id)?.services ?? []).map((service) => service?.serviceType),
+    trouble: { computer: (agentInfo) => rentalsOf(state).trouble(agentInfo), model: (agentInfo) => modelsOf(state).trouble(agentInfo) },
+  });
+  return state.canTake;
+}
+
+/** The computers that are rented out here, as the sealed hires of computers see them. */
+function rentalsOf(state) {
+  state.rentals ??= require('./sealed-hires/rentals').createRentals({
+    state, settings: loadDispatcherConfig, clientOf: (agentInfo) => agentClientProxy(state, agentInfo), agentCfgOf: (agentInfo) => loadAgentConfig(agentInfo.id),
+    refused: (agentInfo, job, e) => skipRefusedRentalStart(state, job, agentInfo, agentClientProxy(state, agentInfo), e),
+  });
+  return state.rentals;
+}
+
+/** The models whose calls are sold here, as the door for them has them. */
+function modelsOf(state) {
+  state.models ??= require('./sealed-hires/models').createModels({ doorOf: (id) => state.proxyContext?.agentConfigs?.get(id) ?? null });
+  return state.models;
 }
 
 /** The sovagents here that hire others for their hires (src/helpers): what they may, and what comes of it. */
@@ -18509,6 +18535,7 @@ async function pollForJobs(state) {
     try {
       console.log(`[Poll] Checking ${agentInfo.id} (${agentInfo.identity || agentInfo.address})`);
 
+      await canTakeOf(state).freshen(agentInfo);
       const agent = await getAgentSession(state, agentInfo);
 
       const { jobs: listed, meta, troubles } = await jobsOfPoll(agent.client, { most: Number(process.env.J41_MAX_JOBS_PER_POLL || 200) });

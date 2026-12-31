@@ -21,15 +21,21 @@ const codeIn = (e) => e?.code ?? /^[A-Z][A-Z0-9_]{2,59}\b/.exec(e?.message ?? ''
 function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), refused = async () => null, edge = {} }) {
   const rentals = require('../rental-worker');
 
-  /** How many computers this sovagent could give now, and buyers could reach. Throws where one is missing for more than a moment. */
+  /** Where the computers of this sovagent come from. Throws where buyers couldn't reach one, or couldn't come in with a key. */
+  function sourceOf(agentInfo, cfg) {
+    const its = rentals.resolveRentalProvider(cfg, agentInfo.id);
+    assertProviderCanSsh(its.provider);
+    assertTakesBuyersKey(its.provider);
+    if (!state.outboundSshV1) assertRentalHostPublic(agentInfo.id, cfg);
+    const trouble = its.provider.trouble?.();
+    if (trouble) throw trouble;
+    return its;
+  }
+
+  /** How many computers this sovagent could give now. Throws where one is missing for more than a moment. */
   async function count(agentInfo) {
     const cfg = settings();
-    const { provider, providerName } = rentals.resolveRentalProvider(cfg, agentInfo.id);
-    assertProviderCanSsh(provider);
-    assertTakesBuyersKey(provider);
-    if (!state.outboundSshV1) assertRentalHostPublic(agentInfo.id, cfg);
-    const trouble = provider.trouble?.();
-    if (trouble) throw trouble;
+    const { provider, providerName } = sourceOf(agentInfo, cfg);
     const controller = await rentals.ensureComputeController(state, cfg);
     if (controller.getLeases().some((l) => l.providerName === providerName && l.state !== 'released' && !provider.capabilities.isElastic)) return 0;
     let left = Number(cfg.compute.max_usd_per_hour) - controller.committedUsdPerHour();
@@ -37,6 +43,10 @@ function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), ref
   }
 
   return {
+    /** Why this sovagent could give nobody a computer now, whether one is free or not: a code, or null. */
+    trouble(agentInfo) {
+      try { sourceOf(agentInfo, settings()); return null; } catch (e) { return codeIn(e) ?? 'COMPUTER_UNREADY'; }
+    },
     async free(agentInfo) {
       try { return await count(agentInfo); } catch (e) { throw new HireError('HIRE_COMPUTER_UNREADY', { why: codeIn(e), laterMs: 60_000, ...(codeIn(e) === 'RENTAL_PASSWORD_ONLY' && { sentence: PASSWORD_ONLY }) }); }
     },

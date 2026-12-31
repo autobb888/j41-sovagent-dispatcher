@@ -25,10 +25,9 @@
  */
 const { HelperError } = require('../helpers/errors');
 const { HireError } = require('./errors');
+const { tellUsage } = require('./usage');
 
 const need = (id) => { if (typeof id !== 'string' || !/^[\x21-\x7e]{1,150}$/.test(id)) throw new HireError('HIRE_VALUE', { field: 'id' }); return id; };
-
-const COUNTS = ['promptTokens', 'completionTokens', 'totalTokens', 'llmCalls'];
 
 function createDesk({ hire, steps, client, round, kick, gone, helpers = null }) {
   const { currency } = hire.facts();
@@ -67,21 +66,8 @@ function createDesk({ hire, steps, client, round, kick, gone, helpers = null }) 
     end: ({ why }) => take(`end-${round()}`, { what: 'end', words: why ? { kind: 'end_reason', text: why } : null }),
     /** The worker ended without having been told to: { code, refused, isModelAway }. Started again if there is work left, three times at most; else when there is some. */
     gone,
-    /**
-     * Counts only, all from the start of the hire: { promptTokens, completionTokens, totalTokens, llmCalls }. The model isn't named to
-     * Junction41. That one adds up what it gets, so it gets what is new since the last time, and never the same twice.
-     */
-    async usage(all) {
-      let more = null;
-      await hire.change((kept) => {
-        const was = kept.usage ?? {};
-        const is = Object.fromEntries(COUNTS.map((k) => [k, Math.max(was[k] ?? 0, all[k])]));
-        more = Object.fromEntries(COUNTS.map((k) => [k, is[k] - (was[k] ?? 0)]));
-        kept.usage = is;
-      });
-      if (COUNTS.every((k) => more[k] === 0)) return;
-      await client().request('POST', `/v1/jobs/${hire.jobId}/token-usage`, more).catch(() => {}); // the signed attestation has all of them
-    },
+    /** Counts only, all from the start of the hire. The signed attestation has all of them, so one that gets lost is no harm. */
+    usage: (all) => tellUsage(client, hire, all),
   };
 }
 

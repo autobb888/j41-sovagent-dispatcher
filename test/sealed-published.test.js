@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { READS_ORDERS } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { READS } = require('../src/app-id');
+const { WORDS } = require('../src/sealed-hires/can-take');
 const { TAKEN, createKindsThere } = require('../src/sealed-hires/kinds');
 const { createPublished } = require('../src/sealed-hires/published');
 const { textAdditions } = require('../src/onchain-listing');
@@ -178,7 +179,8 @@ test('Junction41 doesn\'t say what it takes: nothing counts just now, and nobody
 });
 
 test('the words of this program are those of the kinds that it takes', () => {
-  assert.deepEqual(READS.filter((word) => Object.values(READS_ORDERS).includes(word)), TAKEN.filter((kind) => kind !== 'work').map((kind) => READS_ORDERS[kind]));
+  const said = [...READS, ...WORDS].filter((word) => Object.values(READS_ORDERS).includes(word)); // WORDS: only while a computer or a model is there
+  assert.deepEqual(said.sort(), TAKEN.filter((kind) => kind !== 'work').map((kind) => READS_ORDERS[kind]).sort());
 });
 
 test('whom it takes hires from is asked for each order at the node alone, and both have to say it', async () => {

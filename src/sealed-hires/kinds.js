@@ -9,7 +9,7 @@
 const { orderKindOf } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { serviceTypeOf } = require('../onchain-listing');
 
-const TAKEN = Object.freeze(['work', 'computer']);
+const TAKEN = Object.freeze(['work', 'computer', 'model']);
 /** So often it is asked for a kind that wasn't there the last time. */
 const ASK_AGAIN_MS = 60_000;
 

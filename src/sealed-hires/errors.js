@@ -127,6 +127,9 @@ const SENTENCES = {
   HIRE_COMPUTER_WAITS: 'It is paid, and the computer can\'t be started yet. It is tried again',
   HIRE_COMPUTER_NOT_STARTED: 'The computer didn\'t start. The buyer was told, and it is tried again. Look at the lines before this one, and at: j41-dispatcher doctor',
   HIRE_COMPUTER_NO_MORE: 'The buyer paid for more time, and it couldn\'t be added: the computer\'s time was over already, or the payment buys no whole period. If the buyer opens a dispute, you can give the money back there: j41-dispatcher respond-dispute',
+  HIRE_MODEL_NO_PRICE: 'This listing names no model with a price, so no order for it is taken. Say what a call costs: j41-dispatcher api-setup --help',
+  HIRE_MODEL_UNREADY: 'Nobody could call this sovagent\'s model now, so its orders wait. What is missing: j41-dispatcher doctor',
+  HIRE_MODEL_BOOK: 'What this hire has used can\'t be read, so its calls are refused. Its file is in the sovagent\'s folder sessions. Bring it back from a backup, or give the money back in a dispute: j41-dispatcher respond-dispute',
   HIRE_NO_JAILBOX: 'A sealed hire has no JailBox: all that goes through a JailBox passes Junction41 readable. The buyer can send files in the hire',
   // Messages
   HIRE_ID_USED: 'This number was used for another message of this hire. Nothing was sent',

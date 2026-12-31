@@ -59,7 +59,7 @@ const ASKS = /extension|budget/;
  * @param {(agentInfo: object, job: object, line: object, kind: string) => Promise<object|null>} o.rules - today's rules for a hire of this kind (kinds.js)
  * @param {Record<string, (agentInfo: object) => Function>} [o.ways] - for each kind but work that is taken here: what is done with its hires (seller.js)
  * @param {(agentInfo: object) => boolean} o.hasRoom
- * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
+ * @param {(agentInfo: object, hire: object, o: {amount: string}) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<object>} o.startWork - see desk.js
  * @param {() => Promise<void>} [o.clearOld] - ends the workers that a killed dispatcher left; nothing is done for a hire before
  * @param {(agentInfo: object, o: object) => void} [o.keepPayer]
@@ -114,7 +114,7 @@ function createSealedService({
     const seller = createSeller({
       helpers: helpersOf(id),
       sealed, book, bounties: createBountyNotes(dir, { now }), announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line, kind) => rules(agentInfo, job, line, kind), ways: Object.fromEntries(Object.entries(ways).map(([kind, of]) => [kind, of(agentInfo)])), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
-      hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
+      hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend: (...o) => mayExtend(agentInfo, ...o), startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
     return { agentInfo, sealed, sign, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), followed: new Set(), isMarked: false, markAt: 0, troubles: new Set(), tried: { due: null, until: 0 } };
