@@ -15,6 +15,7 @@ const { networkCurrency } = require('./wallet.js');
 const { completionText, settleTokenCounts } = require('./proxy-settle');
 const { jobPaymentReady } = require('./job-payment');
 const { LIMITS, startingForm, refusedField, isAboutName } = require('./executors/model-call');
+const { answers, callOf } = require('./proxy-answers');
 const { learnedOf, remember } = require('./model-learned');
 const {
   assertSessionJobId,
@@ -29,6 +30,7 @@ const {
   sessionHttpStatus,
   sessionErrorBody,
   remainingHeader,
+  readSession,
 } = require('./session-allowance');
 
 /**
@@ -533,8 +535,58 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
 
   const jobIdRaw = parsedBody.j41JobId;
   delete parsedBody.j41JobId;
+  const call = callOf(req.headers['idempotency-key'], { agentId, buyer: record.buyerVerusId, jobId: jobIdRaw, body });
+  if (call === undefined) { endSessionError(res, null, 'CALL_ID_FORM', {}); return; }
+  const what = { cfg, requestId, key, agentId, record, config, parsedBody, jobIdRaw, body, call };
+  if (!call) { await serveCall(req, res, what); return; }
+  for (let before = answers.of(call); before; before = answers.of(call)) {
+    if (before.isOther) { endSessionError(res, null, 'CALL_ID_USED', {}); return; }
+    const answer = before.answer ?? await answerOfRunning(res, before.running, { isStreaming: parsedBody.stream === true, requestId });
+    if (res.destroyed) return;
+    if (answer) {
+      if (!res.headersSent) res.writeHead(answer.status, answer.headers);
+      res.end(answer.body);
+      return;
+    }
+    if (res.headersSent) { // the lines that say "wait" are out already, so it can't become a call of its own
+      res.end(`data: ${JSON.stringify({ error: 'The same call that ran before failed, and cost nothing. Ask again.' })}\n\n`);
+      return;
+    }
+  }
+  const end = answers.begin(call);
+  try { await serveCall(req, res, { ...what, end }); } finally { end(null); }
+}
+
+const waitHead = (requestId) => ({
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-cache, no-transform',
+  'X-Accel-Buffering': 'no',
+  'X-J41-Request-Id': requestId,
+  'X-J41-Session': requestId,
+});
+/** Lines that keep a stream open until something is there. Gives what ends them. */
+function keepOpen(res) {
+  res.write(': j41-wait\n\n');
+  const timer = setInterval(() => { if (!res.writableEnded) res.write(': j41-wait\n\n'); }, 10000);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
+/** The answer of the same call that runs already, or null where it fails. */
+async function answerOfRunning(res, running, { isStreaming, requestId }) {
+  if (!isStreaming) return running;
+  res.writeHead(200, waitHead(requestId));
+  const stopWait = keepOpen(res);
+  try { return await running; } finally { stopWait(); }
+}
+
+/** One call, from its limits to its cost. `call`: its name, where it has one, and `end` keeps its answer for whoever asks for the same one again (proxy-answers.js). */
+async function serveCall(req, res, { cfg, requestId, key, agentId, record, config, parsedBody, jobIdRaw, body, call = null, end = () => {} }) {
   const model = parsedBody.model || '';
   const isStreaming = parsedBody.stream === true;
+  // A hire that Junction41 can't read: what it bought, at which prices and limits, stands with its seller. Junction41 isn't asked about it, and hears of no call.
+  const sealed = readSession(agentId, assertSessionJobId(jobIdRaw).jobId ?? '')?.sealed ?? null;
+  const modelPricing = sealed?.models ?? config.modelPricing ?? [];
   // Buyer CLI chat sends no limit. NVIDIA reasoning NIMs (Flash, Kimi)
   // then think until the 60s proxy abort → HTTP 504, meter never runs.
   // Labour sets a bound; the proxy must too. A limit of the buyer's, under either name, is unchanged.
@@ -549,14 +601,14 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     res.end(JSON.stringify({ error: 'n must be 1: one completion per request' }));
     return;
   }
-  const limits = config.limitsOf?.(jobIdRaw) ?? limitsHeld({ said: config.rateLimits, isOffer: config.isOffer, proxy: cfg.proxy });
+  const limits = sealed ? limitsHeld({ said: sealed.limits, isOffer: sealed.isOffer, proxy: cfg.proxy }) : config.limitsOf?.(jobIdRaw) ?? limitsHeld({ said: config.rateLimits, isOffer: config.isOffer, proxy: cfg.proxy });
   boundForwardedOutput(parsedBody, limits.tokensPerAnswer);
 
   // Reject unpriced models up front. calculateCost returns 0 for unknown models, which would
   // let requests through for free — the seller explicitly declared which models they serve by
   // pricing them, so anything not in that list is an unsupported model.
   // Alias rewrite happens AFTER this check so old grants (Pro) stay priced; Flash is upstream-only.
-  const priced = (config.modelPricing || []).map(p => p.model);
+  const priced = modelPricing.map(p => p.model);
   if (!priced.includes(model)) {
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
@@ -650,11 +702,16 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   const jobId = jobIdCheck.jobId;
   let job;
   try {
-    if (typeof config.getJob !== 'function') throw new Error('no getJob');
-    job = await config.getJob(jobId);
+    if (!sealed && typeof config.getJob !== 'function') throw new Error('no getJob');
+    job = sealed ? { status: 'in_progress', sellerVerusId: config.iAddress ?? config.identity, buyerVerusId: sealed.buyer } : await config.getJob(jobId);
     if (!job || typeof job !== 'object') throw new Error('no job');
   } catch {
     endSessionError(res, releaseOnce, 'SESSION_PLATFORM_UNAVAILABLE', { jobId });
+    return;
+  }
+  if (job.sealed) { // its seller's program hasn't opened it yet, and only that knows what was ordered and paid
+    config.cameEarly?.(jobId);
+    endSessionError(res, releaseOnce, 'SESSION_NOT_OPEN', { jobId, status: job.status });
     return;
   }
   const sellerOk = await partiesMatch({
@@ -678,7 +735,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     return;
   }
   const estimate = estimateCostSats({
-    modelPricing: config.modelPricing || [],
+    modelPricing,
     model,
     inputTokens: estimatedInput,
     outputTokens: reserveOutput,
@@ -687,12 +744,12 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     endSessionError(res, releaseOnce, 'SESSION_UNPRICED', { jobId, status: job.status });
     return;
   }
-  const amount = jobAmountSats(job.amount);
+  const amount = sealed ? { ok: true, sats: null } : jobAmountSats(job.amount); // what a sealed one paid stands in its file, and is read there with what it spent
   if (!amount.ok) {
     endSessionError(res, releaseOnce, 'SESSION_NOT_OPEN', { jobId, status: job.status });
     return;
   }
-  const wouldOpen = ['in_progress', 'paused'].includes(job.status) && jobPaymentReady(job);
+  const wouldOpen = !sealed && ['in_progress', 'paused'].includes(job.status) && jobPaymentReady(job);
   if (wouldOpen && config.mayOpen && !(await config.mayOpen(job))) {
     endSessionError(res, releaseOnce, 'SESSION_NOT_OPEN', { jobId, status: job.status });
     return;
@@ -703,13 +760,14 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
     status: job.status,
     jobAmountSats: amount.sats,
     estimatedCostSats: estimate.sats,
-    paymentReady: jobPaymentReady(job),
+    paymentReady: !sealed && jobPaymentReady(job),
+    call,
   });
   if (!creditCheck.ok) {
     endSessionError(res, releaseOnce, creditCheck.code, { jobId, status: job.status });
     return;
   }
-  const reservedSats = estimate.sats;
+  const { reservedSats, isCounted = false } = creditCheck; // counted by an earlier run of this program: its answer was lost with that, and costs nothing now
   const jobAmountHeld = amount.sats;
   const sessionRemaining = () => remainingHeader(creditCheck.remainingSats);
 
@@ -806,22 +864,10 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
   let isSent = false;
   // Cloudflare drops a silent origin around 100s. Kimi often sends no headers
   // until after that. A streaming buyer can take SSE comments while we wait, for their turn too.
-  let waitTimer = null;
-  const stopWait = () => { if (waitTimer) { clearInterval(waitTimer); waitTimer = null; } };
+  let stopWait = () => {};
   if (isStreaming && !res.headersSent) {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      'X-Accel-Buffering': 'no',
-      'X-J41-Request-Id': requestId,
-      'X-J41-Session': requestId,
-      ...modelHead(parsedBody.model),
-    });
-    res.write(': j41-wait\n\n');
-    waitTimer = setInterval(() => {
-      if (!res.writableEnded) res.write(': j41-wait\n\n');
-    }, 10000);
-    if (typeof waitTimer.unref === 'function') waitTimer.unref();
+    res.writeHead(200, { ...waitHead(requestId), ...modelHead(parsedBody.model) });
+    stopWait = keepOpen(res);
   }
   res.once('close', () => { stopWait(); if (!isSent) giveBack(); });
   const inTurn = nvidiaIntegrateHost(config) ? (go) => withUpstreamGate(agentId, go) : (go) => go();
@@ -891,6 +937,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       res.writeHead(timedOut ? 504 : 502, { 'Content-Type': 'application/json', 'X-J41-Request-Id': requestId });
       res.end(JSON.stringify({ error: errText }));
     }
+    end(null);
     if (timedOut) {
       // Do not RST NVIDIA — drain so the next chat is not queued behind a zombie.
       const drainCap = Number(process.env.J41_PROXY_DRAIN_CAP_MS || 120000);
@@ -928,6 +975,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
       }
 
       let fullResponse = '';
+      const chunks = []; // the same as it came, for whoever asks for this call again
       let deducted = false;
 
       // ONE settle policy for the streaming response, shared by BOTH terminal
@@ -1010,22 +1058,26 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         }
 
         const actual = estimateCostSats({
-          modelPricing: config.modelPricing || [],
+          modelPricing,
           model,
           inputTokens: inputTok,
           outputTokens: outputTok,
         });
+        const isAnswered = proxyRes.statusCode >= 200 && proxyRes.statusCode < 300;
         const spent = settleSession({
           agentId,
           jobId,
           estimatedCostSats: reservedSats,
-          actualSats: actual.ok ? actual.sats : 0,
+          actualSats: actual.ok && !isCounted ? actual.sats : 0,
           jobAmountSats: jobAmountHeld,
+          call: isAnswered && !aborted ? call : null,
+          used: isAnswered && !isCounted ? { input: inputTok, output: outputTok } : null,
         });
-        recordUsage(agentId, key, inputTok, outputTok);
+        end(isAnswered && !aborted ? { status: proxyRes.statusCode, headers: { ...waitHead(requestId), ...modelHead(parsedBody.model) }, body: Buffer.concat(chunks) } : null);
+        if (!isCounted) recordUsage(agentId, key, inputTok, outputTok);
         noteTokens(agentId, record.buyerVerusId, inputTok + outputTok);
         releaseOnce();
-        const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
+        const costVrsc = (actual.ok && !isCounted ? actual.sats : 0) / 1e8;
         const left = spent.remainingSats == null ? '—' : (spent.remainingSats / 1e8).toFixed(4);
         console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} ${networkCurrency(cfg.platform.network)}, remaining ${left}`);
       };
@@ -1034,6 +1086,7 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         for await (const chunk of upstreamRes.body) {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           fullResponse += buf.toString();
+          if (call) chunks.push(buf);
           if (!res.writableEnded) res.write(buf);
         }
         if (!res.writableEnded) res.end();
@@ -1107,19 +1160,22 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
         }
 
         const actual = estimateCostSats({
-          modelPricing: config.modelPricing || [],
+          modelPricing,
           model,
           inputTokens: inputTok,
           outputTokens: outputTok,
         });
+        const isAnswered = proxyRes.statusCode >= 200 && proxyRes.statusCode < 300;
         const settled = settleSession({
           agentId,
           jobId,
           estimatedCostSats: reservedSats,
-          actualSats: actual.ok ? actual.sats : 0,
+          actualSats: actual.ok && !isCounted ? actual.sats : 0,
           jobAmountSats: jobAmountHeld,
+          call: isAnswered ? call : null,
+          used: isAnswered && !isCounted ? { input: inputTok, output: outputTok } : null,
         });
-        recordUsage(agentId, key, inputTok, outputTok);
+        if (!isCounted) recordUsage(agentId, key, inputTok, outputTok);
         noteTokens(agentId, record.buyerVerusId, inputTok + outputTok);
         releaseOnce();
 
@@ -1130,10 +1186,11 @@ async function handleProxyRequest(req, res, agentConfigs, body) {
 
         Object.assign(j41Headers, modelHead(modelNamedIn(responseBody), parsedBody.model));
         const safeHeaders = filterHeaders(proxyRes.headers);
+        end(isAnswered ? { status: proxyRes.statusCode, headers: { ...safeHeaders, ...j41Headers }, body: responseBody } : null);
         res.writeHead(proxyRes.statusCode, { ...safeHeaders, ...j41Headers });
         res.end(responseBody);
 
-        const costVrsc = (actual.ok ? actual.sats : 0) / 1e8;
+        const costVrsc = (actual.ok && !isCounted ? actual.sats : 0) / 1e8;
         const left = settled.remainingSats == null ? '—' : (settled.remainingSats / 1e8).toFixed(4);
         console.log(`[PROXY] ${agentId} ${model} ${inputTok}+${outputTok} tok, cost ${costVrsc.toFixed(6)} ${networkCurrency(cfg.platform.network)}, remaining ${left}`);
     }

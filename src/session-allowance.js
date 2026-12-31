@@ -6,8 +6,13 @@ const os = require('os');
 const { satsOf } = require('./dataset-price');
 const { formatVrsc } = require('./wallet');
 const { acquireFileLockSync, releaseFileLock } = require('./file-lock');
+const { KEEP_MS } = require('./proxy-answers');
 
 const JOB_ID_RE = /^[0-9a-f-]{36}$/i;
+/** This run of the program. A call that an earlier one counted has lost its words (proxy-answers.js). */
+const RUN = require('crypto').randomBytes(8).toString('hex');
+/** Most calls of one hire whose names are kept. */
+const CALLS_MAX = 200;
 const TOMBSTONE_STATUSES = new Set(['completed', 'cancelled', 'resolved', 'resolved_rejected']);
 const OPEN_STATUSES = new Set(['in_progress', 'paused', 'rework']);
 
@@ -204,6 +209,7 @@ function closeSession({ agentId, jobId, now } = {}) {
     if (cur.error) return { ok: false, code: cur.error };
     const base = cur.session || freshSession(jobId, now);
     const next = {
+      ...base,
       jobId,
       openedAt: base.openedAt || (now || new Date().toISOString()),
       spentSats: Number.isInteger(base.spentSats) ? base.spentSats : 0,
@@ -215,9 +221,37 @@ function closeSession({ agentId, jobId, now } = {}) {
   });
 }
 
+/**
+ * What a hire that Junction41 can't read has bought (sealed-hires/model-way.js): { buyer, paidSats, isOpen, models, limits, isOffer }, with the prices and limits of the day it was
+ * ordered. The door of the model goes by this alone. A file that is over stays so. `isKnown`: it was there before, so where it is gone nothing is written, or what was spent
+ * would be there once more.
+ */
+function setSealed({ agentId, jobId, sealed, isKnown = false, now } = {}) {
+  const agent = assertAgentId(agentId);
+  if (!agent.ok) return agent;
+  const id = assertSessionJobId(jobId);
+  if (!id.ok) return id;
+  return withSessionLock(agentId, () => {
+    const cur = readSessionRaw(agentId, jobId);
+    if (cur.error || (cur.missing && isKnown)) return { ok: false, code: 'SESSION_STATE_MISSING' };
+    const session = { ...(cur.session || freshSession(jobId, now)), sealed };
+    if (JSON.stringify(session) !== JSON.stringify(cur.session)) writeSession(agentId, jobId, session);
+    return { ok: true, session };
+  });
+}
+
+/** The call with this name, if it was counted: by an earlier run of this program, whose answer is gone. `isOther`: that one asked something else. */
+function countedCall(session, call) {
+  const its = call && (session.calls || []).find((one) => one.id === call.id && Date.now() - one.at < KEEP_MS);
+  if (!its) return null;
+  return its.body === call.body ? (its.run === RUN ? null : its) : { isOther: true };
+}
+
 function reserveForChat({
-  agentId, jobId, status, jobAmountSats: amountSats, estimatedCostSats, paymentReady, now,
+  agentId, jobId, status: jobStatus, jobAmountSats: jobAmount, estimatedCostSats, paymentReady, now, call = null,
 } = {}) {
+  let status = jobStatus;
+  let amountSats = jobAmount;
   const agent = assertAgentId(agentId);
   if (!agent.ok) return agent;
   const id = assertSessionJobId(jobId);
@@ -241,6 +275,12 @@ function reserveForChat({
         return { ok: false, code: 'SESSION_NOT_OPEN' };
       }
     }
+    if (session.sealed) {
+      amountSats = session.sealed.paidSats;
+      if (session.sealed.isOpen !== true) status = 'rests';
+    }
+    const counted = countedCall(session, call);
+    if (counted?.isOther) return { ok: false, code: 'CALL_ID_USED' };
     const decision = sessionReserveDecision({
       jobAmountSats: amountSats,
       spentSats: session.spentSats,
@@ -249,6 +289,9 @@ function reserveForChat({
       status,
       closed: session.closed === true,
     });
+    if (counted && (decision.ok || decision.code === 'SESSION_EXHAUSTED')) {
+      return { ok: true, remainingSats: amountSats - session.spentSats - session.reservedSats, reservedSats: 0, isCounted: true, session };
+    }
     if (!decision.ok) return decision;
     const next = {
       ...session,
@@ -266,21 +309,26 @@ function reserveForChat({
   });
 }
 
-function applySpend(session, estimatedCostSats, actualSats, { releaseOnly }) {
+function applySpend(session, estimatedCostSats, actualSats, { releaseOnly, call = null, used = null }) {
   const reserved = Number.isInteger(session.reservedSats) ? session.reservedSats : 0;
   const spent = Number.isInteger(session.spentSats) ? session.spentSats : 0;
   const est = Number.isInteger(estimatedCostSats) && estimatedCostSats > 0 ? estimatedCostSats : 0;
   const actual = !releaseOnly && Number.isInteger(actualSats) && actualSats >= 0 ? actualSats : 0;
+  const before = session.used || { calls: 0, input: 0, output: 0 };
+  const at = Date.now();
   return {
-    jobId: session.jobId,
+    ...session,
     openedAt: session.openedAt || new Date().toISOString(),
     reservedSats: Math.max(0, reserved - est),
     spentSats: releaseOnly ? spent : spent + actual,
     closed: session.closed === true,
+    ...(used && { used: { calls: before.calls + 1, input: before.input + used.input, output: before.output + used.output } }),
+    ...(call && { calls: [...(session.calls || []).filter((one) => one.id !== call.id && at - one.at < KEEP_MS), { id: call.id, body: call.body, at, run: RUN }].slice(-CALLS_MAX) }),
   };
 }
 
-function mutateSpend({ agentId, jobId, estimatedCostSats, actualSats, jobAmountSats: amountSats, releaseOnly }) {
+/** `call`: the call that was answered, by its name (proxy-answers.js). `used`: its tokens, { input, output }. Both only where it was answered. */
+function mutateSpend({ agentId, jobId, estimatedCostSats, actualSats, jobAmountSats: jobAmount, releaseOnly, call, used }) {
   const agent = assertAgentId(agentId);
   if (!agent.ok) return agent;
   const id = assertSessionJobId(jobId);
@@ -300,7 +348,8 @@ function mutateSpend({ agentId, jobId, estimatedCostSats, actualSats, jobAmountS
       return { ok: false, code: cur.error };
     }
     const base = (cur && cur.session) || freshSession(jobId);
-    const next = applySpend(base, estimatedCostSats, actualSats, { releaseOnly });
+    const next = applySpend(base, estimatedCostSats, actualSats, { releaseOnly, call, used });
+    const amountSats = next.sealed ? next.sealed.paidSats : jobAmount;
     next.jobId = jobId;
     if (base.closed === true) next.closed = true;
     writeSession(agentId, jobId, next);
@@ -409,7 +458,7 @@ function remainingHeader(remainingSats) {
 
 function sessionHttpStatus(code) {
   if (code === 'SESSION_EXHAUSTED' || code === 'SESSION_UNPRICED') return 402;
-  if (code === 'SESSION_JOB_ID') return 400;
+  if (code === 'SESSION_JOB_ID' || code === 'CALL_ID_FORM') return 400;
   if (code === 'SESSION_PLATFORM_UNAVAILABLE' || code === 'SESSION_LOCK_BUSY') return 503;
   return 409;
 }
@@ -436,6 +485,10 @@ function sessionErrorBody({ code, status, jobId } = {}) {
     body.message = 'The session file is busy. Retry the call.';
   } else if (code === 'SESSION_PLATFORM_UNAVAILABLE') {
     body.message = 'The job could not be read. Nothing was reserved.';
+  } else if (code === 'CALL_ID_USED') {
+    body.message = 'This Idempotency-Key was used for another call. Give each call one of its own.';
+  } else if (code === 'CALL_ID_FORM') {
+    body.message = 'An Idempotency-Key is 1 to 200 characters, without spaces.';
   }
   return body;
 }
@@ -496,6 +549,7 @@ module.exports = {
   jobAmountSats,
   createSessionIfAbsent,
   closeSession,
+  setSealed,
   reserveForChat,
   settleSession,
   releaseSession,
