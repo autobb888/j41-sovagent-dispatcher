@@ -22,6 +22,8 @@ const ID = /^[\x21-\x7e]{1,200}$/;
 /** Something is wrong on this computer, and not on the way to Junction41 or there. */
 const isOurs = (e) => e?.name === 'SealedHireError' || (e?.name === 'HireError' && e.code !== 'HIRE_PAGE_WRONG' && e.code !== 'NO_CONNECTION') || Boolean(e?.syscall);
 const isChat = (frame) => parseHireFrame(frame).header.kind === 'chat';
+/** What was sold goes with its step (`ready`), and Junction41 has it only then. */
+const goesWithStep = (h, frame) => h.kind === 'data' && h.role === 'seller' && parseHireFrame(frame).header.kind === 'delivery';
 
 /** Throws for words that no message holds, before anything of them is kept or goes. */
 function needFit(kind, text, about) { if (!isFit(kind, text, about)) throw new HireError('HIRE_MESSAGE_TOO_LONG'); }
@@ -34,11 +36,8 @@ function createSender(h) {
     return s && { id, kind: s.kind, hash: s.hash, commit: s.commit, no: s.no, sent: s.no !== null, code: s.code };
   }
 
-  /**
-   * Seals a message and sends it with all that waits before it. The same `id` again is the same message, whatever happened in
-   * between. Throws when it can never go; `sent: false` says that it is kept and goes later.
-   */
-  async function say({ id, kind, text, about, files, waitMs = 5000 }) {
+  /** Seals a message and keeps it with what waits to be sent. The same `id` again is the same message, whatever happened in between. */
+  async function keep({ id, kind, text, about, files }) {
     if (!ID.test(String(id))) throw new HireError('HIRE_VALUE', { field: 'id' });
     if (typeof text === 'string') needFit(kind, text, about);
     const { manifest: _, ...rest } = about ?? {}; // a list of files gets another hash when it has to be sealed again
@@ -54,10 +53,26 @@ function createSender(h) {
       notes.said[id] = { what, kind, hash, commit, no: null, code: null, at: h.now() };
       forgetOldSaid(notes);
     });
+  }
+
+  /** The same, and it is sent with all that waits before it. Throws when it can never go; `sent: false` says that it is kept and goes later. */
+  async function say({ waitMs = 5000, ...message }) {
+    await keep(message);
     const { code: why, laterMs = null } = await flush({ waitMs });
-    const now = await said(id);
+    const now = await said(message.id);
     if (now.code) throw new HireError(now.code);
     return now.sent ? now : { ...now, code: 'HIRE_NOT_SENT_YET', why, laterMs };
+  }
+
+  /**
+   * For the message with what was sold, which goes with the seller's signature under it and never by itself: seals and keeps it as `say` does, and gives
+   * { hash, frame }. `frame` is null once Junction41 has it.
+   */
+  async function ready(message) {
+    await keep(message);
+    const { said: all, frames } = await h.folder.notes();
+    const { hash } = all[message.id];
+    return { hash, frame: frames.unsent.find((f) => hireFrameHash(f) === hash) ?? null };
   }
 
   /** Seals these and all that waits once more, in their order and in one change, so that none overtakes another. `lost`: hashes that nobody has any more. */
@@ -162,15 +177,16 @@ function createSender(h) {
       }
       for (;;) {
         const unsent = (await h.folder.notes()).frames?.unsent ?? [];
-        const next = unsent.find((f) => !(state.isPaused && isChat(f)));
-        if (!next) return { code: unsent.length ? 'SESSION_PAUSED' : null };
+        const mine = unsent.filter((f) => !goesWithStep(h, f));
+        const next = mine.find((f) => !(state.isPaused && isChat(f)));
+        if (!next) return { code: mine.length ? 'SESSION_PAUSED' : null };
         const stopped = await sendOne(next, state, notice);
         if (stopped) return stopped;
       }
     } finally { letGo(); }
   }
 
-  return { say, said, flush, close };
+  return { say, said, ready, sealAgain: () => sealAgain([], []), flush, close };
 }
 
 module.exports = { createSender, isOurs, needFit };

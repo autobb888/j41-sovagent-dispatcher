@@ -12,6 +12,11 @@ function isSealedSale(job) {
   return Boolean(job && typeof job === 'object' && job.sale && typeof job.sale === 'object');
 }
 
+/** One of these whose order is sealed as well: Junction41 doesn't know what was ordered, and what it says of the sale is only how far it is (sealed-hires/data-way.js). */
+function isSealedOrder(job) {
+  return isSealedSale(job) && Boolean(job.sealed) && typeof job.sealed === 'object';
+}
+
 /**
  * The buyer of a sealed dataset has paid, and has the data. Junction41 completes the sale after the 7 days to complain:
  * one that it lists just before that was said long ago.
@@ -35,4 +40,4 @@ function jobPaymentReady(job, { allowUnpriced = false } = {}) {
   return false;
 }
 
-module.exports = { jobPaymentReady, isDatasetJob, isSealedSale, isPaidSale };
+module.exports = { jobPaymentReady, isDatasetJob, isSealedSale, isSealedOrder, isPaidSale };

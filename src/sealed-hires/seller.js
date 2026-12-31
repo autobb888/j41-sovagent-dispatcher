@@ -87,7 +87,8 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  *     over    nothing more comes in it
  *     came    (hire, message): a message of the buyer's
  *     no      (code, job): null, or a call that says no to this job, whose order can never be taken, and gives { reason }. Else Junction41 gets the word 'other'
- *   `tools`: `answer(hire)` sends the yes to the order, for a kind that needs nothing with it; `say(hire, text)`; `kick(jobId)`; `stage(jobId, stage)` for the lists
+ *   `tools`: `answer(hire)` sends the yes to the order, for a kind that needs nothing with it, and `noteTaken(hire)` is for one whose yes goes another way: called before it goes;
+ *   `say(hire, text)`; `kick(jobId)`; `again(jobId, ms)`: it is looked at again then; `stage(jobId, stage)` for the lists
  * @param {(job: object, hire: {buyer: string, price: string, orderedAt: number} | {buyer: string, part: object}) => Promise<{ok: boolean, code?: string, message?: string, isQuiet?: boolean, part?: object}>} o.checkPayment -
  *   before the work begins: is the hire paid, by the Verus node? With `part`: is that, which came on top of it? (work-payment-check.js)
  * @param {() => boolean} o.hasRoom - may one more worker start now?
@@ -156,6 +157,7 @@ function createSeller({
 
     const listing = line.to === me.iAddress ? await published.listing(line.service, { termsHash: line.termsHash }) : null;
     const kind = listing ? kindOf(listing.entry) : 'work';
+    if (!Object.hasOwn(ways, kind)) throw new HireError('HIRE_KIND_NOT_HERE');
     const guard = announcer.choice(); // throws where a person has to choose first, or where Junction41's can't be asked
     checkOrder(job, { me: me.iAddress, listing, kind, sovguard: announcer.sovguard(), isOursRefused: refusesOurs(), now: Math.floor(now() / 1000) });
     if ((guard.kind === 'j41') !== (line.sovguardToSeller === 'j41')) throw new HireError('HIRE_ORDER_SOVGUARD'); // chosen anew, and the key doesn't say it yet
@@ -199,17 +201,20 @@ function createSeller({
     emit('job.declined', { jobId: s.jobId, agentId: me.id, code, reason, sealed: true });
   }
 
-  /** The accept: signed once, and the same bytes each time it goes. Before that this order counts as taken. */
-  async function answer(s, hire) {
-    const { from, amount, currency, ts } = hire.facts();
+  /** Before the yes goes: this order counts as taken, and who pays it is known here for a refund. */
+  async function noteTaken(s, hire) {
+    const { from, amount, ts } = hire.facts();
     const { offer } = hire.kept();
     await book.taken({ ref: s.ref, ts, jobId: s.jobId });
     notePayer({ jobId: s.jobId, who: from, amount, line: hire.line, ...(offer && { offer }) });
-    if (!hire.kept().signature) {
-      const signature = await sign(hire.answer().text);
-      await hire.change((kept) => { kept.signature ??= signature; });
-    }
-    try { await client().acceptSealedHire(s.jobId, hire.answer()); } catch (e) {
+  }
+
+  /** The accept: signed once, and the same bytes each time it goes. */
+  async function answer(s, hire) {
+    const { amount, currency } = hire.facts();
+    await noteTaken(s, hire);
+    const accept = await hire.signedAnswer(sign);
+    try { await client().acceptSealedHire(s.jobId, accept); } catch (e) {
       if (codeOf(e) !== 'ACCEPT_EXISTS') throw e;
       await whoseAnswer(s, hire, await sealed.junction41().job(s.jobId));
       return;
@@ -484,8 +489,10 @@ function createSeller({
   const theirs = Object.fromEntries(Object.entries(others).map(([kind, make]) => [kind, make({
     me, sealed, announcer, published, client, sign, now, log, emit,
     answer: (hire) => answer(byJobId(hire.jobId), hire),
+    noteTaken: (hire) => noteTaken(byJobId(hire.jobId), hire),
     say: (hire, text) => { const s = byJobId(hire.jobId); if (s) say(s, text); },
     kick: (jobId) => { const s = byJobId(jobId); if (s) kick(s); },
+    again: (jobId, ms) => { const s = byJobId(jobId); if (s) s.payAt = now() + ms; },
     stage: (jobId, stage) => { const s = byJobId(jobId); if (s) s.stage = stage; },
   })]));
   /** For another kind the hire and its job are all that its part of the program gets. */
@@ -601,7 +608,7 @@ function createSeller({
             await hire.change((kept) => { kept.ownersAnswer = isOwners ? { action, reworkCost: signed?.reworkCost ?? null } : null; });
           }
           if (event === 'rework_accepted' && !isMine) await hire.change((kept) => { kept.reworkAccepted = { no, amount: yesIn(text) }; });
-          if (s && !isMine && event === 'dispute_opened') { say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}   Junction41 can't read this hire; to show single lines of it: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
+          if (s && !isMine && event === 'dispute_opened') { if (hire.kind === 'work') say(s, `the buyer opened a dispute. Answer it: j41-dispatcher respond-dispute ${s.jobId} --agent ${me.id}   Junction41 can't read this hire; to show single lines of it: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`); emit('job.disputed', { jobId: s.jobId, agentId: me.id, sealed: true }); }
           if (s && !isMine && event === 'line_shown') say(s, `the buyer showed a line of this hire in its dispute. Junction41 can read that one now. Read it, and show your own: j41-dispatcher dispute show ${s.jobId} --agent ${me.id}`);
           if (s) kick(s);
         },

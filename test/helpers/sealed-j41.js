@@ -15,6 +15,7 @@ const { checkFrameSignature, hireFrameHash, jobRef, parseHireFrame, parseHireLin
 
 const { createBountyRoutes } = require('./sealed-j41-bounties');
 const { createBuyerRoutes } = require('./sealed-j41-buyer');
+const { createSales } = require('./sealed-j41-sales');
 const { createShownRoutes } = require('./sealed-j41-shown');
 const { createSteps } = require('./sealed-j41-steps');
 const work = require('./promised-work');
@@ -66,6 +67,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const steps = createSteps({ No, add, now, checkSigned, shownOf: shown.view });
   const histories = new Map(); // of identities that changed; the others have the one that is in `identities`
   const buyers = createBuyerRoutes({ No, add, now, checkSigned, identities: steps.identities, histories });
+  const sales = createSales({ No, now, checkSigned, takeFrame: (...a) => takeFrame(...a) });
   const bounties = createBountyRoutes({ No, now, checkSigned, identities: steps.identities, readsOf, jobs, addJob: (o) => api.addJob(o) });
 
   /** takeFrame of the backend. */
@@ -99,7 +101,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       id: job.id, jobHash: job.ref, status: job.status, buyerVerusId: job.buyer, sellerVerusId: job.seller, bountyId: job.bountyId ?? null, ...(job.runBy && { runBy: job.runBy }), ...(job.terms && { terms: job.terms }), description: '', createdAt: job.at, declined: job.declined ? { ...job.declined, message: `The seller said no: ${job.declined.reason}.`, note: null } : null,
       reviewWindowExpiresAt: job.reviewWindowExpiresAt ?? null, textsRemovedAt: job.removedAt ?? null, timestamps: { delivered: job.deliveredAt ?? null },
       ...(line && {
-        serviceId: 'service-1', serviceType: 'agent', amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
+        serviceId: 'service-1', serviceType: job.sale ? 'dataset' : 'agent', datasetTerms: null, sale: job.sale ?? null, amount: job.amount, currency: job.currency, deadline: line.deadline === null ? null : new Date(line.deadline * 1000).toISOString(),
         ...(job.removedAt ? {} : { hire: { text: job.text, signature: job.signature, form: job.form ?? 'signmessage', amount: Number(line.amount) } }), dataTerms: line.dataTerms,
         payment: {
           address: job.accepted ? line.payTo : null, terms: line.payment, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
@@ -139,7 +141,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     }
     const [, id, rest = ''] = /^\/v1\/jobs\/([0-9a-f-]{36})(\/.*)?$/.exec(p) ?? [];
     const asked = { method, path: p, query: url.searchParams, rest, job: id && partyJob(id, who), who, body, headers, view: (j, isWhole) => view(j, isWhole, who) };
-    const step = shown.route(asked) ?? await steps.route(asked) ?? await buyers.route(asked) ?? await bounties.route(asked);
+    const step = await sales.route(asked) ?? shown.route(asked) ?? await steps.route(asked) ?? await buyers.route(asked) ?? await bounties.route(asked);
     if (step) return step;
     if (!id) throw new No(404, 'NOT_FOUND');
     const job = partyJob(id, who);
@@ -313,7 +315,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       end(status, answer, headers);
     } catch (e) {
       if (!(e instanceof No)) { if (!res.headersSent) end(500, { error: { code: 'INTERNAL_ERROR', message: String(e?.stack ?? e) } }); process.stderr.write(`[stand-in] ${e?.stack}\n`); return; }
-      if (!res.headersSent) end(e.status, { error: { code: e.code, message: e.words } }, e.retryAfter === undefined ? {} : { 'retry-after': String(e.retryAfter) });
+      if (!res.headersSent) end(e.status, { error: { code: e.code, message: e.words, ...e.more } }, e.retryAfter === undefined ? {} : { 'retry-after': String(e.retryAfter) });
     }
   });
   server.keepAliveTimeout = 0; // on a busy machine it ran out just as the next request came
@@ -345,6 +347,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     pay(id, row = null) {
       const job = jobs.get(id);
       if (row) { row.status = 'paid'; job.amount += Number(row.amount); } else if (job.reworkInvoice?.status === 'pending') { job.reworkInvoice.status = 'paid'; work.promised(job, now(), { isPaid: true }); }
+      else if (job.sale) sales.release(job);
       else Object.assign(job, { paid: true, status: 'in_progress' });
     },
     /** The seller's time for the work that they promised after a complaint is over. */
@@ -355,12 +358,17 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       Object.assign(job, { dispute: { by, dispute_cycle: (job.dispute?.dispute_cycle ?? 0) + 1, outcome: work.outcomeAfter(job, now()), rework_accepted: false, ...work.complained(now()), action: 'pending', refund_percent: null, rework_cost: null, reason_signature: signature }, status: 'disputed' });
     },
     /** POST /v1/jobs and what the checks there leave. */
-    addJob({ ref, buyer, seller, order, text = null, signature = null, form = 'signmessage', id = crypto.randomUUID(), bountyId = null }) { // `form`: signdata of a phone
+    addJob({ ref, buyer, seller, order, text = null, signature = null, form = 'signmessage', id = crypto.randomUUID(), bountyId = null, isSale = false }) { // `form`: signdata of a phone
       const line = text && parseHireLine(text);
       const job = { id, ref, buyer, seller, bountyId, order, text, signature, form, line, at: at(), amount: line && Number(line.amount), currency: line?.currency, signedSteps: api.signedSteps, extensions: [], budgets: [], accept: null, accepted: false, status: 'requested', entries: [], last: 0, files: new Map(), removedAt: null };
+      if (isSale || api.salesOf.has(line?.service)) Object.assign(job, { sale: sales.news(), stored: {}, room: {} });
       jobs.set(id, job);
       return job;
     },
+    /** The names of the listings that sell data. */
+    salesOf: new Set(),
+    release: (id) => sales.release(jobs.get(id)),
+    askAgain: (id, codes) => sales.askAgain(jobs.get(id), codes),
     accept(id, accept) { Object.assign(jobs.get(id), { accept, accepted: true, status: 'in_progress' }); },
     event: (id, by, event, text = null, signature = null) => add(jobs.get(id), { by, event, text, signature }),
     close: () => new Promise((done) => { server.closeAllConnections(); server.close(done); }),

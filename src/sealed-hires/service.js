@@ -117,7 +117,7 @@ function createSealedService({
       hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });
-    return { agentInfo, sealed, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), followed: new Set(), isMarked: false, markAt: 0, troubles: new Set(), tried: { due: null, until: 0 } };
+    return { agentInfo, sealed, sign, published, announcer, book, seller, buyer, sovguard, said, known: new Set(sealed.list().map((h) => h.jobId)), followed: new Set(), isMarked: false, markAt: 0, troubles: new Set(), tried: { due: null, until: 0 } };
   }
 
   /**
