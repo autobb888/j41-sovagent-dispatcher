@@ -3,6 +3,7 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { PARENTS, keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const {
   loadBuyerAllowlist, buyerMatchesAllowlist, decideAutoAccept,
@@ -163,6 +164,13 @@ test('readChainSalesStatus unwraps hex objectdata like parseSubDD', () => {
       [key]: [{ [DATA_DESCRIPTOR_KEY]: { objectdata: hexJson, label: key } }],
     },
   }), 'invite');
+});
+
+test('the status of a name below one of the five parents stands there in plain bytes, and is read like every other', () => {
+  const at = keyAddress('listing.status', 'verustest');
+  const under = (word) => ({ identity: { parent: PARENTS[0].verustest, contentmultimap: { [at]: [Buffer.from(word).toString('hex')] } } });
+  for (const word of ['active', 'invite', 'inactive']) assert.deepEqual(inspectChainSalesStatus(under(word), 'verustest'), { status: word, present: true, unparseable: false, unread: false });
+  assert.equal(inspectChainSalesStatus(under('open'), 'verustest').unparseable, true, 'no word that anybody knows');
 });
 
 test('inspectChainSalesStatus distinguishes missing vs unparseable vs unread', () => {

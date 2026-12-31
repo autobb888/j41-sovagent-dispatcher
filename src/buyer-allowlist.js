@@ -77,9 +77,12 @@ function messageFromObjectdata(od) {
   return od;
 }
 
+/** Plain bytes come from the node as hex: so stands every value on a name below one of the five parents. */
+const plainText = (hex) => (/^(?:[0-9a-f]{2})+$/i.test(hex) ? Buffer.from(hex, 'hex').toString('utf8') : hex);
+
 function unwrapStatusValue(entry) {
   if (entry == null) return null;
-  if (typeof entry === 'string') return entry;
+  if (typeof entry === 'string') return plainText(entry);
   if (Array.isArray(entry)) {
     if (entry.length === 0) return null;
     return unwrapStatusValue(entry[entry.length - 1]);
