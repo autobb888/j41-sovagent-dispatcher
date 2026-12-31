@@ -29,6 +29,10 @@ function shouldWriteChainActiveOnActivate(chainStatus) {
   return String(chainStatus || '').trim().toLowerCase() !== 'invite';
 }
 
+const STATUS_UNREADABLE = 'STATUS_UNREADABLE';
+/** What activate says of a sovagent that takes only invited buyers. */
+const staysInvite = (agentId) => `Only buyers on its allowlist can hire it, as its status on the chain says (invite), and that stays so. To let everybody hire it: j41-dispatcher sales-mode ${agentId} open`;
+
 function errInfo(e) {
   return { code: (e && e.code) || 'API_EDIT_FAILED', message: (e && e.message) || String(e) };
 }
@@ -41,7 +45,7 @@ function errInfo(e) {
  * @param {boolean} [p.refresh]      false when the caller refreshes J41 itself (activate's confirm loop, spaced batches)
  * @param {Set<string>|null} [p.onlyNames] activate: bring back only these listings (the ones deactivate paused, review
  *                                   m-9); null = every inactive listing (no record, e.g. paused before this release)
- * @returns {Promise<{txid:string|null, statusWritten:boolean, statusSkip:null|'invite'|'unreadable',
+ * @returns {Promise<{txid:string|null, statusWritten:boolean, statusSkip:null|'invite',
  *   chainChanged:string[], chainSkipped:string[], chainNotInIdentity:string[], leftPaused:string[], apiChanged:string[],
  *   apiErrors:object[], platform:object, refreshed:boolean|null, refreshError?:string}>}  refreshed null = not attempted
  */
@@ -100,10 +104,11 @@ async function runListingPause({
         let writeStatus = true;
         if (!paused) {
           const inspect = inspectChainSalesStatus(identityData);
+          // It may be the word that lets only invited buyers in. Listings that go up beside a status nobody can read take no hire either.
           if (inspect.unread || inspect.unparseable) {
-            writeStatus = false;
-            result.statusSkip = 'unreadable';
-          } else if (!shouldWrite(inspect.status)) {
+            return { ok: false, code: STATUS_UNREADABLE, message: 'the status that this sovagent has on the chain can\'t be read, so nothing was activated. Nothing was changed.' };
+          }
+          if (!shouldWrite(inspect.status)) {
             writeStatus = false;
             result.statusSkip = 'invite';
           }
@@ -208,11 +213,17 @@ function printListingPauseResult(result, { paused, agentId, indent = '   ', log 
  * (a pause, price change or publish) usually clears once that write confirms.
  */
 function writeFailureLines(e, { agentId, command, platformOnly = false } = {}) {
+  if (e?.code === STATUS_UNREADABLE) {
+    const id = agentId || '<agent-id>';
+    return [`Write the status anew first, and then activate it again: j41-dispatcher sales-mode ${id} open   (everybody can hire it), or`,
+      `j41-dispatcher sales-mode ${id} invite   (only buyers on its allowlist)`];
+  }
   const lines = [];
-  const detail = e && e.detail != null ? (typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail)) : '';
+  const isOvertaken = e?.code === 'CHANGED_MEANWHILE'; // that one says itself what to do
+  const detail = !isOvertaken && e && e.detail != null ? (typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail)) : '';
   if (detail) lines.push(`Reason: ${detail.slice(0, 300)}`);
   const text = `${(e && e.code) || ''} ${(e && e.message) || ''} ${detail}`;
-  if (/TX_REJECTED|reject|spent|conflict|missing ?inputs|bad-txns/i.test(text)) {
+  if (!isOvertaken && /TX_REJECTED|reject|spent|conflict|missing ?inputs|bad-txns/i.test(text)) {
     lines.push('If this sovagent has an unconfirmed identity write (a pause, price change or publish in the last few '
       + 'minutes), retry after it confirms.');
   }
@@ -255,6 +266,7 @@ function recordPartialPause(agentDir, e, { agentId, keepServices = false } = {})
 }
 
 module.exports = {
+  staysInvite,
   runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate, writeFailureLines, applyLocalPauseState,
   recordPartialPause,
 };

@@ -3449,7 +3449,7 @@ async function batchActivateScreen(inquirer, activate) {
   const { inspectChainSalesStatus } = require('./buyer-allowlist');
   const {
     runListingPause, printListingPauseResult, shouldWriteChainActiveOnActivate, writeFailureLines, applyLocalPauseState,
-    recordPartialPause,
+    recordPartialPause, staysInvite,
   } = require('./listing-pause');
   const { readPausedNames } = require('./listing-local-state');
   let succeeded = 0;
@@ -3477,7 +3477,7 @@ async function batchActivateScreen(inquirer, activate) {
           shouldWriteChainActiveOnActivate,
         });
         if (activate && result.statusSkip === 'invite') {
-          console.log(`  ${agentId}: on-chain status is invite — left as is (Sales mode → Open is the floodgate)`);
+          console.log(`  ${agentId}: ${staysInvite(agentId)}`);
         }
         const tx = result.txid ? ' tx:' + result.txid.substring(0, 12) + '...' : '';
         if (activate) console.log(`  ✓ ${agentId} (${agentKeys.identity}) — activated${tx}`);

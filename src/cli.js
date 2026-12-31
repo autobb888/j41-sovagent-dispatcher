@@ -226,7 +226,6 @@ const {
   addBuyerAllowlistEntry,
   removeBuyerAllowlistEntry,
   resolveAllowlistEntries,
-  readChainSalesStatus,
   inspectChainSalesStatus,
   hasAllowlistedRequestedSibling,
   isAwarded,
@@ -2757,7 +2756,7 @@ program
       process.exit(1);
     }
 
-    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, staysInvite } = require('./listing-pause');
     const agent = sessionOf(keys);
 
     try {
@@ -2781,11 +2780,7 @@ program
         inspectChainSalesStatus,
         shouldWriteChainActiveOnActivate,
       });
-      if (result.statusSkip === 'invite') {
-        console.log(`   On-chain status is invite — skipping chain write of the status. \`sales-mode open\` is the floodgate.`);
-      } else if (result.statusSkip === 'unreadable') {
-        console.warn(`   Could not read on-chain status — skipping chain write of the status.`);
-      }
+      if (result.statusSkip === 'invite') console.log(`   ${staysInvite(agentId)}`);
 
       // Update local finalize state before the confirm wait, so a pending
       // chain read still records that this command attempted the activate.
@@ -2816,8 +2811,8 @@ program
         }
         const refresh = await refreshListing(agent._client, keys.iAddress || keys.identity);
         Object.assign(result, refresh);
-        console.log(`\n✅ Agent activated`);
-        console.log(`   activated`);
+        if (result.statusWritten) console.log('\n⚠️  Sent. Whether it is active can\'t be said yet.');
+        else console.log(`\n✅ ${options.platformOnly ? 'Live availability is on. On the chain nothing was changed' : 'Agent activated'}\n   activated`);
         await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
         const listingErrors = printListingPauseResult(result, { paused: false, agentId });
         console.log(`\n   Start dispatcher: j41-dispatcher start`);
@@ -2881,7 +2876,7 @@ program
       console.log(`   but an on-chain status that reads inactive still blocks hires until a real on-chain activate.\n`);
     }
 
-    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, recordPartialPause } = require('./listing-pause');
+    const { runListingPause, printListingPauseResult, writeFailureLines, applyLocalPauseState, staysInvite } = require('./listing-pause');
     let succeeded = 0;
     let failed = 0;
     let listingFailures = 0;
@@ -2909,11 +2904,7 @@ program
           inspectChainSalesStatus,
           shouldWriteChainActiveOnActivate,
         });
-        if (result.statusSkip === 'invite') {
-          console.log(`   ${agentId}: on-chain status is invite — skipping chain write of the status. \`sales-mode open\` is the floodgate.`);
-        } else if (result.statusSkip === 'unreadable') {
-          console.warn(`   ${agentId}: could not read on-chain status — skipping chain write of the status.`);
-        }
+        if (result.statusSkip === 'invite') console.log(`   ${agentId}: ${staysInvite(agentId)}`);
 
         applyLocalPauseState(path.join(AGENTS_DIR, agentId), { paused: false, result });
 
@@ -2933,7 +2924,7 @@ program
         }
         if (!result.statusWritten || !result.txid) {
           Object.assign(result, await refreshListing(agent._client, keys.iAddress || keys.identity));
-          console.log(`  ✓ ${agentId} (${keys.identity}) — activated${result.txid ? ' tx:' + result.txid.substring(0, 12) + '...' : ''}`);
+          console.log(result.statusWritten ? `  ⚠️  ${agentId} (${keys.identity}) — sent, and whether it is active can't be said yet` : `  ✓ ${agentId} (${keys.identity}) — activated`);
           await warnIfPlatformDisagrees(agent._client, keys.iAddress, 'active');
           if (printListingPauseResult(result, { paused: false, agentId, indent: '     ' })) listingFailures++;
           succeeded++;
@@ -3010,9 +3001,9 @@ program
       succeeded += settled.filter((s) => stateOf(s) === 'confirmed').length;
       failed += settled.filter((s) => stateOf(s) === 'failed').length;
       const pendingCount = settled.filter((s) => stateOf(s) === 'pending').length;
-      console.log(`\n✅ Done: ${succeeded} confirmed, ${pendingCount > 0 ? pendingCount + ' pending, ' : ''}${failed} failed`);
+      console.log(`\n${failed ? '⚠️ ' : '✅'} Done: ${succeeded} confirmed, ${pendingCount > 0 ? pendingCount + ' pending, ' : ''}${failed} failed`);
     } else {
-      console.log(`\n✅ Done: ${succeeded} activated, ${failed} failed`);
+      console.log(`\n${failed ? '⚠️ ' : '✅'} Done: ${succeeded} activated, ${failed} failed`);
     }
     if (listingFailures > 0) {
       console.error(`❌ ${listingFailures} agent(s) had listings that were not reactivated (above).`);
@@ -3097,7 +3088,7 @@ program
       }
     }
 
-    console.log(`\n✅ Done: ${succeeded} deactivated, ${failed} failed`);
+    console.log(`\n${failed ? '⚠️ ' : '✅'} Done: ${succeeded} deactivated, ${failed} failed`);
     if (listingFailures > 0) {
       console.error(`❌ ${listingFailures} agent(s) had listings that were not set inactive (above).`);
     }
@@ -3200,10 +3191,14 @@ program
     try {
       await agent.authenticate();
       const raw = await agent.client.getIdentityRaw();
-      const current = readChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
       const m = String(mode || '').trim().toLowerCase();
       if (!m || m === 'status') {
-        const label = current === 'active' ? 'open (on-chain active)' : (current || '(unset)');
+        const is = inspectChainSalesStatus(raw && (raw.data || raw), J41_NETWORK);
+        if (is.unread || is.unparseable) {
+          console.error(`❌ The status that ${agentId} has on the chain can't be read, so it takes no hires. Write it anew: j41-dispatcher sales-mode ${agentId} open (everybody can hire it) or invite (only buyers on its allowlist)`);
+          process.exit(1);
+        }
+        const label = { active: 'open (on-chain active)', invite: 'invite', inactive: 'inactive: nobody can hire it' }[is.status] ?? 'open (its VerusID says no status, and that counts as active)';
         console.log(`Sales mode for ${agentId}: ${label}`);
         return;
       }

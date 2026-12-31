@@ -9,7 +9,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { VDXF_KEYS, DATA_DESCRIPTOR_KEY, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
-const { runListingPause, shouldWriteChainActiveOnActivate, printListingPauseResult } = require('../src/listing-pause');
+const { runListingPause, shouldWriteChainActiveOnActivate, printListingPauseResult, writeFailureLines } = require('../src/listing-pause');
 const { services: SERVICES_KEY, status: STATUS_KEY } = VDXF_KEYS.agent;
 const { inspectChainSalesStatus } = require('../src/buyer-allowlist');
 const { keyOf } = require('./helpers/key-of');
@@ -266,11 +266,13 @@ test('unpause on an invite identity leaves the status and still reactivates the 
   assert.deepEqual(Object.keys(h.builds[0].vdxfAdditions), [SERVICES_KEY]);
 });
 
-test('unpause with an unparseable status leaves the status', async () => {
+test('a status that can\'t be read brings nothing back, and it says what to do', async () => {
   const h = harness({ chain: { status: 'weird', services: [svc('Chain A', 'inactive')] } });
-  const r = await h.run({ paused: false, onChain: true });
-  assert.equal(r.statusSkip, 'unreadable');
-  assert.deepEqual(Object.keys(h.builds[0].vdxfAdditions), [SERVICES_KEY]);
+  let error;
+  await assert.rejects(h.run({ paused: false, onChain: true }), (e) => { error = e; return e.code === 'STATUS_UNREADABLE' && /can't be read, so nothing was activated\. Nothing was changed/.test(e.message); });
+  assert.deepEqual([h.builds.length, h.calls.filter((c) => /^(broadcast|updateService|POST status)/.test(c))], [0, []]);
+  assert.match(writeFailureLines(error, { agentId: 'a1', command: 'activate' }).join('\n'), /sales-mode a1 open .*sales-mode a1 invite/s);
+  assert.equal(statusOf((await h.run({ paused: true, onChain: true }), h.builds[0].vdxfAdditions)), 'inactive', 'and it can always be closed');
 });
 
 test('unpause with nothing to change on chain writes nothing', async () => {
@@ -410,7 +412,6 @@ test('applyLocalPauseState: profile.json and the baseline follow; deactivate rec
 });
 
 test('a failed write shows J41\'s detail and the retry-after-confirm hint (m-4)', () => {
-  const { writeFailureLines } = require('../src/listing-pause');
   const rejected = Object.assign(new Error('Transaction rejected'), { code: 'TX_REJECTED', detail: '18: bad-txns-inputs-spent' });
   const lines = writeFailureLines(rejected, { agentId: 'a1', command: 'deactivate' });
   assert.ok(lines.some((l) => /Reason: 18: bad-txns-inputs-spent/.test(l)));
@@ -618,7 +619,7 @@ test('M-6: the chain pause landed and the switch then failed: the local state fo
   const fs = require('fs');
   const os = require('os');
   const path = require('path');
-  const { recordPartialPause, writeFailureLines } = require('../src/listing-pause');
+  const { recordPartialPause } = require('../src/listing-pause');
   const { readAvailabilityOff } = require('../src/availability');
   const { readPausedNames } = require('../src/listing-local-state');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-partial-'));

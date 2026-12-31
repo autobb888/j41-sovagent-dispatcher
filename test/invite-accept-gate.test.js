@@ -32,14 +32,13 @@ test('activate and activate-all skip chain write when invite; sales-mode open is
   const act = CLI.slice(CLI.indexOf(".command('activate <agent-id>')"), CLI.indexOf(".command('activate-all')"));
   assert.match(act, /inspectChainSalesStatus/);
   assert.match(act, /shouldWriteChainActiveOnActivate/);
-  assert.match(act, /sales-mode open/);
-  assert.match(act, /skipping chain write/);
+  assert.match(act, /staysInvite\(agentId\)/);
   assert.doesNotMatch(act, /proceed with requested onChain/);
 
   const all = CLI.slice(CLI.indexOf(".command('activate-all')"), CLI.indexOf(".command('deactivate-all')"));
   assert.match(all, /inspectChainSalesStatus/);
   assert.match(all, /shouldWriteChainActiveOnActivate/);
-  assert.match(all, /sales-mode open/);
+  assert.match(all, /staysInvite\(agentId\)/);
   assert.doesNotMatch(all, /proceed with requested onChain/);
 });
 
