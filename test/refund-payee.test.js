@@ -393,6 +393,26 @@ test('refunds approve: the seller sees why it is held; --yes and --all send noth
   assert.equal(fs.readdirSync(path.join(DIR, 'paid-back')).length, 1, 'what the owner sends counts too');
 });
 
+test('a hire that promises no share: neither --yes nor --all sends anything, and what the seller says goes out, once they said yes to it', async () => {
+  const s = scene();
+  const { state, sends } = program(s, { [s.id]: crash({ refundPercent: null }) });
+  const run = async (opts) => (await quiet(() => cli.refundsApprove(state, s.id, opts))).text;
+  assert.match(await run({ yes: true }), /promises no share of its price.*Nothing was sent.*--refund-percent <1-100>/);
+  assert.match(await run({ yes: true, percent: '0' }), /from 1 to 100/);
+  assert.match((await quiet(() => cli.refundsApproveAll(state, { yes: true }))).text, /1 refund\(s\) SKIPPED, because you say how much goes back/);
+  assert.match((await quiet(() => cli.refundsList(state))).text, /up to 5 VRSCTEST/);
+  await run({ percent: '30', confirmFn: async (entry) => { assert.equal(entry.refundAmount, 1.5); return false; } });
+  assert.deepEqual([sends, read()[s.id].refundPercent, read()[s.id].refundAmount, read()[s.id].status], [[], null, 5, 'pending_approval'], 'a no leaves it open');
+  await run({ askShare: async () => '30', confirmFn: async () => true });
+  assert.deepEqual([sends, read()[s.id].refundPercent, read()[s.id].refundAmount, read()[s.id].status], [[[BUYER, 1.5]], 30, 1.5, 'refunded']);
+
+  // One whose share stands already is sent as it is, or not at all.
+  const t = scene();
+  const said = program(t, { [t.id]: crash() });
+  assert.match((await quiet(() => cli.refundsApprove(said.state, t.id, { yes: true, percent: '10' }))).text, /stands already: 5 VRSCTEST/);
+  assert.deepEqual(said.sends, []);
+});
+
 test('a buyer who changed their key gets it at their i-address, whoever sends it and however often it is asked about', async () => {
   const OLD = 'ROldKey';
   const allowed = () => JSON.parse(fs.readFileSync(path.join(HOME, '.j41', 'financial-allowlist.json'), 'utf8')).permanent.map((e) => e.address);
