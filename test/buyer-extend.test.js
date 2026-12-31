@@ -126,7 +126,11 @@ test('GPU Cat-1 delivered is open (payment extends the lease); labour delivered 
   assert.equal(deliveredGpu.gpu, true);
   assert.equal(assertExtendOpen({ ...GPU, status: 'in_progress' }).ok, true);
   assert.equal(assertExtendOpen({ ...GPU, status: 'paused' }).ok, true);
-  assert.equal(assertExtendOpen({ ...GPU, status: 'completed' }).ok, false);
+  assert.equal(assertExtendOpen({ ...GPU, status: 'rework' }).ok, true);
+  assert.deepEqual([{ ...GPU, status: 'completed' }, { ...LABOUR, status: 'delivered' }].map((job) => assertExtendOpen(job).message), [
+    'More time for a computer can only be bought while it is rented, and this hire is completed. Nothing was asked for.',
+    'More can only be asked for while the work goes on, and this hire is delivered. Nothing was asked for.',
+  ]);
 });
 
 test('GPU path calls requestExtension then payExtension', async () => {

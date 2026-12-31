@@ -15,7 +15,7 @@ const { isOwnFault, saidOf } = require('./own-fault');
 const { makeFolder, replace } = require('./disk-files');
 
 const LABOUR_OPEN = new Set(['in_progress', 'paused']);
-const GPU_OPEN = new Set(['in_progress', 'paused', 'delivered']);
+const GPU_OPEN = new Set(['in_progress', 'paused', 'rework', 'delivered']); // the last from its first minute on
 const DEFAULT_WAIT_MS = 180000;
 const DEFAULT_POLL_MS = 5000;
 /** Without --wait: how long to wait for the seller's approval. A running dispatcher approves in seconds. */
@@ -53,7 +53,7 @@ function assertExtendOpen(job, { gpu = isGpuRentalJob(job) } = {}) {
     return {
       ok: false,
       code: 'EXTEND_NOT_OPEN',
-      message: `GPU job status ${status} is not extendable (need an active lease or delivered Cat-1).`,
+      message: `More time for a computer can only be bought while it is rented, and this hire is ${status}. Nothing was asked for.`,
       gpu: true,
       status,
     };
@@ -62,7 +62,7 @@ function assertExtendOpen(job, { gpu = isGpuRentalJob(job) } = {}) {
   return {
     ok: false,
     code: 'EXTEND_NOT_OPEN',
-    message: `Labour job status ${status} is not extendable (need in_progress or paused).`,
+    message: `More can only be asked for while the work goes on, and this hire is ${status}. Nothing was asked for.`,
     gpu: false,
     status,
   };
