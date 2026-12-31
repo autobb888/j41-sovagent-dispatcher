@@ -39,9 +39,9 @@ const contentNow = (identity) => identity && contentOf([{ height: 100, identity 
 /** An identity as the node shows it: a labelled value as an object. */
 const shown = (identity) => ({ ...identity, contentmultimap: Object.fromEntries(Object.entries(identity.contentmultimap).map(([key, values]) => [key, values.map((hex) => { const { value, dd } = openValue(hex); return dd ? value.toJson() : hex; })])) });
 
-/** `content`: what stands on the identity of `key` at the start. `rows`: the listings that Junction41 has. `name`: that of the identity. */
-function offerChain(content, key, { height = 100, rows = [], kind = 'agent', coins = utxosFor(key), name } = {}) {
-  const first = realIdentityData(content, key, { name });
+/** `content`: what stands on the identity of `key` at the start. `rows`: the listings that Junction41 has. `name` and `parent`: those of the identity. */
+function offerChain(content, key, { height = 100, rows = [], kind = 'agent', coins = utxosFor(key), name, parent } = {}) {
+  const first = realIdentityData(content, key, { name, parent });
   const chain = {
     height, waiting: null, blocks: [], sent: [], refuse: null, output: first.prevOutput, updates: [{ height, identity: decodeIdentityScriptHex(first.prevOutput.scriptHex).toJson() }],
     held: () => chain.updates.at(-1).identity,
@@ -62,7 +62,7 @@ function offerChain(content, key, { height = 100, rows = [], kind = 'agent', coi
     elsewhere(change = () => {}) {
       const identity = structuredClone(chain.held());
       change(identity.contentmultimap);
-      const data = realIdentityData(identity.contentmultimap, key, { name });
+      const data = realIdentityData(identity.contentmultimap, key, { name, parent });
       chain.height += 1;
       chain.waiting = null;
       chain.updates.push({ height: chain.height, identity: decodeIdentityScriptHex(data.prevOutput.scriptHex).toJson() });

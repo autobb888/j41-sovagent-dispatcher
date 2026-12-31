@@ -41,6 +41,8 @@ const {
   readOnChainServices, findOne, planCatalogWrite, datasetEntryOf, writeIdentityUpdate, refreshListing,
 } = require('./onchain-listing');
 const { identityInTx } = require('./identity-update');
+const { valuesOf } = require('./key-names');
+const offers = require('./offers');
 const { acquireFileLock, releaseFileLock, DEFAULT_STALE_MS, DEFAULT_TIMEOUT_MS } = require('./file-lock');
 const { writeFailureLines } = require('./listing-pause');
 const { isRouteMissing } = require('./route-missing');
@@ -295,9 +297,10 @@ function decodeValue(value) {
 
 /**
  * The services entry of that name in a built identity update, as the chain will hold it. null when it cannot be read
- * (the caller refuses then).
+ * (the caller refuses then). For a seller who has offers (`identityData`: what the update is built on) it is the offer that this update writes, alone:
+ * whatever stood there before says nothing about it.
  */
-function entryInTx(txHex, network, entryName) {
+function entryInTx(txHex, network, entryName, identityData) {
   let identity;
   try {
     identity = identityInTx(txHex, network).toJson();
@@ -305,7 +308,8 @@ function entryInTx(txHex, network, entryName) {
     return null;
   }
   const contentmultimap = Object.fromEntries(Object.entries(identity.contentmultimap || {}).map(([key, values]) => [key, values.map(decodeValue)]));
-  const read = readOnChainServices({ identity: { ...identity, contentmultimap } });
+  const content = offers.hasMoved(identityData) ? offers.contentOf({ since: 1, block: 1, parent: identity.parent, network }, valuesOf(identity, 'listing.offer', network) ?? []) : undefined;
+  const read = readOnChainServices({ identity: { ...identity, contentmultimap }, content });
   if (!read.ok || !read.present) return null;
   const found = findOne(read.all, entryName);
   return found.ok && found.index >= 0 ? read.all[found.index] : null;
@@ -504,6 +508,7 @@ async function publishDatasets({
   }
   const io = {
     getIdentityRaw: (...a) => client.getIdentityRaw(...a),
+    getIdentityHistory: (...a) => client.getIdentityHistory(...a),
     getUtxos: (...a) => client.getUtxos(...a),
     getChainInfo: (...a) => client.getChainInfo(...a),
     broadcast: (...a) => {
@@ -531,7 +536,7 @@ async function publishDatasets({
   // The built transaction must hold this hash in that entry, typed dataset; anything else is never broadcast.
   const checkedBuilder = async (args) => {
     const hex = await key.buildIdentityUpdate(args);
-    const entry = entryInTx(hex, key.network, chosen.entryName);
+    const entry = entryInTx(hex, key.network, chosen.entryName, args.identityData);
     if (!entry || entry.catalog !== local.hash || entry.serviceType !== 'dataset') {
       const err = new Error(`The built identity update does not carry the catalog hash ${local.hash} in "${chosen.entryName}"; it was not broadcast.`);
       err.code = 'CATALOG_WRITE_MISMATCH';
