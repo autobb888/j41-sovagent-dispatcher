@@ -6541,8 +6541,8 @@ program
 
     checkListingOptions(options, { kind: options.kind, identity: identityName, needsLength }); // hire duration: refused before keys, identity or listing
     if (options.profileName) exitOnProfile(options, await isOfNewForm(loadAgentKeys(agentId)?.identity ?? identityName, options.kind), 'Nothing was registered.');
-    else requireInteractiveConfirm('interactive profile setup'); // step 3 asks for it, and until then a name is registered
     const also = await alsoAskedFor(options, requireListingKind(options.kind));
+    if (!options.profileName) requireInteractiveConfirm('interactive profile setup'); // step 3 asks for it, and until then a name is registered
     let stillToAsk = also;
 
     console.log('╔══════════════════════════════════════════╗');
