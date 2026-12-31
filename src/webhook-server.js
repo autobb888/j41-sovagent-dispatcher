@@ -22,6 +22,8 @@ const DATASET_ID_SEGMENT = /^[a-z0-9-]{1,48}$/;
 
 /** A question is at most 7 KB (the SDK's checkQuestion), and the rest of the call a few hundred bytes. */
 const DATASET_PRICE_BODY_LIMIT = 16 * 1024;
+/** A sealed one is filled up to one of four sizes, the largest 22 KB, and its key takes 2 KB. */
+const SEALED_QUESTION_BODY_LIMIT = 40 * 1024;
 
 const DATASET_ERROR_STATUS = {
   DATASET_SALE_TOO_LARGE: 413,
@@ -36,6 +38,7 @@ const DATASET_ERROR_STATUS = {
   DATASET_RATE_LIMITED: 429,
   DATASET_BUSY: 503,
   DATASET_SELLER_UNKNOWN: 404,
+  SELLER_KEY_CHANGED: 409,
 };
 
 // POST /j41/datasets/open: the refusals that are not 403 (I-2 residual).
@@ -112,8 +115,20 @@ async function serveDatasetAgentRoute(req, res, iAddress, segment) {
  * signature, so a call can't be used again later. Whoever else asks gets one answer, whatever was wrong: it doesn't say
  * which sellers are here. 202 {counting: true} means: ask again. With `start: false` nothing is counted that isn't yet.
  */
-async function serveDatasetPrice(req, res, iAddress, datasetId, agentWebhooks) {
-  const raw = await readBody(req, res, DATASET_PRICE_BODY_LIMIT);
+const serveDatasetPrice = (req, res, iAddress, datasetId, agentWebhooks) => answerJunction41(req, res, iAddress, agentWebhooks, {
+  limit: DATASET_PRICE_BODY_LIMIT, isFor: (asked) => asked.dataset === datasetId, answer: (door, asked) => door.priceQuestion(iAddress, datasetId, asked),
+});
+
+/**
+ * POST /j41/datasets/<i-address>/question {v: 2, seller, packet, wrap, start?}: the same, sealed for this seller, so that Junction41 passes on what it can't read
+ * (dataset-door.js sealedQuestion). 200 {answer}. 409 SELLER_KEY_CHANGED: it is for a key that this program doesn't have.
+ */
+const serveSealedQuestion = (req, res, iAddress, agentWebhooks) => answerJunction41(req, res, iAddress, agentWebhooks, {
+  limit: SEALED_QUESTION_BODY_LIMIT, isFor: (asked) => asked.v === 2, answer: (door, asked) => door.sealedQuestion(iAddress, asked),
+});
+
+async function answerJunction41(req, res, iAddress, agentWebhooks, { limit, isFor, answer: answerOf }) {
+  const raw = await readBody(req, res, limit);
   if (raw === null) return; // readBody answered 413
   const door = orchardDoor;
   const webhook = door && typeof door.agentIdAt === 'function' ? agentWebhooks.get(door.agentIdAt(iAddress)) : null;
@@ -121,12 +136,12 @@ async function serveDatasetPrice(req, res, iAddress, datasetId, agentWebhooks) {
   if (webhook && verifyInboundWebhook(raw, req.headers, webhook.secret, { requireTimestamped: true })) {
     try { asked = JSON.parse(raw); } catch { asked = null; }
   }
-  if (!asked || asked.seller !== iAddress || asked.dataset !== datasetId) {
+  if (!asked || asked.seller !== iAddress || !isFor(asked)) {
     sendDatasetJson(res, 403, { error: 'DATASET_NOT_SIGNED', message: 'Only Junction41 asks here, with a fresh signature for this seller and dataset.' });
     return;
   }
   try {
-    const answer = await door.priceQuestion(iAddress, datasetId, asked);
+    const answer = await answerOf(door, asked);
     if (answer.error) sendCatalogDatasetError(res, answer);
     else sendDatasetJson(res, answer.counting ? 202 : 200, answer);
   } catch (e) {
@@ -333,6 +348,11 @@ function startWebhookServer(port, agentWebhooks, onEvent, proxyContext, { contra
     const pricePath = req.method === 'POST' && /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/([^/]+)\/price$/.exec(datasetPath);
     if (pricePath) {
       await serveDatasetPrice(req, res, pricePath[1], pricePath[2], agentWebhooks);
+      return;
+    }
+    const questionPath = req.method === 'POST' && /^\/j41\/datasets\/(i[1-9A-HJ-NP-Za-km-z]{25,40})\/question$/.exec(datasetPath);
+    if (questionPath) {
+      await serveSealedQuestion(req, res, questionPath[1], agentWebhooks);
       return;
     }
 

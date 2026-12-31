@@ -23,6 +23,7 @@ const { mintDatasetToken, readDatasetToken } = require('./dataset-token');
 const { quoteDataset, paymentCoversQuote, sameCurrency } = require('./dataset-price');
 const { listingPriceIn } = require('./listing-price');
 const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
+const { openPriceQuestion, sealPriceAnswer, PRICE_ANSWERS } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { DATASET_ID_RE } = require('./dataset-filter');
 const { catalogRecords, sayUnreadable, publishedCopy, readEdition } = require('./dataset-editions');
 const { createQuestionCounts } = require('./dataset-question-count');
@@ -302,6 +303,9 @@ function createMissLimit({ perWindow = QUOTE_MISSES_PER_MINUTE, windowMs = QUOTE
 // The seller's log says which copy it is and how to repair it.
 const NO_COPY = { error: 'DATASET_UNAVAILABLE', message: 'The seller cannot serve this dataset at the moment. Try again later.' };
 
+/** What this program says of a question itself, in the words of a sealed answer. Everything else is no answer yet, and Junction41 says to the buyer when to ask again. */
+const saidSealed = (code) => (code === 'DATASET_QUESTION' ? 'DATASET_QUESTION_INVALID' : Object.hasOwn(PRICE_ANSWERS, code) ? code : null);
+
 /** A look at a published copy. One that is damaged or can't be read gives NO_COPY, not a part of the answer. */
 async function scanned(scan) {
   try {
@@ -399,7 +403,7 @@ const OPEN_PER_BUYER_PER_MINUTE = 10;
 const JOB_READS_PER_MINUTE = 10;
 
 function createOrchardDoor({
-  getJob, secret, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityKeys, network, now = Date.now,
+  getJob, secret, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityKeys, intakeKeys = async () => null, network, now = Date.now,
   // 2B Task 3: the dispatcher makes ONE gate and gives it to the door and to every data contract's handler (cli.js
   // datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
   // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
@@ -798,6 +802,25 @@ function createOrchardDoor({
       const size = checked.question.buy === 'whole' ? { rows: copy.rows, bytes: copy.bytes } : await scanned(() => sizeOfQuestion(copy, checked.question, { start: start !== false }));
       if (size.error || size.counting) return size;
       return { dataset: datasetId, edition, editionSha256: copy.sha256, rows: size.rows, bytes: size.bytes };
+    },
+    /**
+     * The same for a question that Junction41 can't read. It is opened with this seller's keys for sealed orders, and the answer is sealed for whoever
+     * asked: nobody here is told who that is. Counted once like every other one, whoever asks it again.
+     * @returns {Promise<{answer: string} | {counting: true} | {error, retryAfter?}>} no `error` says anything about the question
+     */
+    async sealedQuestion(iAddress, { packet, wrap, start }) {
+      let opened;
+      try { opened = await openPriceQuestion({ packet, wrap }, iAddress, await intakeKeys(iAddress) ?? []); } catch (e) {
+        if (e.code === 'HIRE_QUESTION_NOT_OPENED') return { error: 'SELLER_KEY_CHANGED' };
+        if (e.code === 'HIRE_QUESTION_FORM') return { error: 'HIRE_QUESTION_FORM' };
+        throw e;
+      }
+      const { dataset, edition, question } = opened.asked;
+      const { error, retryAfter, counting, rows, bytes, editionSha256 } = await this.priceQuestion(iAddress, dataset, { edition, question, start });
+      if (counting) return { counting };
+      const code = rows === 0 ? 'DATASET_NO_ROWS' : saidSealed(error);
+      if (error && !code) return { error, retryAfter };
+      return { answer: sealPriceAnswer(code ? { code } : { rows, bytes, editionSha256 }, opened) };
     },
   };
 }
