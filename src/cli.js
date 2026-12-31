@@ -15436,7 +15436,8 @@ async function sweepDisputesForRefund(state) {
             async tellBuyer(text) {
               if (!job.sealed) return void await agent.client.sendChatMessage(jobId, text);
               const hire = sealedHiresOf(state).of(agentInfo).sealed.byJob(jobId);
-              if (hire) await hire.say({ id: 'seller-answers', kind: 'chat', text }); // without its keys nobody can write in it
+              if (!hire) throw new Error('its keys aren\'t on this computer'); // they may come back from a copy
+              await hire.say({ id: 'seller-answers', kind: 'chat', text });
             },
           });
           continue;
