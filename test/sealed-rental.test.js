@@ -53,9 +53,9 @@ function scene({ relay = false, onStart, host = 'gpu.example.com', vast = false 
     sealedHires: { of: () => ({ seller: { heard: (id) => { s.heard.push(id); } } }) },
   };
   s.edge = { attachEdge, signMessage: async () => 'sig' };
-  s.start = () => said(s, () => rental.startRentalJob({
+  s.start = (more = {}) => said(s, () => rental.startRentalJob({
     state: s.state, job: s.job, agentInfo: AGENT, controller: s.state.computeSupply, provider: createProvider(cfg.compute.providers.home.type, { id: 'home', ...cfg.compute.providers.home }), providerName: 'home', client: s.client,
-    signDeliver: async () => { throw new Error('something was signed for a delivery that Junction41 can read'); }, jobTimeoutMin: 60, periodPrice: 0.5, renterKey: THEIRS, outboundSshV1: relay, ...s.edge,
+    signDeliver: async () => { throw new Error('something was signed for a delivery that Junction41 can read'); }, jobTimeoutMin: 60, periodPrice: 0.5, renterKey: THEIRS, outboundSshV1: relay, ...s.edge, ...more,
   }));
   s.restart = async () => {
     s.state.computeSupply = make();
@@ -162,6 +162,17 @@ test('a computer whose host key can\'t be read is given to nobody: it is taken b
   assert.equal(s.box().isRemoved, true);
   assert.equal(s.lease()?.state ?? 'released', 'released');
   assert.deepEqual([s.active(), s.told(), s.heard], [undefined, [], []]);
+});
+
+test('a computer that comes with a password, and with no key of its own, is given to nobody', async () => {
+  const s = scene();
+  let isTakenBack = false;
+  const provider = {
+    capabilities: { canSsh: true }, discover: async () => [{ usdPerHour: 0, meta: {} }], acquire: async () => ({ id: 'other-1', state: 'pending', usdPerHour: 0, meta: {} }),
+    waitReady: async (lease) => ({ ...lease, state: 'ready', ssh: { host: 'gpu.example.com', port: 22, user: 'root', password: 'open-sesame' } }), release: async (lease) => { isTakenBack = true; return { ...lease, state: 'released' }; },
+  };
+  await assert.rejects(() => s.start({ provider }), /RENTAL_NOT_READY/);
+  assert.deepEqual([isTakenBack, s.active(), s.told(), s.heard], [true, undefined, [], []]);
 });
 
 test('without the relay a computer that only the seller\'s own network reaches is given to nobody', async () => {

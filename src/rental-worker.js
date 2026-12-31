@@ -158,11 +158,9 @@ async function startRentalJob(opts) {
     providerName,
     now,
   });
-  if (!renterKey) {
-    try {
-      require('./config').persistRentalSshSecret(job.id, deliverable && deliverable.ssh);
-    } catch { /* restart re-seal is best-effort */ }
-  }
+  try {
+    require('./config').persistRentalSshSecret(job.id, deliverable && deliverable.ssh); // in a sealed hire there is none
+  } catch { /* restart re-seal is best-effort */ }
 
   try {
     if (typeof client.confirmWorkerAttached === 'function') {
@@ -803,7 +801,6 @@ async function attachRentalOutbound({
 }
 
 function rentalDeliverableForAdopt(lease) {
-  if (lease?.isSealed) return { ssh: lease.ssh, expiresAt: lease.expiresAt };
   const saved = (() => {
     try { return require('./config').loadRentalSshSecret(lease && lease.jobId); } catch { return null; }
   })();
