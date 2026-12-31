@@ -13,6 +13,7 @@ const {
   getVrscUsdRate,
   vrscToUsd,
   initialTokenBudget,
+  wordsForMore,
   reworkBudget,
   tokensForMore,
   priceExtension,
@@ -354,4 +355,11 @@ test('an offer that names a number: that is the budget, the work again has it to
   assert.deepEqual([more(10_000, 0).amountVrsc, more(10_000, 10).amountVrsc, more(1, 0).amountVrsc], [1, 1.1, 0.001]);
   const bought = (amountVrsc, markupPercent) => tokensForMore({ ...says, amountVrsc, hireVrsc: '2', markupPercent }, env);
   assert.deepEqual([bought(1, 0), bought(1.1, 10), bought(0, 0), bought(0.3, 0)], [10_000, 10_000, 0, 3000]);
+});
+
+test('a buyer whose offer names a number of tokens reads of a budget, and the number', () => {
+  const { reason, chat, end } = wordsForMore({ hireTokens: 50_000, percent: 100, tokens: 25_000, amount: 0.5, coin: 'VRSC', minutes: 10 });
+  assert.equal(reason, 'Token budget at 100% — need ~25000 more tokens');
+  assert.match(chat, /used up its token budget.*extension of 0\.5 VRSC.*within 10 minutes, I deliver the work so far/);
+  assert.match(end('timeout'), /^The token budget for this job ran out/);
 });

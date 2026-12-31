@@ -379,8 +379,31 @@ function round6(n) {
   return Math.round(n * 1e6) / 1e6;
 }
 
+/**
+ * What the buyer reads when a hire asks for more: { reason, chat, end(why) }. A number of tokens stands in it only where the listing names one.
+ * Otherwise nothing told the buyer of a budget, and it is a sum that the seller's program asks for.
+ */
+function wordsForMore({ hireTokens, percent, tokens, amount, coin, minutes }) {
+  if (hireTokens) {
+    const ends = { timeout: 'ran out and no extension was approved and paid in time', refused: 'is used up and the extension was not approved', 'nobody-to-ask': 'is used up' };
+    return {
+      reason: `Token budget at ${percent}% — need ~${tokens} more tokens`,
+      chat: `This hire has used up its token budget, so I pause here. I asked you for an extension of ${amount} ${coin}. Once it is approved and paid, I go on where we are. If you refuse it, or if `
+        + `nobody answers within ${minutes} minutes, I deliver the work so far. The pause costs nothing.`,
+      end: (why) => `The token budget for this job ${ends[why]}. Delivering the work completed so far.`,
+    };
+  }
+  const asIs = `Nothing in the listing promises a number of tokens. If you say no, or nothing within ${minutes} minutes, you get the work as it is now.`;
+  const ends = { timeout: 'Nobody approved and paid more in time.', refused: 'You said no to paying more.', 'nobody-to-ask': 'My program can\'t do more for this price.' };
+  return {
+    reason: `The seller's program asks for ${amount} ${coin} more to go on. ${asIs}`,
+    chat: `I ask you for ${amount} ${coin} more to go on, and I pause here. Once it is approved and paid, I go on where we are. ${asIs} The pause costs nothing.`,
+    end: (why) => `${ends[why]} You get the work as it is now.`,
+  };
+}
+
 module.exports = {
-  normalizeModelId,
+  wordsForMore, normalizeModelId,
   getModelCost,
   mostExpensiveModelCost,
   isSelfHostedProvider,

@@ -59,8 +59,9 @@ function world({ perAnswer = 30_000, rate = '1', minutes = 60, status = 'in_prog
       getJob: async () => ({ status, session }),
       getExtensions: async () => { w.reads += 1; return w.list; },
     },
-    requestMore: requestMore || (async (_job, { what, amount, estimatedTokens: tokens }) => {
+    requestMore: requestMore || (async (_job, { what, amount, reason: said, estimatedTokens: tokens }) => {
       assert.equal(what, 'time');
+      w.why = said;
       w.asked.push({ amount, tokens });
       const row = { id: `ext-${w.asked.length}`, requester: 'iSeller', status: 'pending', kind: 'extension', amount, createdAt: iso(Date.now()) };
       w.list = [...w.list, row];
@@ -100,7 +101,10 @@ test('the budget runs out: the hire asks for more, waits ten minutes, and only t
   assert.equal(r.answered(), 2, 'both were answered');
   assert.equal(w.asked.length, 1, 'more was asked for');
   assert.equal(r.done, false, 'not delivered in the same second');
-  assert.equal(w.chat.filter((c) => /used up its token budget/.test(c)).length, 1, 'the buyer is told once');
+  const [{ amount }] = w.asked;
+  const asIs = 'Nothing in the listing promises a number of tokens. If you say no, or nothing within 10 minutes, you get the work as it is now.';
+  assert.equal(w.why, `The seller's program asks for ${amount} VRSCTEST more to go on. ${asIs}`);
+  assert.deepEqual(w.chat.filter((c) => c.includes(asIs)), [`I ask you for ${amount} VRSCTEST more to go on, and I pause here. Once it is approved and paid, I go on where we are. ${asIs} The pause costs nothing.`], 'the buyer is told once');
   await r.advance(9 * MIN);
   assert.equal(r.done, false, 'still waiting');
   await r.advance(1.5 * MIN);
@@ -110,6 +114,8 @@ test('the budget runs out: the hire asks for more, waits ten minutes, and only t
   assert.equal(w.executor.finalized, 1, 'delivered once');
   assert.equal(w.executor.calls.length, 2, 'the model was not called while waiting');
   assert.equal(w.asked.length, 1, 'and nothing was asked for twice');
+  assert.ok(w.chat.includes('Nobody approved and paid more in time. You get the work as it is now.'));
+  assert.doesNotMatch([w.why, ...w.chat].join('\n'), /budget|\d+ (more )?tokens/i, 'nobody told the buyer of a budget before they paid');
 });
 
 test('approved and paid: the hire goes on, and what the buyer wrote meanwhile is answered', async (t) => {
@@ -159,7 +165,7 @@ test('paid, and still no room: the buyer is asked again and told so, and the tim
   await r.advance(9 * MIN);
   assert.equal(r.done, false, 'who has just paid is not cut off by the time before');
   assert.deepEqual(w.asked.map((a) => a.tokens), [25_000, 52_500], 'the second request covers what is over');
-  assert.equal(w.chat.filter((c) => /used up its token budget/.test(c)).length, 2, 'and the buyer is told of it');
+  assert.equal(w.chat.filter((c) => /more to go on, and I pause here/.test(c)).length, 2, 'and the buyer is told of it');
   w.executor.increaseBudget(52_500);
   await flush();
   assert.ok(w.chat.includes('answer 3 to: Are you there?'));
@@ -175,6 +181,7 @@ test('refused: it delivers at once', async (t) => {
   await r.advance(30_000);
   assert.equal(r.done, true);
   assert.equal(reason(), 'budget-exhausted');
+  assert.ok(w.chat.includes('You said no to paying more. You get the work as it is now.'));
 });
 
 test('an extension that was refused before this one does not count as the answer to this one', async (t) => {
@@ -223,6 +230,7 @@ test('nobody can be asked (no rate, or Junction41 refuses the request): it deliv
   await r.advance(10_000);
   assert.equal(r.done, true);
   assert.equal(w.asked.length, 0);
+  assert.ok(w.chat.includes('My program can\'t do more for this price. You get the work as it is now.'));
   t.mock.timers.reset();
 
   const w2 = world({ requestMore: async () => { throw Object.assign(new Error('Extension amount exceeds'), { statusCode: 400 }); } });

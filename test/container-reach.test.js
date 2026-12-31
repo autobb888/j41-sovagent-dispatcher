@@ -5,6 +5,7 @@ process.env.J41_MCP_COMMAND = '/opt/j41-no-such-program';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { whyNotInContainer, whyNotSealed } = require('../src/container-reach.js');
+process.env.J41_HIRE_TOKENS = '1000'; // the offer of the hire below names a number
 const { requestBudgetExtension } = require('../src/job-agent.js');
 const { readNetworkMode, containerDns } = require('../src/container-network.js');
 

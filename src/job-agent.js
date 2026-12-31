@@ -1031,7 +1031,7 @@ async function main() {
     console.log('  J41_EXECUTOR_ASSISTANT  LangGraph assistant ID (default: agent)');
     console.log('  J41_MCP_COMMAND    MCP server command (mcp executor, stdio)');
     console.log('  J41_MCP_URL        MCP server URL (mcp executor, HTTP)');
-    console.log('  IDLE_TIMEOUT_MS    How long a hire without an end time can be quiet before what is done is handed in (default: 480000)');
+    console.log('  IDLE_TIMEOUT_MS    How long a hire without an end time can be quiet before what is done is handed in, in milliseconds (default: 480000, which is 8 minutes)');
     console.log('\nThis container is spawned by j41-dispatcher for each job.');
     process.exit(0);
   }
@@ -1660,7 +1660,7 @@ async function askForExtension(job, agent, executor, usage, budget) {
   executor._lastExtensionAttemptAt = now;
   executor._extensionRequested = true;
 
-  const { priceExtension } = require('./token-budget.js');
+  const { priceExtension, wordsForMore } = require('./token-budget.js');
   const { resolveLLMConfig } = require('./executors/local-llm.js');
   const model = resolveLLMConfig().model;
   // Half the budget again, on top of what the last answer went over it: else the buyer pays and has no room.
@@ -1677,7 +1677,10 @@ async function askForExtension(job, agent, executor, usage, budget) {
     return 'no';
   }
 
-  const reason = `Token budget at ${pct}% — need ~${additionalTokens} more tokens`;
+  executor._moreInWords = wordsForMore({
+    hireTokens: _hireTokens, percent: pct, tokens: additionalTokens, amount: pricing.amountVrsc, coin: job.currency || NATIVE_COIN, minutes: Math.round(BUDGET_EXTENSION_WAIT_MS / 60000),
+  });
+  const { reason } = executor._moreInWords;
   const breakdown = `${pricing.model}${pricing.assumedModel ? ' (not in the price table: at what this hire paid for each token)' : ''}: ` +
     `${usage.promptTokens} prompt + ${usage.completionTokens} completion tokens across ${usage.llmCalls} calls`;
 
@@ -1835,14 +1838,12 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     onWait: () => {
       log.info('Token budget used up — waiting for the buyer', { jobId: job.id, waitMin: BUDGET_EXTENSION_WAIT_MS / 60000 });
       agent.note?.('BUDGET_USED');
-      Promise.resolve().then(() => agent.sendChatMessage(job.id, 'This hire has used up its token budget, so I pause here. I asked you for an '
-        + `extension of ${executor._extensionAmount} ${job.currency || NATIVE_COIN}. Once it is approved and paid, I go on where we are. If you refuse it, or if `
-        + `nobody answers within ${Math.round(BUDGET_EXTENSION_WAIT_MS / 60000)} minutes, I deliver the work so far. The pause costs nothing.`)).catch(() => {});
+      Promise.resolve().then(() => agent.sendChatMessage(job.id, executor._moreInWords.chat)).catch(() => {});
     },
     onGiveUp: (why) => {
       log.warn('Token budget used up — delivering the work so far', { jobId: job.id, why });
-      const line = { timeout: 'ran out and no extension was approved and paid in time', refused: 'is used up and the extension was not approved', 'nobody-to-ask': 'is used up' }[why];
-      Promise.resolve().then(() => agent.sendChatMessage(job.id, `The token budget for this job ${line}. Delivering the work completed so far.`)).catch(() => {});
+      const words = executor._moreInWords ?? require('./token-budget.js').wordsForMore({ hireTokens: _hireTokens }); // none was asked for: there is no price
+      Promise.resolve().then(() => agent.sendChatMessage(job.id, words.end(why))).catch(() => {});
       resolveSession('budget-exhausted');
     },
   });
