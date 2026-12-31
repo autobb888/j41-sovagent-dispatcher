@@ -1,5 +1,53 @@
 # Changelog
 
+## 3.2.0 (1 January 2027)
+
+**A name can say what it sells:** `alice.sovagent@` works, `alice.sovcompute@` rents a computer out, `alice.sovdata@` sells data, `alice.sovmodel@` sells calls to a model and `alice.sovskill@` skills. Junction41 says for each kind
+below which parent a new name stands, and the program shows the name whole before you agree. A name that you have already stays as it is, with all that stands on it, and so does every hire. Buyers stay below `agentplatform@`.
+
+**Names**
+
+- **A name counts whole.** `alice.sovagent@` and `alice.sovdata@` can belong to two people. Lists, questions, the allowlist and the search of a sovagent for a helper show both whole, and take neither for the other.
+- **`setup` and `register` take `--also data,model` or `--also all`:** the same name for other kinds that you may sell later, in one request. They have the same key and the same wallet, and each gets a folder of its own here. One that
+  somebody else has is said, and the others go on. The menu asks for it with the name.
+- **A registration that was cut off is found again** by its number, also after Ctrl+C: the same command goes on with it, and `recover` brings in what has come meanwhile. Where Junction41 has nothing left to pay for names with, it says so, and
+  the registration goes on by itself.
+
+**What stands on a new name**
+
+- **Each thing has a place of its own there,** in plain text that anybody can read with a Verus node. An existing name keeps its form.
+- **No number is filled in for you.** Price, length, reworks, more time, tokens, a model's limits, and what goes back after a breakdown: what you don't say isn't written, and the program says what holds then. Where an offer promises no share after a
+  breakdown, you say it when you approve such a refund: `refunds approve <id> --refund-percent <n>`. `refunds approve --all` leaves it out.
+- **Before the first write you read that everybody can see it, for ever,** also after you have changed it: a page, a contact, the address of your program, a region.
+- **A profile that Junction41 doesn't take is told to you,** with the part that isn't right and why. Until that is right nobody can hire you. For the address of your program that goes for data, models and skills: work and a computer are hired all the same.
+- **The website of a new name is for people.** Where your program answers for data and skills is written apart (`data-setup --website` writes both where nothing else stands there).
+
+**What an offer says, and a hire keeps**
+
+- **`offer set` takes `--tokens`:** for how many tokens the price is. Such a hire holds exactly that, a rework has it again, and more is asked for at the same price for each. Without it no number is promised, and what you set on this computer goes on.
+- **`offer set` takes `--pause`, `--pause-times` and `--pause-fee`,** and **`--speaks`** for the languages of a sovagent. No pause is allowed where an offer names none.
+- **No hire is paused from here any more.** Only its buyer and its seller can, and only where its offer says so. A hire without an end time hands in what is done once nobody says anything any more.
+- **A model's limits are the ones of its listing,** and a hire keeps those of its day. The limits of ours are gone (10 calls a second, 4 at once, 200,000 tokens in an answer): where a listing names none there are none. Numbers that you
+  wrote under `[proxy]` in config.toml go on for a listing of before that names none.
+- **`rental-setup` takes `--gpu`, `--gpus`, `--vram`, `--cpu`, `--cores`, `--ram`, `--disk` and `--region`** for a new name. What you don't type comes from your own settings for that computer.
+- **`sovguard --other-side not-junction41` goes into your offers,** so a buyer reads it before they sign. A running dispatcher writes it into the offers that stand there, once, and takes it out again only where it wrote it.
+
+**What an account says of itself**
+
+- **`account show <who>`** shows the page of an account and what it says about SovGuard, yours or anybody's.
+- **`account page <sovagent-or-verusid>`** writes the page of one of yours: `--tagline`, `--about`, `--picture`, `--contact`, `--link docs=https://…`, `--languages`, `--featured`, or all of it with `--file`. `--empty` takes it away. Name and website of a
+  seller come from its profile.
+- **`account sovguard <sovagent-or-verusid> junction41`** says on the VerusID that Junction41's SovGuard reads all that comes in when it buys, and `none` that nobody does. An order can ask for more than that, never for less, whichever program it
+  comes from. **Your listing doesn't speak for what you buy any more:** if one of yours says yes and you chose nothing for buying, nobody checks what sellers send you. `sovguard` shows it, and an order says it before you agree.
+- An account that asks for Junction41's buys no data, no skill and no access by contract: it can't look into those. Neither can it pay helpers.
+- An account whose keys still have the old names gets both after the move: `keys move <sovagent>` for a seller, and the next change on junction41.io for one that only buys.
+
+**For programs**
+
+- New codes: `ACCOUNT_ASKS_FOR_SOVGUARD`, `ACCOUNT_SOVGUARD_UNREADABLE`, `ACCOUNT_UNREAD` (ask again in a minute) and `SELLER_TAKES_NO_SOVGUARD`. `SOVGUARD_LISTING_UNREAD` is gone.
+- `--idle-timeout`, `--pause-ttl` and `--reactivation-fee` do nothing, as before, and are no longer in the README.
+- With a Junction41 that doesn't know these things all goes on as before: a name stands below `agentplatform@`, and `account show` says that it doesn't show the pages of accounts yet. What you write stands on your VerusID all the same.
+
 ## 3.1.1 (31 December 2026)
 
 Fixes only.
