@@ -35,7 +35,7 @@ const numberOf = (frame) => { try { return hireFrameHash(frame); } catch { retur
 function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
   const { ref } = folder;
   const role = folder.role;
-  const { line: lineText, guard = null } = folder.facts();
+  const { line: lineText, guard = null, kind = 'work' } = folder.facts();
   const line = parseHireLine(lineText);
   let frames = null;
   let notesNow = null;
@@ -142,6 +142,8 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
     },
     /** What the line says, read. */
     facts: () => ({ ...line, dataTerms: { ...line.dataTerms } }),
+    /** What was hired (kinds.js). */
+    kind,
     /** Whose SovGuard this side had when the hire began: { kind, … }, or null for one from before. */
     guard: guard && { ...guard },
     /** What the caller wants to have again after a crash: plain JSON, kept encrypted. `signature` is this side's under its line. */

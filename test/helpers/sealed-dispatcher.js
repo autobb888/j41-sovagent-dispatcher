@@ -20,11 +20,12 @@ const NETWORK = 'verustest';
 const TWO = ['iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq', 'i84T3MWcb6zWcwgNZoU3TXtrUn9EqM84A4'];
 const until = async (is) => { for (let i = 0; i < 400; i++) { if (await is()) return; await new Promise((go) => { setTimeout(go, 25); }); } assert.fail('it never came'); };
 
-/** @param {object} [o] - goes to the service; `isMarked`: the mark is on the chain already; `looks`: what SovGuard says to an order or a message, when the listing has it on */
-async function dispatcher(t, { listing = LISTING, isMarked = true, ...o } = {}) {
+/** @param {object} [o] - goes to the service; `isMarked`: the mark is on the chain already; `sealedKinds`: what Junction41 says that it takes sealed; `looks`: what SovGuard says to an order or a message, when the listing has it on */
+async function dispatcher(t, { listing = LISTING, isMarked = true, sealedKinds, ...o } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-two-'));
   unlock(root);
   const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6 });
+  j41.sealedKinds = sealedKinds;
   const chain = new Map(TWO.map((i) => [i, identityOf([listing], { iAddress: i, isMarked })]));
   const sovagents = TWO.map((iAddress, i) => {
     const { wif, address } = testKey();
@@ -46,10 +47,10 @@ async function dispatcher(t, { listing = LISTING, isMarked = true, ...o } = {}) 
   await d.service.announce();
   const buyer = sideOf({ root, name: 'buyer', iAddress: BUYER, url: j41.url, now: Date.now, lines: d.lines });
   d.buy = async (sovagent, text, line = {}) => (await d.order(sovagent, text, line)).job;
-  d.order = async (sovagent, text, more = {}) => {
+  d.order = async (sovagent, text, { kind, ...more } = {}) => {
     const { iAddress } = sovagent;
     const [key] = await d.service.of(sovagent).announcer.keys();
-    const mine = await buyer.order({ text, to: iAddress, intakeKey: key.pub, line: {
+    const mine = await buyer.order({ kind, text, to: iAddress, intakeKey: key.pub, line: {
       service: 'translate', termsHash: listingTermsHash(listing), amount: 1, fee: 0.05, currency: 'VRSCTEST', payment: 'prepay', payTo: iAddress, sovguardToBuyer: null, sovguardToSeller: null, deadline: null, ts: Math.floor(Date.now() / 1000), ...more,
     } });
     const { line, signature, v, ...order } = mine.order();

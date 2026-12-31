@@ -6,7 +6,8 @@
 const { sovguardOn } = require('../access-contract-terms');
 const { whyNotKept } = require('../account-word');
 const { j41Source } = require('../access-contract-keycheck');
-const { readOnChainServices, serviceStatusOf, serviceTypeOf, servicesAdditions } = require('../onchain-listing');
+const { readOnChainServices, serviceStatusOf, servicesAdditions } = require('../onchain-listing');
+const { isHiredSealed } = require('./kinds');
 const { createLookAt } = require('./look-at');
 const { createAsker } = require('./sovguard-ask');
 const { createUsed } = require('./sovguard-used');
@@ -63,14 +64,15 @@ function createSovguard({ agentId, network, client, node, dir, published, said, 
 }
 
 /**
- * The listings of its work with `sovguard` as chosen: true for Junction41's, false for none. Null where they say so already. The field has
+ * The listings that are hired sealed, with `sovguard` as chosen: true for Junction41's, false for none. Null where they say so already. The field has
  * no word for one's own, so that changes nothing in it.
  */
 function listingFor(identityData, kind) {
   if (kind === 'own') return { why: null, additions: null };
   const read = readOnChainServices(identityData);
   if (!read.ok) return { why: read.code, additions: null };
-  const isIts = (e) => Boolean(e) && typeof e === 'object' && !Array.isArray(e) && serviceStatusOf(e) === 'active' && serviceTypeOf(e, null) === 'agent' && sovguardOn(e) !== (kind === 'j41');
+  const isSealed = isHiredSealed();
+  const isIts = (e) => Boolean(e) && typeof e === 'object' && !Array.isArray(e) && isSealed({ ...e, status: serviceStatusOf(e) }) && sovguardOn(e) !== (kind === 'j41');
   if (!read.services.some(isIts)) return { why: null, additions: null };
   return { why: null, additions: servicesAdditions(read.all.map((e) => (isIts(e) ? { ...e, sovguard: kind === 'j41' } : e)), identityData) };
 }

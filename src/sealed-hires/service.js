@@ -16,6 +16,7 @@ const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
 const { paidForFailed } = require('./disputes');
 const { codeOf, SENTENCES } = require('./errors');
+const { TAKEN, createKindsThere } = require('./kinds');
 const { createSealedHires } = require('./index');
 const { createLoop } = require('./loop');
 const { markFor, noteAnnounced } = require('./mark');
@@ -55,7 +56,8 @@ const ASKS = /extension|budget/;
  * @param {(agentInfo: object) => object} o.clientOf - Junction41's client, signed in as that sovagent
  * @param {() => object} o.chain - the Verus node of [chain]
  * @param {() => {ofBuyer: Function, signedBy: Function}} o.checks - hire-signature.js
- * @param {(agentInfo: object, job: object, line: object) => Promise<object|null>} o.rules - today's rules for a hire
+ * @param {(agentInfo: object, job: object, line: object, kind: string) => Promise<object|null>} o.rules - today's rules for a hire of this kind (kinds.js)
+ * @param {Record<string, (agentInfo: object) => Function>} [o.ways] - for each kind but work that is taken here: what is done with its hires (seller.js)
  * @param {(agentInfo: object) => boolean} o.hasRoom
  * @param {(hire: object, o: object) => 'yes'|'later'|'no'} o.mayExtend
  * @param {(hire: object, sealed: object) => Promise<object>} o.startWork - see desk.js
@@ -75,9 +77,12 @@ const ASKS = /extension|budget/;
  */
 function createSealedService({
   sovagents, agentDir, keystore, network, clientOf, chain, checks, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, clearOld = async () => {}, keepPayer = () => {}, keepSeller = () => true, sellersIn = null, onFailed = () => {}, goesOnAfterFailing = () => false,
-  needsContracts = () => false, chatOf = () => null, helpersOf = () => null,
+  needsContracts = () => false, chatOf = () => null, helpersOf = () => null, ways = {}, takes = TAKEN,
   isStopping = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now, isOn = SEALED_HIRES_ANNOUNCED, announcedIn, ask, settings, sovguardTimes,
 }) {
+  const homeless = takes.find((kind) => kind !== 'work' && !Object.hasOwn(ways, kind));
+  if (homeless) throw new Error(`Nothing here does a hire of the kind ${homeless}`);
+  const kindsThere = createKindsThere({ now });
   const parts = new Map(); // sovagent id -> its parts
   const faults = new Map(); // sovagent id -> why it has none
   const running = new Set();
@@ -95,7 +100,7 @@ function createSealedService({
     const client = () => j41;
     const { signMessage: sign, attest } = createSealedHireSigner({ key, seller: iAddress });
     const checkSigned = (o) => checks().signedBy(agentInfo, o);
-    const published = createPublished({ me: { ...me, get owner() { return guestIn(dir)?.owner ?? null; } }, network, node: chain, client, now });
+    const published = createPublished({ me: { ...me, get owner() { return guestIn(dir)?.owner ?? null; } }, network, node: chain, client, now, takes, kindsThere });
     const store = createIntakeStore(dir, { keystore });
     const said = createSaid({ dir, epochs: () => store.epochs() });
     const sovguard = createSovguard({ agentId: id, network, client, node: chain, dir: sellersIn ?? dir, published, said, settings, ask, times: sovguardTimes });
@@ -108,7 +113,7 @@ function createSealedService({
     const book = createOrdersBook({ agentDir: dir, now });
     const seller = createSeller({
       helpers: helpersOf(id),
-      sealed, book, bounties: createBountyNotes(dir, { now }), announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line) => rules(agentInfo, job, line), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
+      sealed, book, bounties: createBountyNotes(dir, { now }), announcer, published, client, sign, attest, checkSigned, checkBuyer: (job) => checks().ofBuyer(agentInfo, job), rules: (job, line, kind) => rules(agentInfo, job, line, kind), ways: Object.fromEntries(Object.entries(ways).map(([kind, of]) => [kind, of(agentInfo)])), checkPayment: (job, hire) => checkPayment(agentInfo, job, hire),
       hasRoom: () => !isStopping() && hasRoom(agentInfo), mayExtend, startWork, onFailed: (o) => onFailed(agentInfo, { ...o, seller }), goesOnAfterFailing, notePayer: (o) => keepPayer(agentInfo, o), takesOrders: () => isOn && !isStopping(), refusesOurs: sovguard.refusesOurs, emit, log, now,
     });
     const buyer = buyerFor({ sealed, key, dir, network, node: chain, client, checkSigned, sellersIn: sellersIn ?? dir, noteSeller: keepSeller, sovguard, log, now });

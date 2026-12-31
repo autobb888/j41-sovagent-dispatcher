@@ -52,10 +52,12 @@ function orderOf(job) {
  * @param {string} o.me - this sovagent's i-address
  * @param {{form: string, termsHash: string, entry: object, payTo: string[]}|null} o.listing - the listing of that name as it stands on the chain now (published.js), or null
  * @param {'j41'|null} o.sovguard - what this sovagent's signed binding says about SovGuard now
+ * @param {string} [o.kind] - of what is ordered (kinds.js). Only work has its price in the listing: what the others cost hangs on what is ordered, which stands in the sealed
+ *   part, so whoever does that kind holds the two against each other (seller.js: `ways`)
  * @param {boolean} [o.isOursRefused] - this sovagent doesn't want Junction41's SovGuard to read what it sends
  * @param {number} o.now - in seconds
  */
-function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) {
+function checkOrder(job, { me, listing, kind = 'work', sovguard, isOursRefused = false, now }) {
   const { text, order, line } = orderOf(job);
   if (line.to !== me || line.from === me) throw new HireError('HIRE_ORDER_NOT_MINE', { field: line.to !== me ? 'To' : 'From' });
   checkView(job, line);
@@ -66,7 +68,7 @@ function checkOrder(job, { me, listing, sovguard, isOursRefused = false, now }) 
   const { entry, payTo } = listing;
   if (listing.termsHash !== line.termsHash) throw new HireError('HIRE_ORDER_TERMS');
   const paid = satsOf(line.amount);
-  const asked = askedOf(entry, line.currency);
+  const asked = kind === 'work' ? askedOf(entry, line.currency) : 1;
   if (!asked || paid < asked) throw new HireError('HIRE_ORDER_PRICE');
   if (line.payment !== 'prepay') throw new HireError('HIRE_ORDER_PAYMENT');
   if (!payTo.includes(line.payTo)) throw new HireError('HIRE_ORDER_PAYTO');

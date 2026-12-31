@@ -8,6 +8,8 @@
  * (order-check.js), whether it was here before (orders-book.js), the buyer's signature at both sources, the rules of whoever runs the
  * sovagent; then it is opened and SovGuard looks at it. What is taken is on the disk before Junction41 hears of it.
  *
+ * What comes then hangs on what was hired, a sovagent's work, a computer, a model or data (kinds.js), and `ways` says it: the one place that tells them apart.
+ *
  * Junction41 says how far a job is: paid, delivered, sent back. It can't be proven wrong in all of it, but whatever the buyer signs
  * is only believed with their signature: that the work was sent back, that a rework was agreed to, that more is offered.
  */
@@ -22,6 +24,7 @@ const { createDesk } = require('./desk');
 const { HireError, codeOf, isNodeAway, sentenceOf } = require('./errors');
 const { createInbox } = require('./inbox');
 const { partsOf, waitOf } = require('./junction41');
+const { kindOf } = require('./kinds');
 const { HELD, heldError, heldSentence } = require('./look-at');
 const { checkOrder, checkView, orderOf } = require('./order-check');
 const { createSteps, OVER } = require('./steps');
@@ -39,7 +42,7 @@ const waitForAsk = (ages) => { const young = ages.filter((ms) => ms >= 0 && ms <
 const PAY_AGAIN_MS = 30_000;
 const DAY_MS = 24 * 3600 * 1000;
 /** What was signed is so for ever: an order that is refused for one of these can never be taken. */
-const NEVER = new Set(['HIRE_ORDER_PRICE', 'HIRE_ORDER_PAYMENT', 'HIRE_ORDER_FEE', 'HIRE_ORDER_DATA', 'HIRE_ORDER_OLD', 'HIRE_ORDER_DEADLINE', 'HIRE_ORDER_ASK', 'HIRE_ORDER_REFUSED', 'HIRE_SIGNATURE_WRONG']);
+const NEVER = new Set(['HIRE_ORDER_PRICE', 'HIRE_ORDER_PAYMENT', 'HIRE_ORDER_FEE', 'HIRE_ORDER_DATA', 'HIRE_ORDER_OLD', 'HIRE_ORDER_DEADLINE', 'HIRE_ORDER_ASK', 'HIRE_ORDER_FORM', 'HIRE_ORDER_REFUSED', 'HIRE_SIGNATURE_WRONG']);
 /** Nor for these, unless what it was held against comes from somebody who is some blocks behind, or was changed by hand just now. So they have to stand for an hour first. */
 const NEVER_IF_IT_STANDS = new Set(['HIRE_ORDER_LISTING', 'HIRE_ORDER_TERMS', 'HIRE_ORDER_PAYTO', 'HIRE_ORDER_SOVGUARD', 'SOVGUARD_OTHER_SIDE', 'HIRE_BOUNTY_DIFFERS']);
 const STANDS_MS = 3600 * 1000;
@@ -76,7 +79,15 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {(o: {by: string, text: string, signature: string}) => Promise<boolean|null>} o.checkSigned
  * @param {(job: object) => Promise<{ok: boolean, code?: string, message?: string, laterMs?: number}>} o.checkBuyer - the buyer's signature under
  *   the line, at both sources (hire-signature.js)
- * @param {(job: object, line: object) => Promise<{code: string, message: string}|null>} o.rules - today's rules for a hire
+ * @param {(job: object, line: object, kind: string) => Promise<{code: string, message: string}|null>} o.rules - today's rules for a hire of this kind
+ * @param {Record<string, (tools: object) => {begin: Function, goOn: Function, over: Function, came?: Function, no?: Function}>} [o.ways] - of each kind but work, what is done with
+ *   its hires once an order is open, on the disk, and every check before that has passed. Each gets (hire, job):
+ *     begin   it isn't answered yet: looked at each time, so what is under way already stays so
+ *     goOn    Junction41 has the answer. What it throws is tried again
+ *     over    nothing more comes in it
+ *     came    (hire, message): a message of the buyer's
+ *     no      (code, job): null, or a call that says no to this job, whose order can never be taken, and gives { reason }. Else Junction41 gets the word 'other'
+ *   `tools`: `answer(hire)` sends the yes to the order, for a kind that needs nothing with it; `say(hire, text)`; `kick(jobId)`; `stage(jobId, stage)` for the lists
  * @param {(job: object, hire: {buyer: string, price: string, orderedAt: number} | {buyer: string, part: object}) => Promise<{ok: boolean, code?: string, message?: string, isQuiet?: boolean, part?: object}>} o.checkPayment -
  *   before the work begins: is the hire paid, by the Verus node? With `part`: is that, which came on top of it? (work-payment-check.js)
  * @param {() => boolean} o.hasRoom - may one more worker start now?
@@ -90,7 +101,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  */
 function createSeller({
   sealed, book, bounties, announcer, published, client, sign, attest, checkSigned, checkBuyer, rules, checkPayment = async () => ({ ok: true }), hasRoom, mayExtend, startWork, notePayer = () => {}, refusesOurs = () => false, helpers = null,
-  takesOrders = () => true, onFailed = () => {}, goesOnAfterFailing = () => false, emit = () => {}, log = (line) => console.log(line), now = Date.now,
+  takesOrders = () => true, onFailed = () => {}, goesOnAfterFailing = () => false, ways: others = {}, emit = () => {}, log = (line) => console.log(line), now = Date.now,
 }) {
   const { me } = sealed;
   const states = new Map(); // ref -> what this run knows of the hire
@@ -144,8 +155,9 @@ function createSeller({
     if (typeof keyId === 'string' && !(await announcer.keyIds()).includes(keyId)) { leave(s); return; }
 
     const listing = line.to === me.iAddress ? await published.listing(line.service, { termsHash: line.termsHash }) : null;
+    const kind = listing ? kindOf(listing.entry) : 'work';
     const guard = announcer.choice(); // throws where a person has to choose first, or where Junction41's can't be asked
-    checkOrder(job, { me: me.iAddress, listing, sovguard: announcer.sovguard(), isOursRefused: refusesOurs(), now: Math.floor(now() / 1000) });
+    checkOrder(job, { me: me.iAddress, listing, kind, sovguard: announcer.sovguard(), isOursRefused: refusesOurs(), now: Math.floor(now() / 1000) });
     if ((guard.kind === 'j41') !== (line.sovguardToSeller === 'j41')) throw new HireError('HIRE_ORDER_SOVGUARD'); // chosen anew, and the key doesn't say it yet
     const entry = { ref: s.ref, ts: line.ts, jobId: s.jobId };
     const { isAllowed, held } = book.look(entry);
@@ -153,33 +165,38 @@ function createSeller({
     const signed = await checkBuyer(job);
     if (!signed.ok) throw new HireError(signed.code, { laterMs: signed.laterMs, sentence: signed.message });
     const award = await checkAward(job, line, { notes: bounties, client });
-    const no = await rules(job, line);
+    const no = await rules(job, line, kind);
     if (no) throw new HireError(no.code, { laterMs: no.laterMs, sentence: no.message });
 
     await book.note(entry);
     let opened = null;
-    try { opened = await sealed.openOrder({ line: text, order, intakeKeys: await announcer.keys(), isAllowed, jobId: s.jobId, guard }); } catch (e) {
+    try { opened = await sealed.openOrder({ line: text, order, intakeKeys: await announcer.keys(), kind, isAllowed, jobId: s.jobId, guard }); } catch (e) {
       if (HELD.has(e.code)) await book.hold(entry, e);
       throw e;
     }
     award.words(opened.text);
     const hire = await opened.take({ jobId: s.jobId });
     await hire.keep({ buyerSignature: job.hire.signature, isUnsure: opened.isUnsure, check: opened.check, ...(listing.form === 'offer' && { offer: listing.value }) });
-    await answer(s, hire);
+    await wayOf(hire).begin(s, hire, job);
   }
 
   /**
    * An order that can never be taken is declined: its buyer hears a no, and the place of a bounty's winner is free again. Junction41 gets the word 'other' and no
-   * more, since it isn't told what is wrong with a sealed order. Throws `e` again for every other one, and where the no didn't get through: then it waits.
+   * more, since it isn't told what is wrong with a sealed order; for some kinds it has a better word (`ways`). Throws `e` again for every other one, and where the no
+   * didn't get through: then it waits.
    */
   async function decline(s, e) {
     const code = codeOf(e);
     if (!NEVER.has(code) && !(NEVER_IF_IT_STANDS.has(code) && s.code === code && now() - s.since >= STANDS_MS)) throw e;
-    try { await client().declineJob(s.jobId, { reason: 'other' }); } catch { throw e; }
+    let reason = 'other';
+    try {
+      const say = Object.values(theirs).map((way) => way.no?.(code, s.job)).find(Boolean);
+      if (say) ({ reason } = await say()); else await client().declineJob(s.jobId, { reason });
+    } catch { throw e; }
     clear(s);
     Object.assign(s, { stage: 'declined', code, sentence: sentenceOf(e) });
     tell(s, 'declined', `${code}: ${s.sentence} It was declined, and the buyer reads that you said no.`);
-    emit('job.declined', { jobId: s.jobId, agentId: me.id, code, reason: 'other', sealed: true });
+    emit('job.declined', { jobId: s.jobId, agentId: me.id, code, reason, sealed: true });
   }
 
   /** The accept: signed once, and the same bytes each time it goes. Before that this order counts as taken. */
@@ -397,16 +414,15 @@ function createSeller({
     return endsAt;
   }
 
-  async function goOn(s, hire, job, { isAsked }) {
+  async function goOn(s, hire, job, o) {
     const { status } = job;
     if (job.hire?.text !== hire.line) throw new HireError('HIRE_ORDER_VIEW', { field: 'the line' });
-    if (status === 'requested') { await answer(s, hire); return; }
+    const way = wayOf(hire);
+    if (status === 'requested') { await way.begin(s, hire, job); return; }
     if (OVER.has(status)) {
       await steps.goOn(hire, status);
-      await stopWork(s, status);
+      await way.over(s, hire, job);
       s.stage = 'over';
-      await helpers?.close(hire); // first: what it signs is that nothing of the hire is left with a worker
-      await endWork({ hire, jobId: s.jobId, client, attest, now });
       tell(s, status, `over (${status}).`);
       return;
     }
@@ -414,6 +430,22 @@ function createSeller({
     checkView(job, hire.facts(), { isTaken: true });
     if (s.stage === null) s.stage = 'taken';
     const waiting = await steps.goOn(hire, status);
+    const held = await way.goOn(s, hire, job, o);
+    const stuck = waiting.find((w) => w.code);
+    if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined, ...(stuck.said && { sentence: stuck.said }) });
+    if (held) throw held; // last, so that the hire itself went on
+  }
+
+  async function workIsOver(s, hire, { status }) {
+    await stopWork(s, status);
+    s.stage = 'over';
+    await helpers?.close(hire); // first: what it signs is that nothing of the hire is left with a worker
+    await endWork({ hire, jobId: s.jobId, client, attest, now });
+  }
+
+  /** Gives what the owner has to see of a payment, once all else went on, or null. */
+  async function goOnWithWork(s, hire, job, { isAsked }) {
+    const { status } = job;
     await settleAsks(s, hire, job, isAsked);
     const endsAt = await sessionEnd(s, hire, job);
     if (AT_WORK.has(status)) {
@@ -442,10 +474,26 @@ function createSeller({
     }
     await helpers?.news(hire, (key, step) => tellWorker(hire, job, key, step));
     await drain(s, hire);
-    const stuck = waiting.find((w) => w.code);
-    if (stuck) throw new HireError('HIRE_STEP_LATER', { why: stuck.code, laterMs: stuck.laterMs ?? undefined, ...(stuck.said && { sentence: stuck.said }) });
     const held = s.unseen.find((is) => !is.isQuiet);
-    if (held) throw unpaid(held); // last, so that the hire itself went on
+    return held ? unpaid(held) : null;
+  }
+
+  // ── by what was hired ───────────────────────────────────────────────────────
+
+  const byJobId = (jobId) => [...states.values()].find((x) => x.jobId === jobId);
+  const theirs = Object.fromEntries(Object.entries(others).map(([kind, make]) => [kind, make({
+    me, sealed, announcer, published, client, sign, now, log, emit,
+    answer: (hire) => answer(byJobId(hire.jobId), hire),
+    say: (hire, text) => { const s = byJobId(hire.jobId); if (s) say(s, text); },
+    kick: (jobId) => { const s = byJobId(jobId); if (s) kick(s); },
+    stage: (jobId, stage) => { const s = byJobId(jobId); if (s) s.stage = stage; },
+  })]));
+  /** For another kind the hire and its job are all that its part of the program gets. */
+  const asWay = (way) => ({ begin: (s, hire, job) => way.begin(hire, job), goOn: (s, hire, job, o) => way.goOn(hire, job, o), over: (s, hire, job) => way.over(hire, job) });
+  const ways = { work: { begin: answer, goOn: goOnWithWork, over: workIsOver }, ...Object.fromEntries(Object.entries(theirs).map(([kind, way]) => [kind, asWay(way)])) };
+  function wayOf(hire) {
+    if (!Object.hasOwn(ways, hire.kind)) throw new HireError('HIRE_KIND_NOT_HERE');
+    return ways[hire.kind];
   }
 
   /** Its time is over, and the worker wasn't told. It has a timer of its own, which is late where the computer slept, and 10 minutes after the end Junction41 closes the hire. */
@@ -533,6 +581,7 @@ function createSeller({
         async message(m) {
           const s = stateHere();
           const { kind, commit, no, about } = m;
+          if (hire.kind !== 'work') { await theirs[hire.kind]?.came?.(hire, m); if (s) kick(s); return; }
           if (asks.isReason(kind)) await asks.keep(hire, m);
           if (kind === 'rejection_reason') await hire.change((kept) => { (kept.rejections ??= {})[about.delivery] ??= { no, commit }; });
           if (FOR_WORKER.has(kind)) {
@@ -570,22 +619,22 @@ function createSeller({
 
     /** Something of this hire changed elsewhere on this computer. */
     heard(jobId) {
-      const s = [...states.values()].find((x) => x.jobId === jobId);
+      const s = byJobId(jobId);
       if (s) kick(s);
     },
     /** The buyer ends the session, and gave no reason with it: the worker brings what it has. */
     async askedToEnd(jobId) {
-      const s = [...states.values()].find((x) => x.jobId === jobId);
+      const s = byJobId(jobId);
       const hire = s && sealed.open(s.ref);
-      if (!hire || hire.jobId !== jobId) return;
+      if (!hire || hire.jobId !== jobId || hire.kind !== 'work') return;
       await tellWorker(hire, s.job, `end-${hire.kept().round?.no ?? 0}`, { what: 'end' });
       await run(s, { isForced: true });
     },
     /** The buyer wants a JailBox for this hire. There is none, and they hear why. */
     async noJailbox(jobId) {
-      const s = [...states.values()].find((x) => x.jobId === jobId);
+      const s = byJobId(jobId);
       const hire = s && sealed.open(s.ref);
-      if (!hire || hire.jobId !== jobId || s.isJailboxTold) return;
+      if (!hire || hire.jobId !== jobId || hire.kind !== 'work' || s.isJailboxTold) return;
       s.isJailboxTold = true;
       say(s, `HIRE_NO_JAILBOX: ${sentenceOf(new HireError('HIRE_NO_JAILBOX'))}`);
       if (AT_WORK.has(s.job.status)) await hire.say({ id: 'no-jailbox', kind: 'chat', text: NO_JAILBOX }).catch((e) => say(s, `${codeOf(e)}: the buyer couldn't be told about the JailBox.`));

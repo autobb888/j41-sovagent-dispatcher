@@ -22,7 +22,7 @@ const { MARK } = require('./published');
  */
 async function whyNotHired({ iAddress, published, client, epochs, sovguardTrouble, isRunning, isOn, now = Date.now }) {
   if (!isOn) return 'OFF';
-  if (!await published.sellsWork()) return 'NOTHING_FOR_SALE';
+  if (!await published.sells()) return 'NOTHING_FOR_SALE';
   if (!(await published.marks()).every(Boolean)) {
     const { why } = markFor({ identity: await published.identity() });
     return why ?? (isRunning ? 'MARK_WAITS' : 'NOT_RUNNING');
@@ -41,7 +41,7 @@ async function whyNotHired({ iAddress, published, client, epochs, sovguardTroubl
 /** Why, and what to do. */
 const HERE = {
   OFF: ['Sealed hires aren\'t there on mainnet yet, and there is no other kind', 'Wait for a version that has them'],
-  NOTHING_FOR_SALE: ['It has no listing of its work that is on', 'Look at its listings: j41-dispatcher inspect <sovagent>'],
+  NOTHING_FOR_SALE: ['It has no listing that is on and is hired sealed', 'Look at its listings: j41-dispatcher inspect <sovagent>'],
   NOT_RUNNING: ['The dispatcher doesn\'t run, so nobody would answer', 'Start it: j41-dispatcher start'],
   KEY_NAMES_OLD: ['What it has on the chain still has the old names, and so nothing there can say that it takes hires', 'Move it once: j41-dispatcher keys move <sovagent>'],
   MARK_WAITS: ['Buyers go by a mark on the chain that it doesn\'t have yet', 'Leave the dispatcher running. It writes the mark in the next minutes, for the usual fee of a transaction'],

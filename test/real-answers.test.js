@@ -17,6 +17,8 @@ const { offersOf } = require('../src/offers');
 const { createPublished } = require('../src/sealed-hires/published');
 const { runAccount } = require('../src/account-commands');
 const { contentOf } = require('./helpers/offer-chain');
+const { keyOf } = require('./helpers/key-of');
+const { testKey } = require('./helpers/real-identity');
 
 const NETWORK = 'verustest';
 const KINDS = { agent: 'letters', compute: 'small-box', data: 'datasets', model: 'llama', skill: 'skills' };
@@ -46,18 +48,20 @@ test('what a seller of each kind says is read: the status, the kind, and the off
   assert.deepEqual(statusOf(real('moved-seller.older-form-in-block')), { status: 'active', unparseable: false }, 'an object in the older form');
 });
 
-test('a sealed hire of each kind isn\'t held for its seller\'s status, and one of a seller who is closed is', async () => {
+test('a sealed hire of each kind isn\'t held for its seller\'s status, nor one of data or of a computer for a price that isn\'t the listing\'s; one of a seller who is closed is', async () => {
   const cli = require('../src/cli.js');
   fs.mkdirSync(path.join(process.env.HOME, '.j41', 'dispatcher', 'agents', 'agent-1'), { recursive: true });
   fs.writeFileSync(path.join(process.env.HOME, '.j41', 'dispatcher', 'agents', 'agent-1', 'agent-config.json'), JSON.stringify({ executor: 'local-llm', llmProvider: 'custom', llmBaseUrl: 'https://model.example/v1', llmModel: 'm' }));
   const rules = async (is, kind = 'agent') => {
-    const me = { id: 'agent-1', kind, identity: is.identity.name, iAddress: is.identity.identityaddress };
+    const who = { id: 'agent-1', identity: is.identity.name, iAddress: is.identity.identityaddress, ...testKey() };
+    const me = { ...who, kind, key: keyOf(who) };
     const listing = { id: 'svc-1', name: 'It', serviceType: { compute: 'compute', data: 'dataset', model: 'api-endpoint', skill: 'dataset' }[kind] ?? 'agent', price: 1, currency: 'VRSCTEST', sessionParams: { duration: 60 } };
     const state = {
       agents: [me], agentSessions: new Map([['agent-1', { agent: { client: client(is) }, authedAt: Date.now() }]]), capabilities: new Map([['agent-1', { services: [listing] }]]), llmHealth: new Map([['agent-1', { ok: true, at: Date.now() }]]),
       disputePolicy: new Map(), agentMarkup: new Map(), seen: new Map(), active: new Map(), pendingPayment: new Map(), heldHires: new Map(), modelWatch: { check: async () => {} },
+      chainSource: { describe: () => ({ state: 'not_configured' }) },
     };
-    return cli.sealedHireRules(state, me, { id: 'job-1', serviceId: 'svc-1', buyerVerusId: 'iBuyerTest111111111111111111111111', amount: 1, currency: 'VRSCTEST' });
+    return cli.sealedHireRules(state, me, { id: 'job-1', serviceId: 'svc-1', buyerVerusId: 'iBuyerTest111111111111111111111111', amount: kind === 'agent' ? 1 : 7, currency: 'VRSCTEST' }, null, { agent: 'work', compute: 'computer', model: 'model' }[kind] ?? 'data');
   };
   for (const [moment, [kind]] of Object.entries(SELLERS)) assert.equal(await rules(real(moment), kind), null, moment);
   assert.match((await rules(real('seller-agent.inactive'))).message, /doesn't take this buyer's hires now/);

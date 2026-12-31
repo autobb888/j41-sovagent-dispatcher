@@ -64,29 +64,31 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
     /**
      * Buyer: seals the text of an order, and keeps all that is needed later before anybody hears of it. `line` has the other
      * fields of the line that the buyer signs (buildHireLine in the SDK). Sign `hire.line`, then `keep({ signature })`. `guard`: whose
-     * SovGuard this side has when the hire begins (sovguard-choice.js).
+     * SovGuard this side has when the hire begins (sovguard-choice.js). `kind`: what is ordered (kinds.js); `text` can be a function of the hire's secrets then. `keepToo`
+     * gives what of those secrets is needed after the seller's answer, when `jobSecret` goes: it stands in what the hire keeps from the start.
      */
-    async order({ text, to, intakeKey, line, guard = null }) {
+    async order({ text, to, intakeKey, line, kind = 'work', keepToo = null, guard = null }) {
       const trouble = folders.trouble({ isNew: true });
       if (trouble) throw trouble;
-      const { facts, send, keep } = await sealHirePacket({ text, from: me.iAddress, to, intakeKey });
+      const { facts, send, keep } = await sealHirePacket({ kind, text, from: me.iAddress, to, intakeKey });
       const signed = buildHireLine({ ...line, ...facts, from: me.iAddress, to });
       return hireOf(folders.make({ ref: jobRef(signed), role: 'buyer' }, {
-        line: signed, order: send, accept: null, s: null, kHire: text64(keep.kHire), jobSecret: text64(keep.jobSecret), signSecret: text64(keep.signSecret), guard, more: {},
+        line: signed, order: send, accept: null, s: null, kHire: text64(keep.kHire), jobSecret: text64(keep.jobSecret), signSecret: text64(keep.signSecret), guard, ...(kind !== 'work' && { kind }), more: { ...await keepToo?.(keep) },
       }));
     },
 
     /**
      * Seller: opens an order. Before this the caller has checked the buyer's signature, and the line against the listing. It
      * writes nothing. SovGuard looks at the text before anybody gets it; `isAllowed`: a person has let it through. `jobId`: for the
-     * pass of Junction41's; `guard`: whose SovGuard this side has when the hire begins. `take` takes the hire: its keys are on the disk when it resolves, and then `answer()` is signed and sent.
+     * pass of Junction41's; `guard`: whose SovGuard this side has when the hire begins; `kind`: what the listing in the line sells (kinds.js). A text of another kind
+     * is refused. Only work has a text for somebody to read, so SovGuard gets no other: it would only hear what was ordered. `take` takes the hire: its keys are on the disk when it resolves, and then `answer()` is signed and sent.
      */
-    async openOrder({ line, order, intakeKeys, isAllowed = false, jobId = null, guard = null }) {
+    async openOrder({ line, order, intakeKeys, kind = 'work', isAllowed = false, jobId = null, guard = null }) {
       const trouble = folders.trouble({ isNew: true });
       if (trouble) throw trouble;
       if (parseHireLine(line).to !== me.iAddress) throw new HireError('HIRE_VALUE', { field: 'To' });
-      const { ref, text, kHire, line: read } = await openHirePacket({ line, ...order }, intakeKeys);
-      const { no, isUnsure = false, check = null } = isAllowed ? {} : await lookedAt(lookAt, { hire: { ref, jobId, role: 'seller', line: read, guard }, what: 'order', words: [text] });
+      const { ref, text, kHire, line: read } = await openHirePacket({ line, ...order }, intakeKeys, kind);
+      const { no, isUnsure = false, check = null } = isAllowed || kind !== 'work' ? {} : await lookedAt(lookAt, { hire: { ref, jobId, role: 'seller', line: read, guard }, what: 'order', words: [text] });
       if (no) throw heldError(no);
       const { packet, wrap, buyerJobKey, buyerSigKey } = order;
       return {
@@ -101,7 +103,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
           const { send, keep } = await sealAccept({ line, buyerJobKey, kHire, ts });
           try {
             return hireOf(folders.make({ ref, role: 'seller', jobId }, {
-              line, order: { packet, wrap, buyerJobKey, buyerSigKey }, accept: send, s: text64(keep.s), kHire: text64(kHire), signSecret: text64(keep.signSecret), guard, more: {},
+              line, order: { packet, wrap, buyerJobKey, buyerSigKey }, accept: send, s: text64(keep.s), kHire: text64(kHire), signSecret: text64(keep.signSecret), guard, ...(kind !== 'work' && { kind }), more: {},
             }));
           } catch (e) {
             if (e.code !== 'HIRE_FOLDER_EXISTS') throw e;

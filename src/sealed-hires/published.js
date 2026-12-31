@@ -17,17 +17,24 @@ const { hasMoved, valuesOf } = require('../key-names');
 const { offerNamed } = require('../offers');
 const { readOnChainServices, serviceTypeOf, valueText } = require('../onchain-listing');
 const { accountWord } = require('../account-word');
+const { inspectChainSalesStatus } = require('../buyer-allowlist');
 const { HireError } = require('./errors');
+const { TAKEN, isHiredSealed } = require('./kinds');
 
 const KEPT_MS = 60_000;
+/**
+ * Junction41 gives ten such answers a minute, and many sovagents may ask from behind one address. So what it showed holds as long as the node shows what it showed
+ * then, for this long. Where the two don't say the same it is asked again, but not more often than this.
+ */
+const SHOWN_KEPT_MS = 10 * 60_000;
+const SHOWN_AGAIN_MS = 15_000;
 /** A listing that was changed just now is asked about once more, but not with every order. */
 const AGAIN_MS = 5000;
 const MARK = 'hires-v2';
 
-const isWorkThatIsOn = (entry) => (entry.status ?? 'active') === 'active' && serviceTypeOf(entry, null) === 'agent';
-/** What a list of services says of SovGuard: 'yes', 'no', or 'none' where no listing for its work is on. One that says yes is enough. */
+/** What a list of services says of SovGuard: 'yes', 'no', or 'none' where nothing that is hired sealed is on. One that says yes is enough. */
 function says(services) {
-  const its = services.filter(isWorkThatIsOn);
+  const its = services.filter(isHiredSealed());
   return its.some(sovguardOn) ? 'yes' : its.length ? 'no' : 'none';
 }
 
@@ -38,31 +45,52 @@ function says(services) {
  * @param {'verus'|'verustest'} o.network
  * @param {() => object} o.node - the chain source of the config
  * @param {() => object} o.client - Junction41's, signed in as this sovagent
- * @param {(entry: object) => boolean} [o.isOn] - which listings count. Sealed hires are for work only; what else is sold is for hires that Junction41 can read
+ * @param {string[]} [o.takes] - the kinds of hire whose listings count (kinds.js)
+ * @param {(types: string[], client: object) => Promise<(type: string) => boolean>} [o.kindsThere] - what Junction41 takes sealed (kinds.js): for one's own listings, where a kind counts
+ *   only once it does. Left out: it isn't asked
+ * @param {(entry: object) => boolean} [o.isOn] - which listings count, in the place of both
  */
-function createPublished({ me, network, node, client, now = Date.now, isOn = isWorkThatIsOn }) {
+function createPublished({ me, network, node, client, now = Date.now, takes = TAKEN, kindsThere = null, isOn = isHiredSealed(takes) }) {
   let kept = null;
   let running = null; // the question that is under way
+  let shown = null; // what Junction41 showed last: { at, answer, beside } with what the node had then. `isDoubted`: the two didn't say the same
 
-  async function ask() {
+  const holds = (is) => Boolean(is) && now() >= is.at && now() - is.at <= (is.isDoubted ? SHOWN_AGAIN_MS : SHOWN_KEPT_MS);
+
+  async function askJunction41() {
+    const is = await client().getIdentityRaw();
+    return is?.data ?? is ?? {};
+  }
+
+  async function ask(isCurrent) {
     const source = node();
     const isAlone = source.describe().state === 'not_configured';
-    const [ours, theirs] = await Promise.all([
-      isAlone ? null : source.getIdentityNow(me.iAddress),
-      client().getIdentityRaw(),
-    ]);
-    const { identity, content } = theirs?.data ?? theirs ?? {};
+    const before = !isAlone && holds(shown) ? shown : null;
+    const [ours, first] = await Promise.all([isAlone ? null : source.getIdentityNow(me.iAddress), before ? null : askJunction41()]);
+    const beside = JSON.stringify(ours?.identity ?? null);
+    const isSame = before?.beside === beside;
+    const theirs = first ?? (isSame ? before.answer : await askJunction41());
+    if (!isSame && theirs.identity && isCurrent()) shown = { at: now(), answer: theirs, beside };
+    const { identity, content } = theirs;
     if (!identity || (!isAlone && !ours?.identity)) throw new HireError('HIRE_LISTING_UNREAD', { laterMs: AGAIN_MS });
     if (identity.identityaddress && identity.identityaddress !== me.iAddress) throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
-    const shown = { identity, content };
-    if (isAlone) return { at: now(), sources: [shown] };
-    const isMoved = hasMoved(shown) || hasMoved(ours);
-    return { at: now(), sources: [{ identity: ours.identity, content: (isMoved && await source.getContentNow(me.iAddress)) || undefined }, shown] };
+    const hasIt = { identity, content };
+    if (isAlone) return { at: now(), ...await counted([hasIt]) };
+    const isMoved = hasMoved(hasIt) || hasMoved(ours);
+    return { at: now(), ...await counted([{ identity: ours.identity, content: (isMoved && await source.getContentNow(me.iAddress)) || undefined }, hasIt]) };
+  }
+
+  /** The sources, and which kinds of what they have Junction41 takes: `isThere`. */
+  async function counted(sources) {
+    if (!kindsThere) return { sources };
+    const types = sources.flatMap((i) => { const { ok, services = [] } = readOnChainServices(i); return ok ? services.filter(isOn).map((entry) => serviceTypeOf(entry, null)) : []; });
+    const isThere = await kindsThere(types, client());
+    return { sources: sources.map((i) => ({ ...i, isThere })) };
   }
 
   /** One question for all who come while it runs. Its answer is kept, a failure isn't; after `forget` neither counts for whoever comes then. */
   function question() {
-    const its = ask().then((is) => { if (running === its) kept = is; return is; }).finally(() => { if (running === its) running = null; });
+    const its = ask(() => running === its).then((is) => { if (running === its) kept = is; return is; }).finally(() => { if (running === its) running = null; });
     running = its;
     return its;
   }
@@ -79,7 +107,10 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
   /** The same from every source, or it doesn't count. */
   function agreed(sources, look) {
     const all = sources.map(look);
-    if (all.some((x) => JSON.stringify(x) !== JSON.stringify(all[0]))) throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
+    if (all.some((x) => JSON.stringify(x) !== JSON.stringify(all[0]))) {
+      if (shown) shown.isDoubted = true; // one of the two is behind, and the node may show then what it shows now
+      throw new HireError('HIRE_LISTING_UNSURE', { laterMs: KEPT_MS });
+    }
     return all[0];
   }
 
@@ -88,7 +119,7 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
     if (!services.ok) throw new HireError('HIRE_LISTING_UNREAD', { why: services.code, laterMs: KEPT_MS });
     return services.services;
   };
-  const servicesOf = (source) => allOf(source).filter(isOn);
+  const servicesOf = (source) => allOf(source).filter((entry) => isOn(entry) && (source.isThere?.(serviceTypeOf(entry, null)) ?? true));
   /**
    * The addresses that count as paying it, the best one first: its own identity's, and that of its keys where one of them is enough to spend. One that
    * somebody runs for its owner: the owner's alone. None where that isn't clear, or isn't what was agreed here.
@@ -148,7 +179,7 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
     },
     /** What its account says of who checks what comes in when it buys (account-word.js), asked anew each time. */
     accountWord: () => accountWord({ iAddress: me.iAddress, network, node: node(), client: client() }),
-    /** By the node alone: is no listing of its work on? False where the node doesn't answer. For what this sovagent buys: nobody who lists nothing waits for Junction41's word on it. */
+    /** By the node alone: is nothing on that is hired sealed? False where the node doesn't answer. For what this sovagent buys: nobody who lists nothing waits for Junction41's word on it. */
     async isUnlistedAtNode() {
       try {
         const is = await node().getIdentityNow(me.iAddress);
@@ -161,9 +192,14 @@ function createPublished({ me, network, node, client, now = Date.now, isOn = isW
     marks: async () => (await read()).map((i) => isMarked(i.identity, network)),
     /** The identity as the node of [chain] has it, or Junction41 where there is no node. */
     identity: async () => (await read())[0].identity,
-    /** Does it sell its work at all? */
-    sellsWork: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
-    forget() { kept = null; running = null; },
+    /**
+     * Whom it takes hires from, as the chain says it: { status, unparseable } of buyer-allowlist.js. A seller may just have changed it, so the node is asked for
+     * each order. Junction41 is only where the node shows something else than before, or where there is none.
+     */
+    salesStatus: async () => agreed(await read(node().describe().state === 'not_configured' ? KEPT_MS : 0), ({ identity }) => inspectChainSalesStatus({ identity }, network)),
+    /** Does it sell anything that is hired sealed? */
+    sells: async () => agreed(await read(), (i) => servicesOf(i).length > 0),
+    forget() { kept = null; running = null; shown = null; },
   };
 }
 

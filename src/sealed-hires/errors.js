@@ -42,6 +42,7 @@ const SENTENCES = {
   HIRE_ORDER_AHEAD: 'The time in the order is still to come. Look at the clock of this computer. It is tried again',
   HIRE_ORDER_DEADLINE: 'The day until which the buyer wanted the work is past. It wasn\'t taken',
   HIRE_ORDER_USED: 'This order was here before, and each counts once. It wasn\'t taken. The buyer can order again',
+  HIRE_KIND_NOT_HERE: 'This program doesn\'t know this kind of hire, so nothing is done for it here. Update it, or go on with the program that took the hire',
   HIRE_ORDER_REFUSED: 'You refused this order, so it isn\'t taken',
   HIRE_ORDERS_DAMAGED: 'The list of the orders that were here can\'t be read, so no sealed hire is taken. Take sealed-orders.json in the sovagent\'s folder back from a copy, or delete it: then an order of the last day could count twice',
   // The award of a bounty, at who posted it
