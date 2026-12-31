@@ -156,6 +156,67 @@ test('sweepDisputesForRefund: in a hire of an offer the buyer gets the share tha
   assert.deepEqual(done, { half: [[[50, false]], 50, 1.25], silent: [[], undefined, undefined], nothing: [[], undefined, undefined] });
 });
 
+/** A hire of an offer that says nothing of money back, or that nothing comes back, where nothing was delivered. */
+function silentHire(events, { id = 'job-silent', dispute = {}, terms, ...job } = {}) {
+  const { newBuyer, newJob, offerFacts } = require('./helpers/signed-hire');
+  const { REVIEW } = require('./helpers/offers');
+  const { value, ...order } = offerFacts({ ...REVIEW, ...(terms && { terms }) });
+  const { hire } = newJob({ buyer: { ...newBuyer(), iAddress: BUYER_I }, order });
+  const state = makeState({ job: makeUndeliveredJob({ id, hire, terms: { form: 'offer', ruleVersion: '0', text: value }, ...job }), dispute: { ...makeConfidentDispute(), ...dispute }, respondCalls: [], events });
+  const said = [];
+  state._testAgentSession.client.sendChatMessage = async (jobId, text) => { if (state.isChatDown) throw new Error('503'); said.push([jobId, text]); };
+  return { state, said };
+}
+async function heard(work) {
+  const lines = [];
+  const { log } = console;
+  console.log = (line) => lines.push(line);
+  try { await work(); } finally { console.log = log; }
+  return lines.join('\n');
+}
+
+test('a dispute that only the seller can answer is said at each start and once a day, with the time it ends, as an event, in `refunds list`, and to the buyer', async (t) => {
+  clearLedger();
+  const { refundsList } = require('../src/cli.js');
+  const events = [];
+  const endsAt = new Date(Date.now() + 50 * 3600_000).toISOString();
+  const { state, said } = silentHire(events, { dispute: { deadline_at: endsAt } });
+  const sweep = (s = state) => heard(() => sweepDisputesForRefund(s));
+  state.isChatDown = true;
+  const words = new RegExp(`Nothing was delivered in job-silent, and the offer names no share that comes back\\. ${BUYER_I} paid 2\\.5 VRSCTEST and hears from you what becomes of it\\. Your time to answer ends at ${endsAt.slice(0, 10)} ${endsAt.slice(11, 16)} UTC\\. Answer it: j41-dispatcher respond-dispute job-silent --agent agent-5 --action refund --refund-percent <1-100>`);
+  const first = await sweep();
+  assert.match(first, words);
+  assert.match(first, /couldn't be told that you answer their dispute yourself \(503\)\. It is tried again/);
+  state.isChatDown = false;
+  assert.doesNotMatch(await sweep(), /Nothing was delivered in/, 'not with every look');
+  await sweep();
+  assert.deepEqual(events.map(({ t: type, d }) => [type, d.jobId, d.agentId, d.endsAt]), [['dispute.needs_answer', 'job-silent', 'agent-5', endsAt]]);
+  assert.deepEqual(said, [['job-silent', 'Nothing was delivered in this hire, so Junction41 opened a dispute for you. My program doesn\'t answer it: I answer it myself.']], 'once, and no money is promised');
+  assert.match(await heard(() => refundsList({ agents: [] })), words);
+
+  t.mock.method(Date, 'now', () => Date.parse(endsAt) + 1);
+  const later = await sweep();
+  assert.match(later, /Your time to answer ended at .* UTC\. You can still answer as long as the dispute is open/);
+  t.mock.restoreAll();
+  const again = silentHire(events, { dispute: { deadline_at: endsAt } });
+  assert.match(await sweep(again.state), words, 'at each start');
+  assert.deepEqual([events.length, again.said], [1, []]);
+
+  const answered = silentHire(events, { dispute: { action: 'rejected' } });
+  await sweep(answered.state);
+  assert.doesNotMatch(await heard(() => refundsList({ agents: [] })), /job-silent/);
+  assert.deepEqual([readLedger(), events.length], [{}, 1]);
+});
+
+test('an offer that gives nothing back says so to its seller, and a dispute without a time names none', async () => {
+  const events = [];
+  const { state } = silentHire(events, { id: 'job-none', terms: { refundPercent: 0 } });
+  const text = await heard(() => sweepDisputesForRefund(state));
+  assert.match(text, /and the offer gives nothing back then\./);
+  assert.doesNotMatch(text, /Your time to answer/);
+  assert.equal(events[0].d.endsAt, null);
+});
+
 // ── Test 2: Unverified target → needs_review, respondToDispute still called ──
 
 test('sweepDisputesForRefund: unverified target (raised_by≠buyerVerusId) → respondToDispute called, needs_review, refund.needs_review emitted', async () => {

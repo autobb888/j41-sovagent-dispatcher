@@ -516,6 +516,21 @@ test('Junction41 opened a dispute because no work began: it is answered with sea
   assert.equal(w.j41.seen.some((s) => s.includes('LLM provider')), false, 'Junction41 gets no word of it');
 });
 
+test('a sealed hire of an offer that names no share: nobody answers in the seller\'s name, and the buyer reads that the seller does it, once', async (t) => {
+  const w = await world(t);
+  const { mine, job } = await w.buy();
+  await w.poll();
+  await until(() => job.accepted);
+  await mine.accepted((({ text, swrap, sellerSigKey, confirm }) => ({ text, swrap, sellerSigKey, confirm }))(job.accept));
+  w.j41.pay(job.id);
+  w.j41.dispute(job.id, BUYER);
+  job.terms = { form: 'offer', ruleVersion: '0' };
+  for (let i = 0; i < 2; i += 1) await cli.sweepDisputesForRefund(w.state);
+  const got = (await wordsOf(mine)).filter((m) => /Junction41 opened a dispute for you/.test(m.text));
+  assert.deepEqual([got.length, job.dispute.action, cli.loadPendingRefunds()[job.id]], [1, 'pending', undefined], w.said.join('\n'));
+  assert.equal(w.j41.seen.some((s) => s.includes('opened a dispute for you')), false, 'Junction41 gets no word of it');
+});
+
 test('a refund that isn\'t what was answered here waits for a person', async (t) => {
   const w = await world(t);
   const { job } = await w.buy();

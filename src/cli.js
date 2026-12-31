@@ -15246,6 +15246,7 @@ async function sweepDisputesForRefund(state) {
   } = require('./dispute-sweep.js');
   const { resolveRefundTarget } = require('./refund-target.js');
   const { answerDispute, refundEntry, refundOwed } = require('./sealed-hires/disputes');
+  const toAnswer = require('./disputes-to-answer');
 
   const selfAddresses = new Set();
   for (const a of state.agents) {
@@ -15300,6 +15301,7 @@ async function sweepDisputesForRefund(state) {
         else if (!job) try { await closeIfPaid(agent, jobId, e); } catch { /* asked again by the next sweep, and before it is sent */ }
       }
 
+      toAnswer.forget(DISPATCHER_DIR, agentInfo.id, jobs, disputeByJobId);
       const refundable = selectRefundableDisputes(jobs, disputeByJobId);
       logUnselectedDisputes(jobs.filter((job) => !isDefaultedSale(job)), disputeByJobId, refundable);
       if (refundable.length === 0) continue;
@@ -15332,9 +15334,15 @@ async function sweepDisputesForRefund(state) {
         const terms = termsFor(state, agentInfo.id, jobId, job);
         const share = terms.isOffer ? terms.refundPercent : 100;
         if (dispute.action !== 'refund' && !share) {
-          const said = (state._nothingOwed ??= new Set());
-          if (!said.has(jobId)) console.log(`[DisputeSweep] ${agentInfo.id}: ${refundKeyShort(jobId)} — nothing was delivered, and the offer ${share === 0 ? 'gives nothing back' : 'names no share that comes back, so you say it'}. Answer the buyer yourself: j41-dispatcher respond-dispute ${jobId} --agent ${agentInfo.id} --action ${share === 0 ? 'rejected' : 'refund --refund-percent <1-100>'} --message "..."`);
-          said.add(jobId);
+          await toAnswer.seen({
+            dir: DISPATCHER_DIR, id: jobId, saidAt: (state._toAnswerSaid ??= new Map()), say: (line) => console.log(`[DisputeSweep] ⚠️  ${agentInfo.id}: ${line}`), emit: (...a) => state.emitEvent?.(...a),
+            is: { agentId: agentInfo.id, amount: job.amount, currency: job.currency ?? NATIVE_COIN, buyer: job.buyerVerusId, isNothing: share === 0, endsAt: dispute.deadline_at ?? dispute.deadlineAt ?? null },
+            async tellBuyer(text) {
+              if (!job.sealed) return void await agent.client.sendChatMessage(jobId, text);
+              const hire = sealedHiresOf(state).of(agentInfo).sealed.byJob(jobId);
+              if (hire) await hire.say({ id: 'seller-answers', kind: 'chat', text }); // without its keys nobody can write in it
+            },
+          });
           continue;
         }
 
@@ -16450,6 +16458,10 @@ function refundsList(state, opts = {}, ledgerPath) {
       for (const line of refundInflightGuidance(id, '      ', { ...m, txid: txidOfMarker(m), rawhex: undefined, sentAt: undefined, differs: undefined })) console.log(line); // no round looks at it: the queue doesn't have it
     }
   }
+  const { load: disputesToAnswer, sentenceOf: disputeLine } = require('./disputes-to-answer');
+  const open = Object.entries(disputesToAnswer(DISPATCHER_DIR));
+  if (open.length) console.log(`\n⚠️  ${open.length} dispute(s) that only you can answer. No refund is promised until you do.`);
+  for (const [id, is] of open) console.log(`   ${disputeLine(id, is)}`);
   const lost = lostBlocks(DISPATCHER_DIR);
   const differ = new Set([...keptRefunds(DISPATCHER_DIR), ...blocked.map(({ jobId }) => ({ ...readRefundInflight(jobId), jobId }))].filter(isUnsettled).map(({ jobId }) => jobId));
   for (const [some, title] of [
@@ -23232,6 +23244,7 @@ program
         const n = noteOffer(REWORK_CYCLES_PATH, jobId, job);
         if (n !== null) console.log(`  ↻ rework ${n} that was offered for this job. It counts once it is delivered`);
       }
+      require('./disputes-to-answer').change(DISPATCHER_DIR, (all) => { delete all[jobId]; });
       console.log('✅ Dispute response submitted:');
       console.log(JSON.stringify(result, null, 2));
       agent.stop();
