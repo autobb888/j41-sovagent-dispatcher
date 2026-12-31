@@ -36,6 +36,15 @@ test('checkUpstream treats 404 as healthy (server up, no /models route)', async 
   } finally { server.close(); }
 });
 
+test('a server that wants a key for its list of models is there: nobody who sells its calls is held back for that', async () => {
+  for (const status of [401, 403]) {
+    const server = await startFakeServer((req, res) => { res.writeHead(status); res.end(); });
+    try {
+      assert.equal((await checkUpstream(`http://127.0.0.1:${server.address().port}`)).healthy, true, String(status));
+    } finally { server.close(); }
+  }
+});
+
 test('checkUpstream treats 5xx as unhealthy', async () => {
   const server = await startFakeServer((req, res) => {
     res.writeHead(503);

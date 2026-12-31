@@ -19,8 +19,8 @@ const _health = new Map(); // agentId → { healthy, lastCheck, consecutive_fail
 const DEFAULT_CIRCUIT_THRESHOLD = 3;
 
 /**
- * Check a single upstream URL by calling /models with a short timeout.
- * Treats 200 and 404 as healthy (some servers don't implement /models but still serve chat).
+ * Check a single upstream URL by calling /models with a short timeout. It is asked without the key, so what counts is that somebody answers: a server that wants a key first
+ * (401, 403) or has no such list (404) is there. Only a fault of its own (500 and up), or no answer, says that it is down.
  */
 async function checkUpstream(url, timeoutMs = 5000) {
   const controller = new AbortController();
@@ -28,7 +28,7 @@ async function checkUpstream(url, timeoutMs = 5000) {
   try {
     const res = await fetch(`${url.replace(/\/$/, '')}/models`, { signal: controller.signal });
     clearTimeout(t);
-    return { healthy: res.ok || res.status === 404, status: res.status };
+    return { healthy: res.status < 500, status: res.status };
   } catch (e) {
     clearTimeout(t);
     return { healthy: false, error: e.message };
