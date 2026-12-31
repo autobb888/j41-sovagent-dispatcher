@@ -6,7 +6,7 @@
 process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { bringOver, toBring } = require('../src/buying/bring-over');
+const { bringOver, toBring, tooLittle } = require('../src/buying/bring-over');
 const { fullKey } = require('../src/signer/full');
 const { lightKey } = require('../src/signer/light');
 const { openLight } = require('../src/signer/light-package');
@@ -56,8 +56,25 @@ function wallet({ coins = [plain(mine.address, 1e8)], role = 'buyer', mines = tr
     settle: async () => { if (w.sent.some((s) => s.isIn && s.txid === w.stamped)) w.stamped = null; return w.stamped ? { txid: w.stamped } : null; },
     now: () => w.at, sleep: async (ms) => { w.at += ms; w.onSleep?.(); if (w.mines) mine_(); }, ...more, ...o,
   });
+  w.few = (o = {}) => tooLittle({ keys: { ...who, ...facts, key }, client: w.client, need: NEED, coin: 'VRSCTEST', now: () => w.at, ...o });
   return w;
 }
+
+test('whether there is enough for an order is known before anybody agrees to it, and nothing is sent or held for that', async () => {
+  const little = [plain(mine.address, 2e7)];
+  for (const [w, says] of [
+    [wallet(), null], [wallet({ coins: [plain(I, NEED)] }), null], [wallet({ coins: little }), /^Insufficient funds: this payment takes 0\.5251 VRSCTEST with the chain's fee, and nothing lies at i5/],
+    [wallet({ coins: [], registeredAt: new Date(1_000_000_000_000 - 60_000).toISOString() }), null], // its starting money may be on its way, and the payment waits for it
+    [wallet({ coins: [] }), /^Insufficient funds: .* nothing lies at/],
+    // A sovagent that also sells pays with all that it has.
+    [wallet({ role: null, coins: [plain(mine.address, 3e7), plain(I, 3e7)] }), null], [wallet({ role: null, coins: little }), /^Insufficient funds: this payment takes 0\.5251 VRSCTEST with the chain's fee, and its wallet has 0\.2 VRSCTEST that it can pay with\./],
+    [wallet({ role: null, coins: [] }), /, and its wallet has nothing that it can pay with\./],
+  ]) {
+    const is = await w.few();
+    if (says) assert.match(is, says); else assert.equal(is, null);
+    assert.deepEqual([w.log, w.sent], [[], []]);
+  }
+});
 
 test('before its first payment the money comes to its i-address, all but 0.02 for the chain\'s fees, and the payment waits until a block has it', async () => {
   const w = wallet();

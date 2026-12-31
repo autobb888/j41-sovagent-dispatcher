@@ -28,6 +28,37 @@ function toBring(utxos, address) {
   return sats >= LEAST_SATS ? { utxos: some, sats, stays: KEPT_FOR_FEES_SATS } : null;
 }
 
+/** What there is to do before a payment of `need` satoshis from the i-address, by what lies there now: { isThere }, { piece } to bring, or { few } with the reason. */
+function lookAt(utxos, { iAddress, address, need, coin }) {
+  const has = sumOf(plainAt(utxos, iAddress));
+  if (has >= need) return { isThere: true };
+  const piece = toBring(utxos, address);
+  if (piece && has + piece.sats >= need) return { piece };
+  const others = leftInWords(coinsLeftAlone((utxos ?? []).filter((u) => [iAddress, address].includes(u.address))), coin);
+  const lies = has ? `${coins(has)} ${coin} lie at` : 'nothing lies at';
+  return {
+    hasNone: !has && !plainAt(utxos, address).length,
+    few: `Insufficient funds: this payment takes ${coins(need)} ${coin} with the chain's fee, and ${lies} ${iAddress}, where it pays from${piece ? `, and ${coins(piece.sats)} more could come from the address of its key` : ''}. What was sent to this name a moment ago counts once a block has it.${others ? ` ${others}` : ''}`,
+  };
+}
+
+/**
+ * Has this wallet enough for a payment of `need` satoshis? Null, or why not, for a person. It only looks: so it is asked before anybody agrees to an order.
+ * What Junction41 sends a new name may still be on its way, and the payment waits for that.
+ */
+async function tooLittle({ keys, client, need, coin, now = Date.now }) {
+  const { utxos } = await client.getUtxos();
+  if (isBuyer(keys)) {
+    const { few = null, hasNone } = lookAt(utxos, { iAddress: keys.iAddress, address: keys.key.address, need, coin });
+    return hasNone && isNew(keys, now()) ? null : few;
+  }
+  const some = (utxos ?? []).filter((u) => Number.isSafeInteger(u.satoshis) && u.satoshis > 0);
+  const has = sumOf(some.filter(isPlainCoin));
+  if (has >= need) return null;
+  const others = leftInWords(coinsLeftAlone(some), coin);
+  return `Insufficient funds: this payment takes ${coins(need)} ${coin} with the chain's fee, and its wallet has ${has ? `${coins(has)} ${coin}` : 'nothing'} that it can pay with.${others ? ` ${others}` : ''}`;
+}
+
 /**
  * Sees to it that `need` satoshis lie at the i-address, where they can come from the address of the key.
  * @param {object} o
@@ -44,20 +75,7 @@ async function bringOver({ keys, client, need, hold, settle, coin, network, say 
   const { key, iAddress } = keys;
   const { address } = key; // by its own key, whatever Junction41 says
   const later = (message) => ({ ok: false, code: 'PAY_PENDING', retryable: true, message });
-  /** What there is to do: { isThere }, { piece }, or { few } with the reason. */
-  const look = async () => {
-    const { utxos } = await client.getUtxos();
-    const has = sumOf(plainAt(utxos, iAddress));
-    if (has >= need) return { isThere: true };
-    const piece = toBring(utxos, address);
-    if (piece && has + piece.sats >= need) return { piece };
-    const others = leftInWords(coinsLeftAlone((utxos ?? []).filter((u) => [iAddress, address].includes(u.address))), coin);
-    const lies = has ? `${coins(has)} ${coin} lie at` : 'nothing lies at';
-    return {
-      hasNone: !has && !plainAt(utxos, address).length,
-      few: `Insufficient funds: this payment takes ${coins(need)} ${coin} with the chain's fee, and ${lies} ${iAddress}, where it pays from${piece ? `, and ${coins(piece.sats)} more could come from the address of its key` : ''}. What was sent to this name a moment ago counts once a block has it.${others ? ` ${others}` : ''}`,
-    };
-  };
+  const look = async () => lookAt((await client.getUtxos()).utxos, { iAddress, address, need, coin });
   const tooFew = ({ few }) => { if (isOnce) return null; throw Object.assign(new Error(few), { code: 'MONEY_TOO_LITTLE' }); };
 
   let is = await look();
@@ -92,4 +110,4 @@ async function bringOver({ keys, client, need, hold, settle, coin, network, say 
   return later(onItsWay);
 }
 
-module.exports = { bringOver, isNew, toBring };
+module.exports = { bringOver, isNew, toBring, tooLittle };
