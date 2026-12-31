@@ -1,4 +1,5 @@
 'use strict';
+const { FINISHED_STATUSES } = require('./refund.js');
 // Pure predicates for poll-mode reactivation decisions.
 // Task 4 will add pickResumeBatch here.
 
@@ -49,4 +50,7 @@ function pickResumeBatch(queue, cursor, batchSize) {
   return { batch, nextCursor: i };
 }
 
-module.exports = { shouldPauseOnPoll, pickResumeBatch };
+/** Is a paused hire over at Junction41? Then nothing waits here for it any more. What waits for a payment or for a dispute has its own end. */
+const isOver = (job, entry) => FINISHED_STATUSES.includes(job?.status) && !entry.paymentHold && !entry.dispute && !entry.sentBack && !entry.setAside;
+
+module.exports = { isOver, shouldPauseOnPoll, pickResumeBatch };

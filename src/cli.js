@@ -12608,7 +12608,7 @@ async function moveJobToReactivationQueue(state, jobId, { persist = true, paymen
     job: info.job || { id: jobId },
     agentId: info.agentId,
     pausedAt: Date.now(),
-    pauseTtlMin: info.pauseTtlMin || 60,
+    pauseTtlMin: info.pauseTtlMin ?? rq.pauseMinutes(info.job),
     readyToRespawn: false,
     // Final review M-d: a payment hold is not an idle pause; the pause-TTL sweep leaves it.
     ...(paymentHold ? { paymentHold: true } : {}),
@@ -18708,7 +18708,7 @@ async function pollForJobs(state) {
   // mode. Batched round-robin so 100 queued jobs don't hammer the platform.
   const RESUME_POLL_BATCH = 10;
   if (state.reactivationQueue.length > 0 && setAside.placesTaken(state) < MAX_AGENTS) {
-    const { pickResumeBatch } = require('./reactivation-poll.js');
+    const { isOver, pickResumeBatch } = require('./reactivation-poll.js');
     const { batch, nextCursor } = pickResumeBatch(state.reactivationQueue, state._resumeCursor || 0, RESUME_POLL_BATCH);
     state._resumeCursor = nextCursor;
     for (const entry of batch) {
@@ -18725,6 +18725,10 @@ async function pollForJobs(state) {
             persistReactivationQueue(state.reactivationQueue);
             await ((state._paymentDeps && state._paymentDeps.respawnReadyResumes) || respawnReadyResumes)(state); // _paymentDeps: tests
           }
+        } else if (isOver(full, entry)) {
+          console.log(`[Poll] Paused job ${jobId.substring(0, 8)} is ${full.status} at Junction41 — it doesn't wait here any more`);
+          rq.removeJob(state.reactivationQueue, jobId);
+          persistReactivationQueue(state.reactivationQueue);
         }
       } catch { /* transient — retried next sweep */ }
     }
@@ -21179,8 +21183,7 @@ function buildContainerEnv(job, agentInfo, agentCfg, canaryToken, jobDir, keysPa
 
   // Per-job lifecycle from service config (not from cfg)
   // Hire duration Task 2: a hire the backend runs without idle pause gets no idle timeout (the
-  // worker never idles it; its end time closes it). An older backend sends no idleAutoPause and
-  // keeps the idle timeout. The pause-TTL stays for legacy idle-paused jobs.
+  // worker runs it to its end time). An older backend sends no idleAutoPause: there the worker hands in what is done after this quiet time. Nobody pauses a hire from here.
   // Final review B-C1: only a hire WITH a session runs without idle (runsToSessionEnd); session
   // null (a bounty that was awarded in the form of before, the backend clock switched off) keeps the listing's idle timeout.
   if (job.lifecycle?.idleTimeout && !runsToSessionEnd(job)) env.IDLE_TIMEOUT_MS = String(job.lifecycle.idleTimeout * 60000);
@@ -21701,7 +21704,7 @@ async function startJobContainer(state, job, agentInfo) {
       reworkCount: 0,
       reactivationFee: job.lifecycle?.reactivationFee ?? null,
       pauseCount: 0,
-      pauseTtlMin: job.lifecycle?.pauseTTL || 60,
+      pauseTtlMin: rq.pauseMinutes(job),
       // Broker-mode resources — tracked here so stopJobContainer can tear them down.
       _signerHost: signerHost,
       _signerChannelDir: signerChannelDir,
@@ -22302,8 +22305,7 @@ async function startJobLocal(state, job, agentInfo) {
       agentInfo,
       workspaceNotified: false,
       workspaceChecked: false,
-      pauseTTL: job.lifecycle?.pauseTTL || 60,
-      pauseTtlMin: job.lifecycle?.pauseTTL || 60,
+      pauseTtlMin: rq.pauseMinutes(job),
       jobAmount: payee.jobAmount || job.amount || 0,
       buyerPayAddress: payee.buyerPayAddress,
       buyerVerusId: payee.buyerVerusId,
@@ -22496,7 +22498,7 @@ async function respawnAfterCrash(state, active, job, agentInfo, stop) {
   if (!state._respawning) state._respawning = new Map();
   state._startingJobs.add(job.id);
   state._respawning.set(job.id, {
-    job, agentId: agentInfo.id, pausedAt: Date.now(), pauseTtlMin: active.pauseTtlMin || 60,
+    job, agentId: agentInfo.id, pausedAt: Date.now(), pauseTtlMin: active.pauseTtlMin ?? rq.pauseMinutes(job),
     readyToRespawn: true, setAside: true, setAsideAt: job.setAsideAt || Date.now(), startedAt: active.startedAt,
     payee: hireOrRefund.payeeOf(active),
   });

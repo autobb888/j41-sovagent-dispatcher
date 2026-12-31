@@ -703,9 +703,9 @@ test('a hire that was extended is paid back too: Junction41 adds up as computers
 test('paused: the worker rests and goes on; the end stops it, whoever says it', async (t) => {
   const s = await createSellerScene(t);
   const h = await s.hired();
-  await s.worker.desk.pause();
+  assert.equal('pause' in s.worker.desk, false, 'only the buyer and the seller can pause a hire');
+  h.job.status = 'paused';
   await s.program.poll();
-  assert.equal(h.job.status, 'paused');
   h.job.status = 'in_progress';
   await s.program.poll();
   assert.deepEqual(s.worker.steps(), ['paused', 'resumed']);

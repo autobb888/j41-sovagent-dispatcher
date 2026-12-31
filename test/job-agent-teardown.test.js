@@ -107,13 +107,6 @@ test('canary registration failure is reported as a security-posture warning', ()
   );
 });
 
-test('idle pause refused on accepted delivers instead of skipping deliverJob', () => {
-  assert.ok(CODE.includes('_idlePauseUnsupported'));
-  const accepted = CODE.indexOf("curStatus === 'accepted'");
-  assert.ok(accepted > 0);
-  const nextElse = CODE.indexOf('} else {', accepted);
-  const branch = CODE.slice(accepted, nextElse);
-  assert.ok(branch.includes("resolveSession('idle-pause-refused')"), 'accepted branch must end the session so deliver runs');
-  assert.equal(branch.includes('_skipDelivery'), false);
-  assert.equal(branch.includes('ACCEPTED_IDLE_NOTE'), false, 'do not tell the buyer delivery started before deliverJob');
+test('no worker pauses a hire: nothing here asks Junction41 for that', () => {
+  assert.doesNotMatch(CODE, /pauseJob\(/);
 });

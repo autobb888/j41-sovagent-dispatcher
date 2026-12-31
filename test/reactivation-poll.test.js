@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { shouldPauseOnPoll, pickResumeBatch } = require('../src/reactivation-poll.js');
+const { isOver, shouldPauseOnPoll, pickResumeBatch } = require('../src/reactivation-poll.js');
 
 test('pauses a live, un-paused active job when platform status is paused', () => {
   assert.strictEqual(shouldPauseOnPoll({ status: 'paused' }, { paused: false }), true);
@@ -26,4 +26,10 @@ test('pickResumeBatch round-robins across cycles and wraps', () => {
 });
 test('pickResumeBatch handles empty queue', () => {
   assert.deepStrictEqual(pickResumeBatch([], 0, 10), { batch: [], nextCursor: 0 });
+});
+
+test('a paused hire that is over at Junction41 doesn\'t wait here any more; what waits for something else does', () => {
+  assert.deepEqual(['cancelled', 'completed', 'delivered', 'paused', 'in_progress', undefined].map((status) => isOver({ status }, {})), [true, true, true, false, false, false]);
+  assert.equal(isOver(null, {}), false, 'it wasn\'t read');
+  for (const word of ['paymentHold', 'dispute', 'sentBack', 'setAside']) assert.equal(isOver({ status: 'cancelled' }, { [word]: true }), false, word);
 });

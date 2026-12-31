@@ -72,7 +72,6 @@ const FORMS = {
   },
   tell_helper: { id: (v) => typeof v === 'string' && ID.test(v), no: (v) => isCount(v, 1e6), text: (v) => isText(v, LIMITS.text) },
   finish_helper: { id: (v) => typeof v === 'string' && ID.test(v), no: (v) => isCount(v, 1e6), rating: (v) => v === null || (isCount(v, 5) && v > 0), text: (v) => v === null || isText(v, LIMITS.text) },
-  pause: {},
   usage: { promptTokens: isCount, completionTokens: isCount, totalTokens: isCount, llmCalls: isCount },
   note: { code: (v) => Object.hasOwn(NOTES, String(v)) },
 };
@@ -223,7 +222,6 @@ function createWay({ dir, sealed, say, onStuck = () => {}, now = Date.now, lookM
     hire_helper: ({ what: _, ...o }) => sealed.helper({ what: 'hire', ...o }),
     tell_helper: ({ what: _, ...o }) => sealed.helper({ what: 'tell', ...o }),
     finish_helper: ({ what: _, ...o }) => sealed.helper({ what: 'finish', ...o }),
-    async pause() { await sealed.pause(); return { isDone: true }; },
     async usage({ what: _, ...counts }) { await sealed.usage(counts); return { isDone: true }; },
     async note({ code }) { if (code === 'MODEL_AWAY') ending.isModelAway = true; say(`its worker says that ${NOTES[code]}.`); return { isDone: true }; },
   };

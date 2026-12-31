@@ -2,6 +2,14 @@
 // Pure operations over an array of reactivation entries. No I/O, no docker.
 // Persistence is handled by config.js; scheduling/respawn by cli.js.
 
+const { firstRules } = require('./junction41-rules');
+
+/**
+ * How long a pause of this hire lasts, in minutes, as Junction41 says it. An older one doesn't, and there the rules of its day hold. Null where the hire
+ * can't be paused at all: then it waits here for something else, and no time of a pause ends that.
+ */
+const pauseMinutes = (job) => { const said = job?.lifecycle?.pauseTTL; return said == null ? firstRules.pauseMinutes : Number(said) > 0 ? Number(said) : null; };
+
 function has(q, jobId) { return q.some(e => e.job.id === jobId); }
 
 function enqueue(q, entry) {
@@ -30,7 +38,7 @@ function removeJob(q, jobId) {
 }
 
 function findExpired(q, nowMs) {
-  return q.filter(e => nowMs - e.pausedAt >= e.pauseTtlMin * 60000);
+  return q.filter(e => e.pauseTtlMin > 0 && nowMs - e.pausedAt >= e.pauseTtlMin * 60000);
 }
 
-module.exports = { has, enqueue, markReady, nextReady, removeJob, findExpired };
+module.exports = { pauseMinutes, has, enqueue, markReady, nextReady, removeJob, findExpired };

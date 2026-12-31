@@ -21,7 +21,7 @@ function setUp(t, desk = {}, more = {}) {
   const w = { dir, did: [], said: [], stuck: 0, clock: 1_000_000 };
   const note = (what, result = { isDone: true }) => async (x) => { w.did.push([what, x]); return result; };
   w.sealed = {
-    round: () => 1, answer: note('answer', { sent: true }), deliver: note('deliver'), askMore: note('askMore'), pause: note('pause'), usage: note('usage'),
+    round: () => 1, answer: note('answer', { sent: true }), deliver: note('deliver'), askMore: note('askMore'), usage: note('usage'),
     helper: note('helper', { isDone: true, code: null, result: { no: 1 } }),
     getFile: async ({ stored, into }) => { w.did.push(['getFile', stored]); fs.writeFileSync(path.join(into, stored), 'words'); return { path: path.join(into, stored), name: 'a', type: 'text/plain', size: 5 }; },
     ...desk,
@@ -87,12 +87,11 @@ test('what it asks for is done in its order, once, and the traces go when it has
   w.ask(1, { what: 'say', id: 'm1-1', text: 'One.' });
   w.ask(2, { what: 'more', id: 'x', amount: '0.5', tokens: 900, why: 'It is long.' });
   w.ask(3, { what: 'usage', promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1 });
-  w.ask(4, { what: 'pause' });
-  await until(() => w.done(4));
-  assert.deepEqual(w.did, [['answer', { id: 'm1-1', text: 'One.' }], ['askMore', { id: 'x', amount: '0.5', tokens: 900, why: 'It is long.' }], ['usage', { promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1 }], ['pause', undefined]]);
+  await until(() => w.done(3));
+  assert.deepEqual(w.did, [['answer', { id: 'm1-1', text: 'One.' }], ['askMore', { id: 'x', amount: '0.5', tokens: 900, why: 'It is long.' }], ['usage', { promptTokens: 1, completionTokens: 2, totalTokens: 3, llmCalls: 1 }]]);
   assert.deepEqual(w.done(1), { n: 1, code: null });
   await new Promise((go) => { setTimeout(go, 40); });
-  assert.equal(w.did.length, 4);
+  assert.equal(w.did.length, 3);
   w.take(1);
   await until(() => !w.done(1));
   assert.ok(w.done(2));

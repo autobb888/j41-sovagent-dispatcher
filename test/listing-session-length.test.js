@@ -146,7 +146,7 @@ test('servicesSessionLengthError: names the first agent service with no readable
 });
 
 test('askTurnaround: asks again until the answer is readable, and proposes none', async () => {
-  const answers = ['15 min', 'instant', '2 hours'];
+  const answers = ['15 min', '', '2 hours'];
   const asked = [];
   const lines = [];
   const err = console.error;

@@ -50,7 +50,7 @@ function enqueue(state, jobId, a, { now, since = now }) {
   const setAsideAt = earlier > 0 && now - (a.startedAt || 0) < KEEP_FIRST_STOP_MS ? Math.min(earlier, since) : since;
   rq.removeJob(state.reactivationQueue, jobId);
   state.reactivationQueue.push({
-    job, agentId: a.agentId, pausedAt: now, pauseTtlMin: a.pauseTtlMin || 60,
+    job, agentId: a.agentId, pausedAt: now, pauseTtlMin: a.pauseTtlMin ?? rq.pauseMinutes(job),
     readyToRespawn: true, setAside: true, setAsideAt, startedAt: a.startedAt || now, payee: payeeOf(a), ...(a.sentBack && { sentBack: a.sentBack.work }),
   });
 }

@@ -11,6 +11,8 @@ const door = require('./rules/door.json');
 const edition = defaults.editions.find((e) => e.id === defaults.inForce);
 /** What holds where a listing says nothing: hours, times and nulls, by name. */
 const silent = { ...edition.terms, ...edition.other };
+/** The same in the first edition, for hires of an older Junction41. */
+const firstRules = { ...defaults.editions[0].terms, ...defaults.editions[0].other };
 const MS = { minutes: 60_000, hours: 3600_000, days: 24 * 3600_000, seconds: 1000 };
 const of = (table, name) => {
   if (!table[name]) throw new Error(`Junction41's rules have no number ${name}`);
@@ -48,4 +50,4 @@ function sentenceOfCode(code) {
 /** The same with the code after it, `… or try again later (OWNER_STOPPED)`, or only the code where there is no sentence. */
 const codeInWords = (code) => { const said = sentenceOfCode(code); return said ? `${said.replace(/\.$/, '')} (${code})` : code; };
 
-module.exports = { door, editionId: edition.id, silent, junction41Number, doorNumber, doorTime, doorSetting, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords, sentenceOfCode, codeInWords };
+module.exports = { door, editionId: edition.id, silent, firstRules, junction41Number, doorNumber, doorTime, doorSetting, lengthOf, keptFor, lastRefundHours, paymentRules, hoursInWords, timesInWords, sentenceOfCode, codeInWords };

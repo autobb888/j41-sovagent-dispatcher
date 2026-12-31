@@ -69,30 +69,21 @@ const AGENT_ID = process.env.J41_AGENT_ID;
 const IDENTITY = process.env.J41_IDENTITY;
 const JOB_ID = process.env.J41_JOB_ID;
 const TIMEOUT_MS = parseInt(process.env.JOB_TIMEOUT_MS || '3600000');
-const IDLE_TIMEOUT_MS = parseInt(process.env.IDLE_TIMEOUT_MS || '480000'); // idle → pause (8 min, before backend's 10-min auto-deliver)
+const IDLE_TIMEOUT_MS = parseInt(process.env.IDLE_TIMEOUT_MS || '480000'); // so long a hire without an end time can be quiet before what is done is handed in (8 min, before Junction41 ends it after 10)
 // After this container answers the hire, deliver on a short quiet period.
 // A verified payment is already in_progress before the first container
 // starts, so that close covers in_progress as well as accepted. A later
 // resume that already has a real seller answer does not set hireAnswered,
-// and the long idle still pauses that chat.
+// and that chat has the long quiet time.
 const ACCEPTED_QUIET_MS = 90_000;
-const ACCEPTED_IDLE_NOTE = 'This job is still accepted, so it cannot be paused. Delivering the work so far.';
 
 // Hire duration (J41 2026-12-06 plan, Task 2). An agent or data hire lasts its listing's length:
 // the backend warns at the end (job.session_ending → IPC session_ending) and closes a hire still
 // open as delivered 10 minutes later. The worker wraps up at the end with this line and delivers.
 const SESSION_WRAP_UP_LINE = 'This hire has reached its listed length — wrapping up and delivering the work. Thank you!';
 
-/**
- * The backend runs this hire without idle pause (lifecycle.idleAutoPause === false) AND it has a
- * session (the clock that ends it): idle never pauses it, sends the idle line, or quiet-closes it;
- * it runs to its end time. Undefined (an older backend) keeps the idle behaviour, and so does a
- * job with session null (final review B-C1: a bounty awarded in the form of before, or the backend's clock switched off
- * with SESSION_CLOCK_ENABLED=false): nothing else would ever end it (see runsToSessionEnd).
- */
-function idleAutoPauseOff(job) {
-  return runsToSessionEnd(job);
-}
+/** Has this hire an end time of its own? Then being quiet changes nothing in it: it runs to that (runsToSessionEnd). */
+const hasEnd = (job) => runsToSessionEnd(job);
 
 /** The later of two ISO end times (SESSION_ENDS_AT, job.session.endsAt): an end only moves later. */
 function laterEndsAt(a, b) {
@@ -590,7 +581,6 @@ function buildSigner(keys) {
 // Container metadata (from Docker labels)
 const CONTAINER_ID = process.env.HOSTNAME || 'unknown'; // Docker sets HOSTNAME to container ID
 
-let _idleMessageSent = false;
 
 // Canary leak detection — blocks outbound messages containing the canary token
 // Uses SDK's evasion-resistant check (strips zero-width chars, NFKC normalize, case-insensitive)
@@ -1040,7 +1030,7 @@ async function main() {
     console.log('  J41_EXECUTOR_ASSISTANT  LangGraph assistant ID (default: agent)');
     console.log('  J41_MCP_COMMAND    MCP server command (mcp executor, stdio)');
     console.log('  J41_MCP_URL        MCP server URL (mcp executor, HTTP)');
-    console.log('  IDLE_TIMEOUT_MS    Idle timeout before pausing session (default: 480000)');
+    console.log('  IDLE_TIMEOUT_MS    How long a hire without an end time can be quiet before what is done is handed in (default: 480000)');
     console.log('\nThis container is spawned by j41-dispatcher for each job.');
     process.exit(0);
   }
@@ -1366,7 +1356,6 @@ async function main() {
           break;
         case 'resumed':
           _paused = false;
-          _idleMessageSent = false;
           _lastActivityAt = Date.now();
           break;
         case 'over':
@@ -1401,7 +1390,6 @@ async function main() {
         case 'reconnect':
           console.log(`[IPC] reconnect requested for job ${msg.jobId}`);
           _paused = false;
-          _idleMessageSent = false;
           _lastActivityAt = Date.now();
           try {
             await _agent.authenticate();
@@ -2053,7 +2041,6 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     if (_paused && !msg.isHelpers) {
       console.log(`[RESUME] Buyer message while paused — self-reconnecting to serve (sender: ${msg.senderVerusId})`);
       _paused = false;
-      _idleMessageSent = false;
       try {
         await agent.authenticate();
         await agent.connectChat();
@@ -2174,8 +2161,8 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // Fresh hire: 15s covers clock skew / setup timing. Reconnect (resumed job):
   // the buyer's message can be posted up to a full queued-resume poll cycle
   // (~60-90s) before this worker respawns, so reach back further to catch it —
-  // but stay under the idle timeout so we never re-reply to pre-pause history
-  // (idle-pause requires IDLE_TIMEOUT_MS of silence, so any already-answered
+  // but stay under the quiet time, so what was said before a pause isn't answered again
+  // (an older worker paused after IDLE_TIMEOUT_MS of silence, so any already-answered
   // message is strictly older than that window).
   const _pollLookbackMs = isReconnect
     ? Math.max(15000, Math.min(240000, IDLE_TIMEOUT_MS - 60000))
@@ -2336,7 +2323,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   // Hire duration Task 2: wrap up at the hire's end time. The clock re-reads the job at the end
   // (or at once on the session_ending IPC): an end that moved later re-arms it, otherwise one
   // wrap-up line and the normal delivery. A job the backend already closed is not delivered again.
-  const _noIdlePause = idleAutoPauseOff(job);
+  const _hasEnd = hasEnd(job);
   const _sessionClock = createSessionEndClock({
     endsAt: laterEndsAt(process.env.SESSION_ENDS_AT, job.session && job.session.endsAt),
     // C1 (fix round 1): spawned before the backend stamped the end, the clock reads it from the job.
@@ -2361,16 +2348,17 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
   });
   _sessionEnd = { jobId: job.id, check: (source) => _sessionClock.check(source), probe: (source) => _sessionClock.probe(source) };
   _sessionClock.start();
-  // Final review B-I6: with idle off, idle no longer finds out that the job left in_progress (a
+  // Final review B-I6: in a hire with an end time the look below doesn't find out that the job left in_progress (a
   // dispute, an early completion, a backend close). Check every SESSION_PROBE_MS; the
   // dispute.filed / job.completed IPCs check at once (probeSessionOnStatusIpc).
-  const _sessionProbe = _noIdlePause && sessionProbeMs > 0
+  const _sessionProbe = _hasEnd && sessionProbeMs > 0
     ? setInterval(() => { _sessionClock.probe('interval').catch(() => {}); }, sessionProbeMs)
     : null;
 
-  // Idle timer — check periodically if we should pause (not auto-deliver)
-  _idleMessageSent = false;
-  let _idlePauseUnsupported = false;
+  // A hire without an end time (an older Junction41, a bounty that was awarded in the form of before): once nobody says anything any more, what is done is handed in.
+  // Nobody pauses a hire from here. Only its buyer and its seller can, and only where its listing says so.
+  let _isEnding = false;
+  let _lookAgainAt = 0;
   let _acceptedQuietChecked = false;
   const idleCheck = setInterval(async () => {
     if (_holdForModelOutage && hireAnswerStartsQuiet(executor)) {
@@ -2378,9 +2366,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       hireAnswered = true;
       _lastActivityAt = Date.now();
     }
-    // Hire duration Task 2: idle never pauses, idles or quiet-closes a hire the backend runs to
-    // its length. Its end time closes it (the session-end clock above).
-    if (_noIdlePause) return;
+    if (_hasEnd) return; // the clock above ends it
     if (_answeringHire || holdOpenForModelOutage({ hireAnswered, outage: _holdForModelOutage })) {
       return;
     }
@@ -2388,7 +2374,7 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
     if (isFetching) return;
     if (agent.helpers?.areAtWork) { _lastActivityAt = Date.now(); return; } // it waits for a part of the work
     const idleMs = Date.now() - _lastActivityAt;
-    if (_idlePauseUnsupported) return;
+    if (_isEnding) return;
     if (quietDeliverReady({
       messageCount,
       hireAnswered,
@@ -2401,61 +2387,32 @@ async function processJob(job, agent, soulPrompt, executor, registerSessionEndRe
       let quietStatus = null;
       try { quietStatus = (await agent.client.getJob(job.id))?.status; } catch { /* full idle still runs */ }
       if (answeredHireCanClose(quietStatus)) {
-        _idlePauseUnsupported = true;
+        _isEnding = true;
         log.warn('Answered hire is quiet — delivering', { jobId: job.id, status: quietStatus, idleSec: Math.round(idleMs / 1000) });
-        if (resolveSession) resolveSession('idle-pause-refused');
+        if (resolveSession) resolveSession('quiet');
         return;
       }
     }
-    if (idleMs >= IDLE_TIMEOUT_MS && !sessionEnded && !_paused) {
-      if (!_idleMessageSent) {
-        _idleMessageSent = true;
-        log.info('Session idle, requesting pause', { jobId: job.id, idleSec: Math.round(idleMs / 1000) });
-        try {
-          agent.sendChatMessage(job.id, 'Session going idle — I\'ll be here when you\'re ready to continue.');
-        } catch {}
-      }
-      try {
-        await agent.client.pauseJob(job.id);
+    if (idleMs >= IDLE_TIMEOUT_MS && !sessionEnded && !_paused && Date.now() >= _lookAgainAt) {
+      let status;
+      try { status = (await agent.client.getJob(job.id))?.status; } catch { return; } // asked again at the next look
+      if (!status || sessionEnded || _paused) return;
+      if (status === 'paused') { // by Junction41 or by one of the two: it stays with the dispatcher until it goes on, or is over
         _paused = true;
         if (process.send) process.send({ type: 'job_idle', jobId: job.id });
-        log.info('Session paused', { jobId: job.id });
-      } catch (err) {
-        // pauseJob is rejected with "Only in-progress jobs can be paused" in TWO
-        // opposite situations: the job is ALREADY PAUSED (the platform paused us
-        // first on idle) OR it is terminal (delivered/completed/cancelled). These
-        // need opposite handling and must NEVER end in a delivery of a paused job
-        // (that returns INVALID_STATUS and used to fatal-crash the worker). Re-fetch
-        // the authoritative status to decide.
-        if (err.message?.includes('cannot be paused') || err.message?.includes('Only in-progress')) {
-          let curStatus;
-          try { curStatus = (await agent.client.getJob(job.id))?.status; } catch { /* best-effort */ }
-          if (curStatus === 'paused') {
-            // Keep-alive model: the platform paused us on idle. Stay alive & paused —
-            // the dispatcher tracks it (job_idle), sends a 'reconnect' IPC on resume,
-            // or an end_session on pause_ttl. Do NOT deliver and do NOT end the
-            // session here.
-            _paused = true; // stops the idle timer from re-requesting a pause
-            if (process.send) process.send({ type: 'job_idle', jobId: job.id });
-            log.info('Job paused by platform on idle — staying paused (awaiting resume/TTL)', { jobId: job.id });
-          } else if (curStatus === 'accepted' || curStatus === 'in_progress') {
-            // Labour chat often stays `accepted`, so pause is refused. The idle
-            // window already waited for another buyer message. End the session
-            // so the deliver below runs. Do not set _skipDelivery.
-            // The flag is set before the note so a second idle tick cannot
-            // send the line again.
-            _idlePauseUnsupported = true;
-            log.warn('Pause refused on a live job — delivering', { jobId: job.id, status: curStatus });
-            if (resolveSession) resolveSession('idle-pause-refused');
-          } else {
-            // Terminal / not-deliverable — nothing to deliver. End the session and
-            // flag main() to skip delivery so we exit cleanly instead of crashing.
-            log.warn('Pause rejected and job is not deliverable — ending without delivery', { jobId: job.id, status: curStatus || 'unknown', error: err.message });
-            _paused = true;
-            _skipDelivery = true;
-            if (resolveSession) resolveSession('backend-ended');
-          }
-        }
+        log.info('The hire is paused — it waits here until it goes on', { jobId: job.id });
+      } else if (!answeredHireCanClose(status)) {
+        log.warn('The hire is not live any more — ending without delivery', { jobId: job.id, status });
+        _paused = true;
+        _skipDelivery = true;
+        resolveSession('backend-ended');
+      } else if (isWork(lastAssistantText(executor)) || hasWork(answers.text(), JOB_DIR)) {
+        _isEnding = true;
+        log.info('Nobody has said anything for a while — handing in what is done', { jobId: job.id, status, idleSec: Math.round(idleMs / 1000) });
+        resolveSession('quiet');
+      } else { // nothing is done, because the buyer hasn't said what they want
+        if (!_lookAgainAt) log.info('Nothing is done yet and the buyer says nothing — it goes on waiting', { jobId: job.id });
+        _lookAgainAt = Date.now() + 60_000;
       }
     }
   }, 10000);
@@ -3452,7 +3409,7 @@ if (require.main === module) {
 // Export testable helpers when running under NODE_ENV=test.
 // Avoids shipping a test seam in production while keeping coverage honest.
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { waitForPostDelivery, buyersText, letters, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, labourExtensionClosed, requestBudgetExtension, ACCEPTED_IDLE_NOTE, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
-    processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, idleAutoPauseOff, laterEndsAt,
+  module.exports = { waitForPostDelivery, buyersText, letters, nextPollSince, chunkMessage, sendChatChunked, keepChatAlive, CHAT_MAX_LEN, isPostDeliveryReconnect, workerMayStart, planDisputeHold, jobTimeoutWarningDue, surfaceDispute, selfReportAttach, isTerminalAttachError, ATTACH_CONFIRM_BACKOFF_MS, resumeJob, ensureChatConnected, labourExtensionClosed, requestBudgetExtension, hireAnswerStartsQuiet, quietDeliverReady, skipsFirstWork, priorSellerWork, jobHasBothSealAddresses, answeredHireCanClose, ACCEPTED_QUIET_MS, takesNoDelivery, publishFinishedJob,
+    processJob, handleSessionEndingIpc, probeSessionOnStatusIpc, SESSION_WRAP_UP_LINE, workerClockHoldUntil, jobClockDeferMs, hasEnd, laterEndsAt,
     __sessionState: () => ({ reason: _sessionEndReason, skipDelivery: _skipDelivery, holdUntilMs: _sessionHoldUntilMs }) };
 }

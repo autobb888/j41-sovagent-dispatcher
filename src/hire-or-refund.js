@@ -12,6 +12,7 @@
  */
 const { isLabour } = require('./labour');
 const { classifyCrashOrphan } = require('./refund.js');
+const { pauseMinutes } = require('./reactivation-queue');
 const { isPayBack } = require('./warnings');
 const { isSettledOnJ41 } = require('./stranded-refunds');
 
@@ -74,7 +75,7 @@ function crashedHireEntry({ jobId, orphan, job, lookBackFrom, now }) {
       id: jobId, status: 'in_progress', amount: orphan.jobAmount, buyerPayAddress: orphan.buyerPayAddress,
       buyerVerusId: orphan.buyerVerusId, currency: orphan.currency,
     },
-    agentId: orphan.agentInfoId || orphan.agentId, pausedAt: now, pauseTtlMin: 60, readyToRespawn: true,
+    agentId: orphan.agentInfoId || orphan.agentId, pausedAt: now, pauseTtlMin: pauseMinutes(job), readyToRespawn: true,
     setAside: true, setAsideAt: Math.min(Number(lookBackFrom) || now, now), startedAt: orphan.startedAt || now,
     payee: payeeOf(orphan), killed: true,
   };

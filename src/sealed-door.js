@@ -355,11 +355,6 @@ class SealedDoor extends EventEmitter {
         return { data: rows.slice(offset, offset + limit).map((m) => this.#row(m)), meta: { total: rows.length } };
       },
       getExtensions: async () => [...this.asks.values()],
-      pauseJob: async () => {
-        const is = await this.#within(this.#openAsk((a) => a.what === 'pause')?.done ?? this.#ask({ what: 'pause' }));
-        if (is === null) throw new Error('not yet');
-        if (is.code) throw Object.assign(new Error('Only in-progress jobs can be paused'), { code: is.code });
-      },
       getDispute: async () => ({ reason: this.reason ? remarks(this.reason) + this.reason.text : null }),
       getWorkspaceStatus: async () => null,
       confirmWorkerAttached: async () => {},

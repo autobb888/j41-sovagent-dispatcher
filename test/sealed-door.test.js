@@ -23,7 +23,7 @@ function setUp(t, { desk = {}, hire = {}, isServed = true, door = {} } = {}) {
   t.after(async () => { w.doors.forEach((d) => d.stop()); await w.way.halt(); fs.rmSync(dir, { recursive: true, force: true }); });
   const note = (what, result = { isDone: true }) => async (x) => { w.did.push([what, x]); return result; };
   w.sealed = {
-    round: () => w.round ?? 1, answer: note('answer'), deliver: note('deliver'), askMore: note('askMore'), pause: note('pause'), usage: note('usage'),
+    round: () => w.round ?? 1, answer: note('answer'), deliver: note('deliver'), askMore: note('askMore'), usage: note('usage'),
     getFile: async ({ stored, into }) => { w.did.push(['getFile', stored]); fs.writeFileSync(path.join(into, stored), w.fileText ?? 'words of a file'); return { size: 15 }; },
     ...desk,
   };

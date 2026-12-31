@@ -46,3 +46,10 @@ test('findExpired returns entries past pauseTtlMin from pausedAt', () => {
   const exp = rq.findExpired(q, now);
   assert.deepStrictEqual(exp.map(e => e.job.id), ['stale']);
 });
+
+test('how long a pause lasts comes from the hire; where it can\'t be paused, no time of a pause ends its waiting', () => {
+  assert.deepEqual([{ pauseTTL: 15 }, { pauseTTL: 10080 }, { pauseTTL: 0 }, {}, undefined].map((lifecycle) => rq.pauseMinutes({ lifecycle })), [15, 10080, null, 60, 60]);
+  const q = [entry('a', 0, false, null), entry('b', 0, false, 15)];
+  assert.deepEqual(rq.findExpired(q, 16 * 60000).map((e) => e.job.id), ['b']);
+  assert.deepEqual(rq.findExpired(q, 30 * 86400_000).map((e) => e.job.id), ['b']);
+});

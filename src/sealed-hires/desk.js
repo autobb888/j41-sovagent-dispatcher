@@ -65,8 +65,6 @@ function createDesk({ hire, steps, client, round, kick, gone, helpers = null }) 
     helper: ({ what, ...o }) => (helpers ? helpers.asks[what](hire, o) : { isDone: true, code: 'HELPERS_OFF', result: { says: new HelperError('HELPERS_OFF').message } }),
     /** Ends the session, with a reason for the buyer. */
     end: ({ why }) => take(`end-${round()}`, { what: 'end', words: why ? { kind: 'end_reason', text: why } : null }),
-    /** The hire rests. Junction41 takes it at most three times. */
-    pause: async () => { await client().pauseJob(hire.jobId); kick(); },
     /** The worker ended without having been told to: { code, refused, isModelAway }. Started again if there is work left, three times at most; else when there is some. */
     gone,
     /**
