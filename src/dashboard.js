@@ -4090,8 +4090,8 @@ async function apiEndpointSetupScreen(inquirer) {
         });
         console.log('  ✓ On-chain VDXF updated');
 
-        try { await agent.client.refreshAgent(agentKeys.iAddress); } catch {}
-        console.log('  ✓ Platform refreshed');
+        const answer = await agent.client.refreshAgent(agentKeys.iAddress).catch(() => null);
+        console.log(`  ${require('./new-form').refreshedLine(answer, answer ? '✓ Platform refreshed' : require('./onchain-listing').notReadYet())}`);
       } finally { agent.stop(); }
     } catch (e) {
       console.log(`  ⚠ VDXF update: ${e.message}`);

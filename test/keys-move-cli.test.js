@@ -7,13 +7,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const net = require('node:net');
 const path = require('node:path');
 const { Transaction, networks } = require('@bitgo/utxo-lib');
 const { formOf, keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { VDXF_KEYS } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { identityOfTx } = require('./helpers/real-identity');
-const { homeOf, runWrites } = require('./helpers/write-run');
+const { homeOf, runWrites, running } = require('./helpers/write-run');
 
 const formOfTx = (hex) => formOf(identityOfTx(hex).contentmultimap, 'verustest');
 const at = (home, ...names) => path.join(home, '.j41', 'dispatcher', ...names);
@@ -26,14 +25,6 @@ async function listing(t, features) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 const ready = async (t) => ({ J41_API_URL: await listing(t, ['vdxf.key-names-v2', 'jobs.hire-v1']), MINES: '1' });
-
-/** A dispatcher that is running, and answers every question on its socket with `answer`. */
-async function running(t, home, answer) {
-  fs.writeFileSync(at(home, 'dispatcher.pid'), String(process.pid));
-  const server = net.createServer((c) => { c.on('error', () => {}); c.on('data', () => c.end(`${JSON.stringify(answer)}\n`)); });
-  await new Promise((resolve) => { server.listen(at(home, 'control.sock'), resolve); });
-  t.after(() => server.close());
-}
 
 test('keys move sends one transaction with the listings as offers and nothing under an old name, and leaves no file but the wallet\'s stamp', async (t) => {
   const home = homeOf(t);
@@ -139,8 +130,11 @@ test('keys move waits its turn: a payment of this wallet, another command, and a
 
 test('this dispatcher says on its socket that it knows the new names and reads offers', async () => {
   const { handleCommand } = require('../src/control');
-  const { knowsNewKeyNames, readsOffers } = await handleCommand({ action: 'inbox' }, {}, {}, 0);
-  assert.deepEqual([knowsNewKeyNames, readsOffers], [true, true]);
+  const { knowsNewKeyNames, readsOffers, servesCatalogs } = await handleCommand({ action: 'inbox' }, {}, {}, 0);
+  assert.deepEqual([knowsNewKeyNames, readsOffers, servesCatalogs], [true, true, []]);
+  const agents = [{ id: 'rows', kind: 'data' }, { id: 'folder', identity: 'folder.sovskill@' }, { id: 'works', kind: 'agent' }];
+  assert.deepEqual((await handleCommand({ action: 'inbox' }, { agents, webhookMode: true }, {}, 0)).servesCatalogs, ['rows', 'folder']);
+  assert.deepEqual((await handleCommand({ action: 'inbox' }, { agents }, {}, 0)).servesCatalogs, [], 'without a web address it hands out nothing');
 });
 
 const FIRST = {

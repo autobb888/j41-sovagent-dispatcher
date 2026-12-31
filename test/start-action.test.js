@@ -335,6 +335,18 @@ test('a repair that returns no txid degrades /health and keeps the agent in the 
 //    Two real starts against the same ~/.j41, with the chain state carried over.
 // ─────────────────────────────────────────────────────────────────────────────
 
+test('a start says whose update still waits for its block, and that the others are refreshed', async (t) => {
+  const off = (id) => ({ id, identity: `${id}@`, iAddress: `i${id}`, chainStatus: 'inactive', platformStatus: 'inactive' });
+  const r = await started({
+    agents: [off('agent-1'), off('agent-2')],
+    shutdownMarker: { at: '2026-08-13T11:55:00.000Z', agents: ['agent-1', 'agent-2'], txids: {} },
+    sdk: { faults: { 'agent-1': { refreshAgent: Array(9).fill({ return: { data: { refreshed: true, waitsForBlock: true } } }) } } },
+  });
+  t.after(() => r.teardown());
+  assert.ok(r.logged('Your update is sent and waits for its block.'));
+  assert.ok(r.logged('agent-2: backend refreshed') && !r.logged('agent-1: backend refreshed'));
+});
+
 test('a repair that fails on one start is retried and lands on the next', async (t) => {
   const agents = [{
     id: 'agent-1', identity: 'agent1@', iAddress: 'iAgent1',

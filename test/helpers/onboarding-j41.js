@@ -29,6 +29,8 @@ function asRegistered(form, kind = 'agent') {
   return { [key]: [{ [DATA_DESCRIPTOR]: { version: 1, flags: 96, mimetype: 'text/plain', objectdata: { message: JSON.stringify({ kind }) }, label: key } }] };
 }
 
+const idOf = (rawhex) => utxolib.Transaction.fromHex(rawhex, utxolib.networks.verustest).getId();
+
 /** The node shows each wrapped value decoded, the library as hex: 20 bytes of the key, a version, the length, the value. */
 function asTheNodeShows(map) {
   const decoded = (hex) => {
@@ -100,7 +102,7 @@ async function junction41({ form = 'before', parents = null } = {}) {
     'POST /v1/tx/broadcast': ({ rawhex }) => {
       j41.broadcasts.push(rawhex);
       j41.map = asTheNodeShows(identityOfTx(rawhex).contentmultimap);
-      return [200, { data: { txid: utxolib.Transaction.fromHex(rawhex, utxolib.networks.verustest).getId() } }];
+      return [200, { data: { txid: idOf(rawhex) } }];
     },
   };
   const server = http.createServer((req, res) => {
@@ -113,6 +115,8 @@ async function junction41({ form = 'before', parents = null } = {}) {
       const at = `${req.method} ${req.url.split('?')[0]}`;
       const route = j41.more[at] ?? routes[at];
       if (route) return Promise.resolve(route(raw ? JSON.parse(raw) : {}, req)).then((is) => send(...is));
+      const txid = at.split('GET /v1/tx/status/')[1]; // what it was given is in a block at once
+      if (txid && j41.broadcasts.some((rawhex) => idOf(rawhex) === txid)) return send(200, { data: { txid, confirmations: 1 } });
       const number = j41.numbers[at.split('GET /v1/onboard/status/')[1]];
       if (number) return send(200, number);
       const m = /^\/v1\/identity\/([^/]+)\/keys$/.exec(req.url);

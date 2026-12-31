@@ -30,6 +30,8 @@ const { printableText } = require('./hire');
 const offers = require('./offers');
 const { leftInWords } = require('./plain-coins');
 const { keptWords } = require('./kept-coins');
+const { buildWith, orThatTheyWait, waitingSats } = require('./coins-wait');
+const { keepWrite, sendUpdate, whatWaits } = require('./last-write');
 const { parseListingKind } = require('./listing-kind');
 const { kindSaid, readOnChainServices, serviceStatusOf, valueText } = require('./onchain-listing');
 
@@ -352,6 +354,7 @@ async function coinsLine(client, { id, key }, total, network) {
   const { utxos } = await client.getUtxos();
   const { feeSats: has, left } = summarizeUtxos((utxos ?? []).filter((u) => !u.address || u.address === key.address), key.address);
   if (has >= total) return null;
+  if (has + await waitingSats(client, utxos) >= total) return `⚠️  ${id}: its coins wait for the next block. Run this again in a minute or two.`;
   const stays = leftInWords(left, coin(network));
   return `⚠️  ${id}: ${has ? `it has ${inCoins(has)} ${coin(network)}, and that doesn't pay for it` : 'it has no coins to pay for it with'}. Send at least ${inCoins(total - has)} ${coin(network)} to ${key.address} first.${keptWords(utxos, coin(network)) && ` ${keptWords(utxos, coin(network))}`}${stays ? ` ${stays}` : ''}`;
 }
@@ -518,21 +521,23 @@ async function send({ agent, dir, client, at, goal, note = null, over }, deps) {
         coins.unstamp(sent.txid);
         if (!stands.goal) {
           dropNote(dir);
-          throw new Error(`the network doesn't take ${sent.txid} any more (${e.message}). Nothing was changed. Run this again.`);
+          throw new Error(`the network doesn't take ${sent.txid} any more (${e.why}). Nothing was changed. Run this again.`);
         }
-        say(`${agent.id}: the network doesn't take that one any more (${e.message}). A new one is made.`);
+        say(`${agent.id}: the network doesn't take that one any more (${e.why}). A new one is made.`);
         stands = { ...stands, sent: null };
       }
     } else stands = standing(stands, is);
     if (!stands) return elsewhere(dir);
+    const waits = await whatWaits(client, agent.key.iAddress, is.at);
+    if (waits) throw waits;
     const { blockHeight: tip } = await client.getChainInfo();
     const next = nextUpdate(is, stands, network, tip);
     if (!next) return null;
     const goesOn = stands.isBegun ? 'Run this again: it goes on from there.' : 'Nothing was changed.';
     const { utxos } = await client.getUtxos();
-    if (!utxos?.length) throw new Error(`it has no coins to pay for it with. ${keptWords(utxos, coin(network)) || `Send some to ${agent.key.address}.`} ${goesOn}`);
+    if (!utxos?.length) throw await orThatTheyWait(client, utxos, new Error(`it has no coins to pay for it with. ${keptWords(utxos, coin(network)) || `Send some to ${agent.key.address}.`} ${goesOn}`));
     const move = { identityData: is.data, vdxfAdditions: next.additions, clearContentmultimap: next.clears };
-    const rawhex = await agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(tip) });
+    const rawhex = await buildWith(client, utxos, () => agent.key.buildIdentityUpdate({ ...move, utxos, expiryHeight: deps.expiryForIdentity(tip) }));
     verifyIdentityWrite({ ...move, iAddress: agent.key.iAddress, txHex: rawhex, network });
     if (next.clears) keepPolicyBefore(dir, is.data, network);
     const sent = { txid: Transaction.fromHex(rawhex, networks[network]).getId(), spends: is.at, at: now(), since: next.since, isLast: next.isLast, rawhex };
@@ -545,6 +550,7 @@ async function send({ agent, dir, client, at, goal, note = null, over }, deps) {
       coins.unstamp(sent.txid);
       throw new Error(`its transaction wasn't taken (${e.message}). ${goesOn}`);
     }
+    keepWrite(agent.key.iAddress, sent.txid);
     return { ...stands, sent };
   } finally { coins.release(); }
 }
@@ -557,8 +563,8 @@ function elsewhere(dir) {
 
 /** Throws only when the network has said no. */
 async function leave(client, sent, say) {
-  try { await client.broadcast(sent.rawhex); } catch (e) {
-    if (!e.broadcastAmbiguous) throw Object.assign(e, { isNo: true });
+  try { await sendUpdate(client, sent.rawhex); } catch (e) {
+    if (!e.broadcastAmbiguous) throw Object.assign(e, { isNo: true, why: e.detail || e.message });
     say(`⚠️  It isn't known whether ${sent.txid} arrived (${e.message}). The chain will tell.`);
   }
 }
@@ -587,7 +593,7 @@ async function finish(t, deps) {
   }
   dropNote(dir);
   const { refreshed, refreshError } = await deps.refresh(client, agent);
-  say(`✅ ${agent.id}: ${deps.doneWords ?? 'moved, and read back from the chain.'}${refreshed ? '' : ` Junction41 hasn't looked at it yet (${refreshError}); it does so by itself.`}`);
+  say(`✅ ${agent.id}: ${deps.doneWords ?? 'moved, and read back from the chain.'}${refreshed ? '' : ` Junction41 hasn't looked at it yet${refreshError ? ` (${refreshError})` : ''}; it does so by itself.`}`);
 }
 
 /** The identity once its output isn't the one any more that was spent. */

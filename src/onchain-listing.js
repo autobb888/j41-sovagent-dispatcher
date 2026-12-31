@@ -23,6 +23,8 @@ const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
 const { verifyIdentityWrite } = require('./identity-update');
 const { keptWords } = require('./kept-coins');
+const { buildWith, orThatTheyWait } = require('./coins-wait');
+const { keepWrite, sendUpdate, whatWaits } = require('./last-write');
 const { keyAddress, keyValue, namesOf, valueText, valuesOf } = require('./key-names');
 const { kindByName, parseListingKind } = require('./listing-kind');
 const newForm = require('./new-form');
@@ -780,7 +782,10 @@ function serviceStatusOf(s) {
  */
 async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confirm = null, beforeSend = null }) {
   const raw = await client.getIdentityRaw();
-  const identityData = await newForm.withContent(client, (raw && raw.data) || raw);
+  const stands = (raw && raw.data) || raw;
+  const waits = await whatWaits(client, key.iAddress, stands?.prevOutput?.txid);
+  if (waits) throw waits;
+  const identityData = await newForm.withContent(client, stands);
   let planned = plan(identityData);
   if (!planned || !planned.ok) throw errorOf(planned || fail('PLAN_FAILED', 'The identity update could not be planned.'));
   if (!planned.vdxfAdditions) return { written: false, txid: null, planned };
@@ -796,17 +801,17 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   const utxos = (utxoResp && (utxoResp.utxos || utxoResp)) || [];
   if (!Array.isArray(utxos) || utxos.length === 0) {
     const kept = keptWords(utxos, key.network === 'verus' ? 'VRSC' : 'VRSCTEST');
-    throw errorOf(fail('NO_UTXOS', `No spendable UTXOs to pay the identity update fee. ${kept ? `${kept} Nothing was written.` : 'Fund the agent and retry; nothing was written.'}`));
+    throw await orThatTheyWait(client, utxos, errorOf(fail('NO_UTXOS', `No spendable UTXOs to pay the identity update fee. ${kept ? `${kept} Nothing was written.` : 'Fund the agent and retry; nothing was written.'}`)), stands?.identity, key.address);
   }
   const ci = await client.getChainInfo();
   // One transaction for all that is due.
   const additionsNow = () => ({ ...due, ...newForm.beginning(identityData, planned.vdxfAdditions, ci.blockHeight), ...alongWith(identityData, planned.vdxfAdditions) });
-  const build = () => key.buildIdentityUpdate({
+  const build = () => buildWith(client, utxos, () => key.buildIdentityUpdate({
     identityData,
     utxos,
     vdxfAdditions: additionsNow(),
     expiryHeight: expiryForIdentity(ci && ci.blockHeight),
-  });
+  }));
   let rawhex;
   while (!rawhex) {
     try { rawhex = await build(); } catch (e) {
@@ -819,8 +824,9 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
   verifyIdentityWrite({ identityData, iAddress: key.iAddress, txHex: rawhex, vdxfAdditions: additionsNow(), network: key.network });
   await beforeSend?.(rawhex);
-  const txResult = await client.broadcast(rawhex);
+  const txResult = await sendUpdate(client, rawhex);
   const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
+  keepWrite(key.iAddress, txid);
   return { written: true, txid, planned };
 }
 
@@ -835,6 +841,7 @@ async function refreshListing(client, verusId, say = console.error) {
   try {
     const answer = await client.refreshAgent(verusId);
     newForm.refusedLines(answer).forEach((line) => say(line));
+    if ((answer?.data ?? answer)?.waitsForBlock === true) return { refreshed: false, refreshError: null }; // as where it couldn't look at all: it does by itself
     return { refreshed: true };
   } catch (e) {
     return { refreshed: false, refreshError: (e && e.message) || String(e) };

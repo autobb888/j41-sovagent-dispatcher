@@ -337,6 +337,13 @@ test('sales-mode and activate say it too, and nothing where all of it is taken',
   }
 });
 
+test('an update that waits for its block is told as one, and an older server says nothing of it', async () => {
+  const refresh = (data) => refreshListing({ refreshAgent: async () => ({ data }) }, 'iX');
+  assert.deepEqual([await refresh({ refreshed: true, waitsForBlock: true }), await refresh({ refreshed: true })], [{ refreshed: false, refreshError: null }, { refreshed: true }]);
+  assert.equal(newForm.refreshedLine({ data: { waitsForBlock: true } }, 'done'), 'Your update is sent and waits for its block. Junction41 takes it over by itself some minutes after that. There is nothing more to do.');
+  for (const answer of [{ data: { refreshed: true } }, { success: true }, null]) assert.equal(newForm.refreshedLine(answer, 'done'), 'done');
+});
+
 test('a mark beside ours stays: who has said already that its hires are sealed doesn\'t say it again', () => {
   const s = seller({ [at('listing.since')]: [hex('100')], [at('listing.kind')]: [hex('agent')], [at('listing.displayname')]: [hex('Ada')], [at('listing.sealkeys')]: [hex('hires-v2 hires-v9')] });
   assert.deepEqual(newForm.saying(s.data, { sealedHires: true }), {});

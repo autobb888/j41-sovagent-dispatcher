@@ -1,0 +1,59 @@
+'use strict';
+/** While an update waits for its block, Junction41 gives the state from before it: the next write of the same VerusID plans nothing from that one (src/last-write.js). */
+process.env.NODE_ENV = 'test';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'last-write-home-'));
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { runOffer } = require('../src/offer-commands');
+const { keyOf } = require('./helpers/key-of');
+const { movedChain } = require('./helpers/offer-chain');
+const { REVIEW } = require('./helpers/offers');
+const { realIdentityData, testKey } = require('./helpers/real-identity');
+const prim = require('verus-typescript-primitives');
+
+const WAITS = /isn't in a block yet, and the next one has to start from it\. Nothing was written\. Try again in a few minutes\./;
+const mine = testKey();
+const ME = prim.Identity.fromJson(realIdentityData({}, mine).identity).getIdentityAddress();
+/** One `offer set` of the listing, with this share after a refund, and no block after it. */
+async function set(chain, refundPercent) {
+  const said = [];
+  const wrong = await runOffer({
+    action: 'set', id: 'code-review', options: { refundPercent }, sovagent: 'maple', client: chain.client, key: keyOf({ ...mine, iAddress: ME }), expiryForIdentity: (tip) => tip + 200, cost: 'next to nothing', say: (line) => said.push(line), readFile: () => '', confirm: async () => true, ended: () => {},
+  }).then(() => null, (e) => e);
+  return { said: said.join('\n'), wrong };
+}
+
+test('a second listing command before the block of the first: it says that the first one waits, and never "nothing to do"', async () => {
+  const chain = movedChain([REVIEW], mine);
+  assert.equal((await set(chain, '50')).wrong, null);
+  const soon = await set(chain, 'rule'); // by what still stands there it names no share
+  assert.match(String(soon.wrong?.message), WAITS, soon.said);
+  assert.deepEqual([soon.wrong.code, chain.sent.length], ['NODE_WRITE_WAITS', 1]);
+  assert.match(String((await set(chain, '50')).wrong?.message), WAITS, 'and it doesn\'t try to write beside it either');
+  assert.equal(chain.sent.length, 1);
+
+  chain.mine();
+  assert.equal(chain.offers()['code-review'].terms.refundPercent, 50);
+  assert.equal((await set(chain, 'rule')).wrong, null);
+  chain.mine();
+  assert.equal(chain.offers()['code-review'].terms?.refundPercent, undefined);
+});
+
+test('an update that the network has dropped holds up nothing, one that nobody can say anything of does for half an hour', async () => {
+  const chain = movedChain([REVIEW], mine);
+  await set(chain, '50');
+  chain.waiting = null;
+  assert.equal((await set(chain, '50')).wrong, null);
+  assert.equal(chain.sent.length, 2);
+
+  chain.client.getTxStatus = async () => { throw new Error('no answer'); };
+  assert.match(String((await set(chain, 'rule')).wrong?.message), WAITS);
+  const [note] = fs.readdirSync(path.join(process.env.HOME, '.j41', 'dispatcher', 'last-writes'));
+  const file = path.join(process.env.HOME, '.j41', 'dispatcher', 'last-writes', note);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), at: Date.now() - 31 * 60_000 }));
+  chain.waiting = null;
+  assert.equal((await set(chain, '50')).wrong, null);
+});

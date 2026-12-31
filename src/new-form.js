@@ -209,4 +209,8 @@ function refusedLines(answer) {
   })];
 }
 
-module.exports = { TAKES, beginning, firstAddress, hasBegun, leftOut, planFields, profileSays, refusedLines, saying, saysNow, withContent, workWords, writeFields };
+/** What a person hears after a write once Junction41 was asked to look: `done` where it has read it. An older server never says that the update waits. */
+const refreshedLine = (answer, done) => ((answer?.data ?? answer)?.waitsForBlock === true
+  ? 'Your update is sent and waits for its block. Junction41 takes it over by itself some minutes after that. There is nothing more to do.' : done);
+
+module.exports = { TAKES, beginning, firstAddress, hasBegun, leftOut, planFields, profileSays, refreshedLine, refusedLines, saying, saysNow, withContent, workWords, writeFields };

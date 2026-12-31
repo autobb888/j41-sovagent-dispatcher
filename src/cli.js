@@ -1561,11 +1561,13 @@ function createFinalizeHooks(agentId, identityName, profile, services = [], disp
       if (isNewForm && published.planned.vdxfAdditions) savePlan(names, published.planned.vdxfAdditions);
       for (const line of publishSummaryLines(published.planned, { agentId })) console.log(`   ↳ ${line}`);
       console.log(published.txid ? `   ✅ Identity updated on-chain: ${published.txid}` : '   ✅ All of it stands on its VerusID already. Nothing was written.');
+      if (published.txid) console.log('   The next command that writes on this VerusID can go once a block has this one, in a minute or two.');
       // Trigger backend to re-index immediately
       try {
-        const refused = require('./new-form').refusedLines(await agent.client.refreshAgent(keys.iAddress || identityName)); // it says what comes next itself
-        if (refused.length) refused.forEach((line) => console.log(`   ${line}`));
-        else console.log('   ✅ Backend refreshed — marketplace updated');
+        const { refreshedLine, refusedLines } = require('./new-form');
+        const answer = await agent.client.refreshAgent(keys.iAddress || identityName);
+        const refused = refusedLines(answer); // it says what comes next itself
+        for (const line of refused.length ? refused : [refreshedLine(answer, '✅ Backend refreshed — marketplace updated')]) console.log(`   ${line}`);
       } catch (e) {
         console.log('   ⚠️  Could not refresh identity from chain (indexer). On-chain write succeeded — inspect later.');
         if (e && e.message) console.log(`   ↳ ${String(e.message).slice(0, 80)}`);
@@ -3215,6 +3217,7 @@ program
       } else {
         txid = await agent.setOnChainStatus('invite');
       }
+      if (txid) require('./last-write').keepWrite(keys.iAddress, String(txid));
       clearSalesStatusCache();
       try { sayRefused(agentId, await agent.client.refreshAgent(keys.iAddress)); } catch {}
       console.log(`✅ Sales mode → ${m} (on-chain ${m === 'open' ? 'active' : 'invite'})${txid ? ' tx:' + String(txid).substring(0, 12) + '...' : ''}`);
@@ -9653,8 +9656,9 @@ program
             console.log(`[ProfileSync] ✅ ${agentInfo.id}: platform profile updated`);
             // Trigger backend re-index for VDXF changes
             try {
-              sayRefused(agentInfo.id, await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity));
-              console.log(`[ProfileSync] ✅ ${agentInfo.id}: backend refreshed`);
+              const answer = await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity);
+              sayRefused(agentInfo.id, answer);
+              console.log(`[ProfileSync] ${require('./new-form').refreshedLine(answer, `✅ ${agentInfo.id}: backend refreshed`)}`);
             } catch (e) {
               console.log(`[ProfileSync] ⚠️  ${agentInfo.id}: backend refresh failed`);
             }
@@ -10241,8 +10245,9 @@ program
           state.emitEvent?.('agent.online', { agentId: agentInfo.id, identity: agentInfo.identity });
           // Trigger backend re-index so marketplace reflects active status immediately
           try {
-            sayRefused(agentInfo.id, await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity));
-            console.log(`  ✅ ${agentInfo.id}: backend refreshed`);
+            const answer = await agent.client.refreshAgent(agentInfo.iAddress || agentInfo.identity);
+            sayRefused(agentInfo.id, answer);
+            console.log(`  ${require('./new-form').refreshedLine(answer, `✅ ${agentInfo.id}: backend refreshed`)}`);
           } catch (e) {
             console.log(`  ⚠️  ${agentInfo.id}: backend refresh failed (${e.message.slice(0, 60)})`);
           }

@@ -23,11 +23,11 @@ function contentOf(updates) {
   const values = own.flatMap((u) => under(u, 'listing.offer').map((value) => ({ value, height: u.height })));
   const isLong = own.length > 200;
   const { offers } = isLong ? { offers: [] } : addUp(values, since, kindOfParent(updates.at(-1).identity.parent, 'verustest'));
-  const kind = under(own.at(-1), 'listing.kind').at(-1);
+  const alone = ['listing.since', 'listing.kind'].flatMap((key) => under(own.at(-1), key).slice(-1).map((value) => ({ key, item: '', value, block })));
   return {
     since, block, updates: own.length, refused: isLong ? 'history_too_long' : offers.length ? null : 'update_open',
     values: [
-      ...(kind ? [{ key: 'listing.kind', item: '', value: kind, block }] : []),
+      ...alone,
       ...offers.map((o) => ({ key: 'listing.offer', item: o.id, value: o.hex, block: values.findLast((v) => v.value === o.hex).height })),
     ],
   };
@@ -78,6 +78,11 @@ function offerChain(content, key, { height = 100, rows = [], kind = 'agent', coi
       getAgent: async () => ({ kind }),
       getUtxos: async () => coins,
       getChainInfo: async () => ({ blockHeight: chain.height }),
+      async getTxStatus(txid) {
+        if (chain.waiting && Transaction.fromHex(chain.waiting, networks.verustest).getId() === txid) return { txid, confirmations: 0 };
+        if (chain.blocks.includes(txid)) return { txid, confirmations: 1 };
+        throw Object.assign(new Error('Transaction not found'), { code: 'TX_NOT_FOUND' });
+      },
       async broadcast(hex) {
         const tx = Transaction.fromHex(hex, networks.verustest);
         const txid = tx.getId();
