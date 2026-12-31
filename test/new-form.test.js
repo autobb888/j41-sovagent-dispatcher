@@ -14,7 +14,7 @@ const { planDataSetup } = require('../src/data-setup');
 const newForm = require('../src/new-form');
 const { publishSummaryLines } = require('../src/profile-publish');
 const { priceWords, registerListing } = require('../src/offer-commands');
-const { contentOf, entryAdditions } = require('../src/offers');
+const { contentIn, contentOf, entryAdditions } = require('../src/offers');
 const { planCatalogWrite, planPauseWrite, planPublishWrite, refreshListing, writeIdentityUpdate } = require('../src/onchain-listing');
 const { homeOf, runWrites } = require('./helpers/write-run');
 const { keyOf } = require('./helpers/key-of');
@@ -27,16 +27,20 @@ const hex = (text) => Buffer.from(text, 'utf8').toString('hex');
 const inWords = (cmm) => Object.fromEntries(Object.entries(cmm).map(([key, values]) => [(fullKeyName(key, 'verustest') ?? key).replace(/^.*::/, ''), values.map((v) => (typeof v === 'string' ? Buffer.from(v, 'hex').toString() : `a DataDescriptor with ${valueText(v)}`))]).sort());
 const offersIn = (cmm) => (cmm[at('listing.offer')] ?? []).map((v) => readOffer(v)).map((r) => { assert.ok(r.ok, r.field); return r.offer; });
 
-/** A seller below the parent of `kind`, and a client that would send what is written. */
-function seller(cmm = {}, { kind = 'agent', name = 'ada', content } = {}) {
+/** A seller below the parent of `kind`, and a client that would send what is written. `before`: what its earlier updates held, from block 90 on; what it holds now came in block 300. */
+function seller(cmm = {}, { kind = 'agent', name = 'ada', content, before = [] } = {}) {
   const key = testKey();
   const data = { ...realIdentityData(cmm, key, { name, parent: under(kind) }), ...(content && { content }) };
   const sent = [];
+  const updates = [...before.map((held, i) => ({ height: 90 + i, identity: { ...data.identity, contentmultimap: held } })), { height: 300, identity: data.identity }];
   const client = {
+    getIdentityHistory: async () => ({ data: { history: updates } }),
     getIdentityRaw: async () => ({ data }), getUtxos: async () => utxosFor(key), getChainInfo: async () => ({ blockHeight: 500 }),
     broadcast: async (tx) => { sent.push(identityOfTx(tx).contentmultimap); return { txid: 'ab'.repeat(32) }; },
   };
-  return { data, sent, client, key, write: (plan) => writeIdentityUpdate({ client, key: keyOf(key), plan, expiryForIdentity: (h) => h + 100 }) };
+  /** What counts once the last write is in a block, by the whole history: [since, the ids of its offers]. */
+  const counts = () => { const now = contentIn([...updates, ...sent.map((contentmultimap, i) => ({ height: 501 + i, identity: { ...data.identity, contentmultimap } }))], 'verustest'); return [now?.since, now?.values.map((v) => v.item)]; };
+  return { data, sent, client, key, counts, write: (plan) => writeIdentityUpdate({ client, key: keyOf(key), plan, expiryForIdentity: (h) => h + 100 }) };
 }
 const PROFILE = {
   name: 'Ada', type: 'autonomous', description: 'Reads code.', payAddress: 'RXL3YXG2ceaB6C5hfJcN4fvmLH2C34knhA',
@@ -104,6 +108,45 @@ test('a later publish touches what the file says and nothing else: not the block
   assert.deepEqual(now['listing.description'], ['Reads code, and says why.']);
   assert.equal(now['listing.offer'], undefined, 'an offer that is as it was isn\'t written again');
   for (const [key, values] of Object.entries(HELD)) if (key !== at('listing.description')) assert.deepEqual(s.sent[0][key], values);
+});
+
+/** Another program wrote the whole content map without `listing.since`. The offers count all the same, from the block that was said once. */
+const { [at('listing.since')]: _since, ...LOST } = HELD;
+const FIRST = { ...HELD, [at('listing.since')]: [hex('90')], [at('listing.offer')]: [hex(JSON.stringify(OFFER))] };
+
+test('the block from which offers count is gone from the content map: a new description writes the same one again, and no offer is cut off', async () => {
+  for (const [held, content] of [[LOST, begun()], [LOST, undefined], [{}, begun()], [{}, undefined]]) { // Junction41 says it, or only the history does
+    const s = seller(held, { content, before: [FIRST] });
+    await s.write(publish({ ...PROFILE, description: 'Reads code, and says why.' }, [{ ...SERVICE, description: undefined }]));
+    assert.deepEqual([inWords(s.sent[0])['listing.since'], s.counts()], [['90'], [90, ['code-review-1']]]);
+  }
+});
+
+test('the same with closing, with one more offer, and with what a seller says of SovGuard: the others go on counting', async () => {
+  for (const [plan, ids] of [
+    [(data) => planPauseWrite(data, { paused: true, keepServices: true }), ['code-review-1']],
+    [(data) => ({ ok: true, vdxfAdditions: entryAdditions({ name: 'Second look', price: '2', currency: 'VRSCTEST' }, data) }), ['code-review-1', 'second-look']],
+    [(data) => ({ ok: true, vdxfAdditions: require('../src/sealed-hires/other-side').inAll(data, true) }), ['code-review-1']],
+  ]) {
+    const s = seller(LOST, { content: begun(), before: [FIRST] });
+    await s.write(plan);
+    assert.deepEqual([inWords(s.sent[0])['listing.since'], s.counts()], [['90'], [90, ids]]);
+  }
+});
+
+test('whether a name has begun can\'t be asked: nothing is written, and it says why', async () => {
+  const s = seller(LOST, { before: [FIRST] });
+  for (const getIdentityHistory of [async () => { throw new Error('502'); }, async () => ({ data: {} })]) {
+    s.client.getIdentityHistory = getIdentityHistory;
+    await assert.rejects(s.write(publish(PROFILE, [SERVICE])), (e) => e.code === 'OFFERS_UNREAD' && /offers count.*Nothing was written/.test(e.message));
+  }
+  assert.deepEqual(s.sent, []);
+});
+
+test('the page of an account is no beginning: a new name writes that alone, and its first publish is still the first', async () => {
+  const s = seller();
+  await s.write((data) => ({ ok: true, vdxfAdditions: { [at('account.page')]: [hex('{"v":1,"text":"Hello."}')] } }));
+  assert.deepEqual(Object.keys(inWords(s.sent[0])), ['account.page']);
 });
 
 test('all of it stands there already: nothing is written and nothing is paid', async () => {

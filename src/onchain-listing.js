@@ -507,7 +507,7 @@ function planPublishWrite(identityData, { additions, unasked = {}, baseline = nu
   let out = file;
   if (names.sells) {
     // Its first write says too that it takes sealed hires: without that nobody can hire it, and in a write of its own it costs a second fee.
-    const first = !valuesOf(identityData.identity, 'listing.since') && require('./sealed-hires/announce').areOn({ isMainnet: names.network === 'verus' });
+    const first = !newForm.hasBegun(identityData) && require('./sealed-hires/announce').areOn({ isMainnet: names.network === 'verus' });
     try { out = newForm.saying(identityData, { ...newForm.profileSays(profile), ...(!status && { status: 'active' }), ...(first && { sealedHires: true }) }); } catch (e) {
       if (e.code !== 'PROFILE_REFUSED') throw e;
       return fail(e.code, e.message);
@@ -791,7 +791,7 @@ function serviceStatusOf(s) {
  */
 async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confirm = null, beforeSend = null }) {
   const raw = await client.getIdentityRaw();
-  const identityData = (raw && raw.data) || raw;
+  const identityData = await newForm.withContent(client, (raw && raw.data) || raw);
   let planned = plan(identityData);
   if (!planned || !planned.ok) throw errorOf(planned || fail('PLAN_FAILED', 'The identity update could not be planned.'));
   if (!planned.vdxfAdditions) return { written: false, txid: null, planned };

@@ -74,9 +74,29 @@ function saying(identityData, { program, catalog, ...changes }) {
 
 /** Said of a seller, and still no word that a listing begins with. */
 const NO_BEGINNING = ['listing.sealkeys', 'listing.host'];
+/** Has this seller said from which block on their offers count? In the content map, or in an update of before (withContent). */
+const hasBegun = ({ identity, content }) => Boolean(valuesOf(identity, 'listing.since', networkOf(identity))) || content?.since > 0;
+/**
+ * What Junction41 adds up of a seller (`content`), and for a name of which it says nothing: the same out of its whole history. Nothing is there before the first
+ * offer; but another program can write the whole content map without our keys, and then the offers of before count all the same. Whoever took such a name for a new one
+ * would cut them off, for good. So where the history can't be read, nothing is written.
+ */
+async function withContent(client, identityData) {
+  const { identity, content, prevOutput } = identityData;
+  const network = networkOf(identity);
+  if (content || !sellsByParent(identity, network) || valuesOf(identity, 'listing.since', network)) return identityData;
+  let updates;
+  try { updates = await require('./keys-move').updatesOf(client, prevOutput?.txid); } catch (e) {
+    throw refuse(`Which of its offers count can't be asked now (${untrusted(e?.message, 200)}). Nothing was written. Try again in a few minutes.`, 'OFFERS_UNREAD');
+  }
+  const counts = offers.contentIn(updates.map(({ height, cmm }) => ({ height, identity: { ...identity, contentmultimap: cmm } })), network);
+  return counts ? { ...identityData, content: counts } : identityData;
+}
+
 /**
  * What the first update of such a name needs beside what it says: from which block on that counts (the next one after `tip`), what is sold, and a name. Empty where
- * it has begun, where `additions` have nothing of a listing, and for a name below any other parent.
+ * it has begun, where `additions` have nothing of a listing, and for a name below any other parent. Where that block is known and only gone from the content map
+ * (withContent), it is said again as it was: another one ends every offer of before.
  */
 function beginning(identityData, additions, tip) {
   const { identity } = identityData;
@@ -86,7 +106,8 @@ function beginning(identityData, additions, tip) {
   const isListing = (at) => /::listing\./.test(fullKeyName(at, network) ?? '') && !NO_BEGINNING.some((name) => key(name) === at);
   if (!sells || valuesOf(identity, 'listing.since', network) || !Object.keys(additions).some(isListing)) return {};
   const hasName = Object.hasOwn(additions, key('listing.displayname')) || valuesOf(identity, 'listing.displayname', network);
-  return { [key('listing.since')]: [hexOf(String(tip + 1))], [key('listing.kind')]: [hexOf(sells)], ...(!hasName && saying(identityData, {})) };
+  const since = hasBegun(identityData) ? identityData.content.since : tip + 1;
+  return { [key('listing.since')]: [hexOf(String(since))], [key('listing.kind')]: [hexOf(sells)], ...(!hasName && saying(identityData, {})) };
 }
 
 const wordsIn = (list) => { const words = (Array.isArray(list) ? list : []).map((w) => String(w).trim()).filter(Boolean); return words.length ? [...new Set(words)] : undefined; };
@@ -188,4 +209,4 @@ function refusedLines(answer) {
   })];
 }
 
-module.exports = { TAKES, beginning, firstAddress, leftOut, planFields, profileSays, refusedLines, saying, saysNow, workWords, writeFields };
+module.exports = { TAKES, beginning, firstAddress, hasBegun, leftOut, planFields, profileSays, refusedLines, saying, saysNow, withContent, workWords, writeFields };
