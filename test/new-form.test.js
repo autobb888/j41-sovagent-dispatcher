@@ -12,6 +12,7 @@ const { buildAgentContentMultimap, makeSubDD } = require('@junction41/sovagent-s
 const { buildIdentityUpdateTx } = require('../src/identity-update');
 const { planDataSetup } = require('../src/data-setup');
 const newForm = require('../src/new-form');
+const { publishSummaryLines } = require('../src/profile-publish');
 const { priceWords, registerListing } = require('../src/offer-commands');
 const { contentOf, entryAdditions } = require('../src/offers');
 const { planCatalogWrite, planPauseWrite, planPublishWrite, refreshListing, writeIdentityUpdate } = require('../src/onchain-listing');
@@ -75,6 +76,17 @@ test('what a seller said of all their work goes into each new offer, and what th
     assert.deepEqual(o.agent, { length: '60m', type: 'assisted', models: ['llama3'], can: ['code-review', 'general'], extensionPercent: 12, tokens: 80000 });
     assert.deepEqual(o.terms, { rework: 2 });
   }
+});
+
+test('what a profile says and such a name has no place for is told to its seller, and nothing where there is nothing', async () => {
+  const s = seller();
+  const full = { ...PROFILE, platformConfig: { datapolicy: 'ephemeral', disputeresolution: 'platform' } };
+  const { planned } = await s.write(publish(full, [SERVICE]));
+  assert.deepEqual(publishSummaryLines(planned).filter((line) => /picture|protocols|isn't written/.test(line)), [
+    'A picture stands on its page: j41-dispatcher account page <sovagent> --picture <url>.', 'Nothing reads its protocols any more.',
+    'What it says about data and disputes isn\'t written: nothing reads it any more, and nobody could hold it to it.',
+  ]);
+  for (const none of [null, {}, { ...PROFILE, network: {}, profile: { category: 'development' }, platformConfig: { kind: 'agent', datapolicy: undefined } }]) assert.deepEqual(newForm.leftOut(none), []);
 });
 
 const HELD = {

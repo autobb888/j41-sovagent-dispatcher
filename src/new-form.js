@@ -121,6 +121,16 @@ const ELSEWHERE = {
   networkProtocols: 'Nothing reads its protocols any more',
   disputePolicy: 'What it promises stands in its offers: j41-dispatcher offer set <sovagent> <offer> --refund-percent <n>',
 };
+/** What a seller said in a profile (profile.json) and such a name hasn't, a line each. Its category isn't among them: the listing of its work has one. */
+function leftOut(profile) {
+  const policy = profile?.platformConfig ?? {};
+  const words = Object.entries({ data: policy.datapolicy, trust: policy.trustlevel, disputes: policy.disputeresolution }).filter(([, said]) => said).map(([about]) => about);
+  return [
+    profile?.profile?.avatar && ELSEWHERE.profileAvatar, profile?.network?.protocols?.length && ELSEWHERE.networkProtocols,
+    words.length && `What it says about ${words.join(' and ')} isn't written: nothing reads it any more, and nobody could hold it to it`,
+  ].filter(Boolean).map((line) => `${line}.`);
+}
+
 /**
  * Single fields of a profile (`update-profile`, called as the SDK calls them) as a plan for writeIdentityUpdate. What a seller says of all their work stands in
  * their offers. `left`: the offers for which there is no room in this update. `programIfNone`: where its program answers, if the VerusID doesn't say that yet.
@@ -174,4 +184,4 @@ function refusedLines(answer) {
   })];
 }
 
-module.exports = { TAKES, beginning, firstAddress, planFields, profileSays, refusedLines, saying, saysNow, workWords, writeFields };
+module.exports = { TAKES, beginning, firstAddress, leftOut, planFields, profileSays, refusedLines, saying, saysNow, workWords, writeFields };

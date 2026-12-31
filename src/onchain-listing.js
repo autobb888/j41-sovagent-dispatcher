@@ -523,6 +523,7 @@ function planPublishWrite(identityData, { additions, unasked = {}, baseline = nu
   const result = {
     ok: true, vdxfAdditions: out, statusCarried, keptTerms, hasRecord,
     keptFromChain: [], notApplied: [], keptServices: [], removed: [], added: [], revived: [], notListed: [], nameClashes: [], profileServices: [], record: null,
+    leftOut: names.sells ? newForm.leftOut(profile) : [],
   };
 
   let profileServices = [];
