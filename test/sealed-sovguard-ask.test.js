@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { J41Client } = require('@junction41/sovagent-sdk');
 const { APP } = require('../src/app-id');
-const { heldSentence, lookedAt } = require('../src/sealed-hires/look-at');
+const { askAbout, heldSentence, lookedAt } = require('../src/sealed-hires/look-at');
 const { createAsker } = require('../src/sealed-hires/sovguard-ask');
 const { createUsed } = require('../src/sealed-hires/sovguard-used');
 const { OFF, OURS } = require('../src/sealed-hires/sovguard-choice');
@@ -70,6 +70,20 @@ test('each answer has its own consequence, for a text and for a file', async (t)
   x.g.says = () => ({ busy: 7 });
   assert.deepEqual(await x.words(), held('SOVGUARD_NOT_CHECKED', 'busy', 7000));
   assert.deepEqual(await x.file(Buffer.alloc(26 * 1024 * 1024)), held('SOVGUARD_TOO_LARGE', 'file_too_large'));
+});
+
+test('the way into a computer goes to no SovGuard, wherever it is read, and the messages about it do', async () => {
+  const asked = [];
+  const lookAt = async (question) => { asked.push(question.words); return 'passed'; };
+  const about = (kind, m) => lookedAt(lookAt, askAbout({ ref: 'r', kind }, m));
+  assert.deepEqual(await about('computer', { kind: 'delivery', text: '{"at":"relay"}' }), { no: null, isUnsure: false, check: null });
+  assert.deepEqual(asked, []);
+  await about('computer', { kind: 'chat', text: 'Is it on?' });
+  await about('work', { kind: 'delivery', text: 'Here it is.' });
+  assert.deepEqual(asked, [['Is it on?'], ['Here it is.']]);
+  // Whoever asks says what was hired: without it nothing is left out.
+  const folder = path.join(__dirname, '..', 'src', 'sealed-hires');
+  for (const name of fs.readdirSync(folder)) for (const [, of] of fs.readFileSync(path.join(folder, name), 'utf8').matchAll(/lookedAt\([\w.]*lookAt, askAbout\((.*?), \w+\)\)/g)) assert.match(of, /kind: hire\.kind|\.about\(\)/, `${name}: ${of}`);
 });
 
 test('a kind that it can\'t look into goes on with a label, if whoever runs this wants it so; nothing else goes with it', async (t) => {

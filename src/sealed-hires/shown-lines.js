@@ -80,7 +80,7 @@ function createShownLines({ hire, junction41, lookAt, now = Date.now }) {
   async function passed(is, there) {
     if (is.by === role || is.kind === ORDER) return {};
     if (there) return there.code ? { code: there.code, why: there.why ?? null } : { ...(there.flagged && { flagged: true }), ...(there.check && { check: there.check }) };
-    const { no, isUnsure, check } = await lookedAt(lookAt, askAbout({ ref: hire.ref, jobId: hire.jobId, role, line: facts, guard: hire.guard }, is));
+    const { no, isUnsure, check } = await lookedAt(lookAt, askAbout({ ref: hire.ref, jobId: hire.jobId, role, line: facts, guard: hire.guard, kind: hire.kind }, is));
     return no ? { code: no.code, why: no.why } : { ...(isUnsure && { flagged: true }), ...(check && { check }) };
   }
 

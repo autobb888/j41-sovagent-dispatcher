@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createComputerScene } = require('./helpers/sealed-computer-scene');
 const { createWayCli } = require('./helpers/sealed-way-cli');
+const { noteWayIn } = require('../src/sealed-hires/way-in');
 
 const scene = (t, o, more) => createWayCli(t, () => createComputerScene(t, o), { kind: 'compute', ...more });
 const HOUR = 3_600_000;
@@ -97,6 +98,14 @@ test('the way in is for ssh and for nobody\'s eyes: the chat names the command t
   const out = path.join(x.home, 'files');
   const files = (await x.run(['artifacts', 'one', job.id, '--out', out])).out;
   assert.deepEqual([files.code, /rental-access/.test(files.message), fs.existsSync(out)], ['ARTIFACTS_NONE_LEASE', true, false], JSON.stringify(files));
+});
+
+test('a message that is read again after a newer one doesn\'t bring the way of before back', async () => {
+  const kept = {};
+  const hire = { change: async (work) => work(kept) };
+  const told = [];
+  for (const m of [{ no: 3, text: 'a' }, { no: 5, text: 'b' }, { no: 3, text: 'a' }, { no: 7, text: 'b' }]) told.push(await noteWayIn(hire, m));
+  assert.deepEqual([told, kept.wayIn], [['first', 'other', null, null], { no: 7, text: 'b' }]);
 });
 
 test('a yes ends the rent at once, also with time left: that is said before, and that nobody has to. The seller\'s program takes the computer away', async (t) => {
