@@ -19,10 +19,10 @@ const WAITS = /isn't in a block yet, and the next one has to start from it\. Not
 const mine = testKey();
 const ME = prim.Identity.fromJson(realIdentityData({}, mine).identity).getIdentityAddress();
 /** One `offer set` of the listing, with this share after a refund, and no block after it. */
-async function set(chain, refundPercent) {
+async function set(chain, refundPercent, key = { ...mine, iAddress: ME }) {
   const said = [];
   const wrong = await runOffer({
-    action: 'set', id: 'code-review', options: { refundPercent }, sovagent: 'maple', client: chain.client, key: keyOf({ ...mine, iAddress: ME }), expiryForIdentity: (tip) => tip + 200, cost: 'next to nothing', say: (line) => said.push(line), readFile: () => '', confirm: async () => true, ended: () => {},
+    action: 'set', id: 'code-review', options: { refundPercent }, sovagent: 'maple', client: chain.client, key: keyOf(key), expiryForIdentity: (tip) => tip + 200, cost: 'next to nothing', say: (line) => said.push(line), readFile: () => '', confirm: async () => true, ended: () => {},
   }).then(() => null, (e) => e);
   return { said: said.join('\n'), wrong };
 }
@@ -41,6 +41,33 @@ test('a second listing command before the block of the first: it says that the f
   assert.equal((await set(chain, 'rule')).wrong, null);
   chain.mine();
   assert.equal(chain.offers()['code-review'].terms?.refundPercent, undefined);
+});
+
+test('a key holder that doesn\'t say whose it is: the chain says it, and the next write waits all the same', async () => {
+  const chain = movedChain([REVIEW], mine);
+  assert.equal((await set(chain, '50', mine)).wrong, null);
+  assert.match(String((await set(chain, 'rule', mine)).wrong?.message), WAITS);
+  chain.mine();
+});
+
+test('a name of the old form, whose fields the SDK writes: the write is noted, and the next one waits for it', async () => {
+  const notes = path.join(process.env.HOME, '.j41', 'dispatcher', 'last-writes');
+  fs.rmSync(notes, { recursive: true, force: true });
+  const sent = [];
+  const client = {
+    getIdentityRaw: async () => ({ data: realIdentityData({}, mine) }), getTxStatus: async (txid) => ({ txid, confirmations: 0 }),
+    broadcast: async (raw) => { sent.push(raw); return { txid: 'f2'.repeat(32) }; },
+  };
+  const { writeFields } = require('../src/new-form');
+  const vdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+  const its = vdxf.removeAndRewriteVdxfFields;
+  vdxf.removeAndRewriteVdxfFields = async ({ agent }) => ({ writeTxid: (await agent.client.broadcast('00')).txid });
+  try {
+    const write = () => writeFields({ agent: { client }, identityName: 'maple.agentplatform@', fieldsToUpdate: { description: 'Other words.' }, keyHolder: keyOf({ ...mine, iAddress: ME }) });
+    assert.equal((await write()).writeTxid, 'f2'.repeat(32));
+    await assert.rejects(write, WAITS);
+    assert.equal(sent.length, 1);
+  } finally { vdxf.removeAndRewriteVdxfFields = its; fs.rmSync(notes, { recursive: true, force: true }); }
 });
 
 test('an update that the network has dropped holds up nothing, one that nobody can say anything of does for half an hour', async () => {
