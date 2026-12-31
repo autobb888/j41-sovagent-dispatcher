@@ -67,6 +67,7 @@ const { planHirePayment, sendOutcome } = require('./hire-pay');
 const { feeAddressProblem } = require('./platform-fee');
 const { payableAddresses } = require('./seller-address');
 const { isFundingFailure } = require('./inbox-deadletter.js');
+const { coinsWait } = require('./coins-wait.js');
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -1048,7 +1049,7 @@ function createBuyerEngine({
         unsent();
         // Nothing was sent. W3 (M2): a wallet whose money is all in the change of its last payment has it again once that
         // confirms: the payment waits, as for a pending spend.
-        if (!isFundingFailure(e) || !(await changeUnconfirmed())) return finish(nonce, 'gate_refused', `wallet: ${String(e && e.message).slice(0, 80)}`);
+        if (!coinsWait(e) && (!isFundingFailure(e) || !(await changeUnconfirmed()))) return finish(nonce, 'gate_refused', `wallet: ${String(e && e.message).slice(0, 80)}`);
         dry.add(nonce);
         save(nonce, { payIntent: null });
         return payLater(nonce, CHANGE_UNCONFIRMED);
@@ -2723,7 +2724,7 @@ function createBuyerEngine({
       if (!sent) {
         unsent();
         markTopup(nonce, i, { failed: `wallet: ${String(e && e.message).slice(0, 80)}` });
-        throw codeErr('wallet', `The wallet did not send the top-up: ${e && e.message}`);
+        throw codeErr('wallet', `The wallet did not send the top-up: ${e && e.message}`, { retryable: coinsWait(e) });
       }
       log(`[contract] ${nonce.slice(0, 12)}… the top-up of ${fromSats(outlay)} to ${r.pay} may have been broadcast (${String(e.message).slice(0, 80)})`);
     }

@@ -189,6 +189,22 @@ test('a DRY WALLET never escalates, however many cycles it fails', async () => {
   }
 });
 
+test('coins that wait for a block: no strike, no empty tank, nothing in the health, and it goes on once they are there', async () => {
+  const waits = Object.assign(new Error('Your coins are waiting for the next block. Try again in a minute or two. Nothing was written.'), { code: 'COINS_WAIT_FOR_BLOCK' });
+  const state = { ...makeState(), emitEvent: (type) => events.push(type) };
+  const events = [];
+  const said = [];
+  const { warn, error } = console;
+  console.warn = console.error = (line) => said.push(line);
+  try {
+    const { agent } = makeAgent(waits);
+    for (let i = 0; i < MAX_BATCH_FAILURES + 5; i++) await processInboxForAgent(agent, AGENT, [item('r1')], state, DEPS);
+  } finally { Object.assign(console, { warn, error }); }
+  assert.deepEqual([state._inboxFailures.size, events, state._agentErrors.get('agent-1')], [0, [], undefined]);
+  assert.match(said[0], /agent-1: its coins wait for the next block, and it is tried again then/);
+  assert.doesNotMatch(said.join('\n'), /FEE TANK|[Ff]und/);
+});
+
 test('a batch-level failure sets the agent error surface', async () => {
   const state = makeState();
   const { agent } = makeAgent(new Error('Transaction rejected by the network'));

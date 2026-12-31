@@ -768,6 +768,18 @@ test('checkFeeTanks records the stuck agent it cannot fix (needs-external-fundin
   assert.match(state._agentErrors.get('agent-6'), /FEE TANK EMPTY/);
 });
 
+test('checkFeeTanks: a wallet whose only coin waits for its block isn\'t empty, and nobody is asked for money', async () => {
+  const { state } = sweepState([]);
+  const events = [];
+  state.emitEvent = (type) => events.push(type);
+  state._agentErrors.set('agent-6', 'FEE TANK EMPTY and nothing to sweep — fund RAbc externally');
+  state._testAgentSession.client.getBalance = async () => ({ balances: [{ currency: 'VRSCTEST', satoshis: 90_000_000 }] });
+  const { text } = await capture(() => checkFeeTanks(state));
+  assert.match(text, /agent-6: its coins wait for the next block/);
+  assert.doesNotMatch(text, /FEE TANK|[Ff]und/);
+  assert.deepEqual([state._agentErrors.size, events, state._feeTankLast.get('agent-6').reason], [0, [], 'waits-for-block']);
+});
+
 test('checkFeeTanks records a below-floor agent with earnings to sweep', async () => {
   const { state } = sweepState([rUtxo(500000), iUtxo(13500000)]);
   await capture(() => checkFeeTanks(state));

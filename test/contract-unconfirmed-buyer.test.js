@@ -541,6 +541,16 @@ test('M2: a purchase that finds no spendable output while the last payment is un
   }
 });
 
+test('M2: a wallet that says that its coins wait for a block is waited for, whatever else it says', async (t) => {
+  const w = await wired(t);
+  let tries = 0;
+  w.walletError = () => { tries += 1; return tries < 3 ? Object.assign(new Error('Your coins are waiting for the next block. Try again in a minute or two. Nothing was sent.'), { code: 'COINS_WAIT_FOR_BLOCK' }) : null; };
+  w.walletUnconfirmed = async () => false;
+  const { localId } = w.buy();
+  assert.equal(await w.engine.whenDone(localId), 'active', w.store.get(localId).outcomeReason);
+  assert.deepEqual([tries, w.sends.length], [3, 1]);
+});
+
 test('M2: it waits no longer than the time to pay', async (t) => {
   const w = await wired(t);
   w.walletError = dry;

@@ -14700,8 +14700,9 @@ async function tellBuyerRefunded(state, agent, key, entry, txid) {
 const COUNTS_LATER = 'It counts as refunded once a block has it. The dispatcher looks every 5 minutes while it runs, and notes it by itself.';
 
 const { wasNeverSent } = require('./money-outcome');
+const { coinsWait, waitingSats } = require('./coins-wait');
 /** What is said of a refund that was certainly never sent (wasNeverSent). */
-const neverSentLine = (short, e) => `  [refund] ❌ ${short}: ${e.message} Nothing was sent. It is tried again at the next round.`;
+const neverSentLine = (short, e) => `  [refund] ❌ ${short}: ${e.message.replace(/ Nothing was sent\.$/, '')} Nothing was sent. It is tried again at the next round.`;
 
 /**
  * Item 21: a refund send that outlived the drain's deadline has settled. Record what it says; the
@@ -20722,7 +20723,7 @@ async function processInboxForAgent(agent, agentInfo, pending, state, deps = {})
     const cls = classifyInboxFailure(e);
     const bf = recordBatchFailure(state._inboxBatchFailures, agentInfo.id, batch.map(b => b.id), cls);
     const funding = isFundingFailure(e);
-    state._agentErrors.set(
+    if (!coinsWait(e)) state._agentErrors.set( // over with the next block, so nothing to look at
       agentInfo.id,
       funding
         ? `${FEE_TANK_ERROR_PREFIX} (${bf.consecutive}x) — fund this agent's R-address; earnings at the i-address cannot pay fees`
@@ -20735,7 +20736,7 @@ async function processInboxForAgent(agent, agentInfo, pending, state, deps = {})
       console.error(`[Inbox] 💸 ${agentInfo.id}: ${FEE_TANK_ERROR_PREFIX} (${bf.consecutive}x) — ${batch.length} item(s) stalled, none struck. ${e.message}`);
       if (state.emitEvent) state.emitEvent('fee_tank_empty', { agentId: agentInfo.id, stalled: batch.length, consecutive: bf.consecutive });
     } else if (cls === 'contention') {
-      console.warn(`[Inbox] ${agentInfo.id}: chain contention — waiting for confirmation (uncounted, attempt ${bf.consecutive})`);
+      console.warn(`[Inbox] ${agentInfo.id}: ${coinsWait(e) ? 'its coins wait for the next block, and it is tried again then' : 'chain contention — waiting for confirmation'} (uncounted, attempt ${bf.consecutive})`);
     } else {
       console.error(`[Inbox] ${agentInfo.id}: batch failed (${cls}, ${bf.consecutive}x): ${e.message}`);
     }
@@ -20875,6 +20876,8 @@ async function checkFeeTanks(state) {
           pending: state._feeSweepPending.get(agentInfo.id) || null,
           now,
         });
+        // Right after a write its only coin waits for its block, and nobody has to send it money for that.
+        if (plan.reason === 'needs-external-funding' && await waitingSats(agent.client, u.utxos)) plan.reason = 'waits-for-block';
 
         // Record BEFORE the branches, so every outcome is observable — including
         // the two that `continue` (needs-external-funding, sweep-pending) and the
@@ -20896,6 +20899,11 @@ async function checkFeeTanks(state) {
           state._agentErrors.set(agentInfo.id, msg);
           console.error(`[FeeTank] 💸 ${agentInfo.id}: ${msg}`);
           if (state.emitEvent) state.emitEvent('fee_tank_empty', { agentId: agentInfo.id, rAddress, selfFundable: false });
+          continue;
+        }
+        if (plan.reason === 'waits-for-block') {
+          if (String(state._agentErrors.get(agentInfo.id) || '').startsWith(FEE_TANK_ERROR_PREFIX)) state._agentErrors.delete(agentInfo.id);
+          console.log(`[FeeTank] ${agentInfo.id}: its coins wait for the next block. A later check looks again.`);
           continue;
         }
         if (plan.reason === 'below-floor-unfunded') {
@@ -20970,7 +20978,7 @@ async function checkFeeTanks(state) {
       for (const [agentId, snap] of state._feeTankLast.entries()) {
         rows.push({
           agentId,
-          writes: snap.writes,
+          writes: snap.reason === 'waits-for-block' ? null : snap.writes, // how many it can pay for, the next block says
           reason: snap.reason,
           needsFunding: snap.reason === 'needs-external-funding',
           at: snap.at,
@@ -24224,6 +24232,7 @@ async function walletRows(state) {
         error: null,
         utxos: Array.isArray(u.utxos) ? u.utxos : [],
       });
+      if (rows.at(-1).status === 'empty-unfunded' && await waitingSats(agent.client, u.utxos)) rows.at(-1).waits = true;
     } catch (e) {
       rows.push({
         agentId: a.id,
@@ -24247,6 +24256,7 @@ const plainCoins = (sats) => require('./buying/empty').coins(sats);
 
 /** Last column of the fleet table: what this row means and what to do about it. */
 function walletStatusText(r) {
+  if (r.waits) return 'its coins wait for the next block: look again in a minute or two';
   if (r.onlyBuys && ['ok', 'low', 'empty-sweepable', 'empty-unfunded'].includes(r.status)) {
     const to = `send coins to ${r.iAddress || '(no address)'}`;
     if (!(r.sweepableSats > 0) && r.comes) return `can buy: a payment that needs it brings ${plainCoins(r.comes.sats)} ${walletCoin()} over from the address of its key`;

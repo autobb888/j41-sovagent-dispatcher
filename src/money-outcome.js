@@ -11,6 +11,8 @@
 //    without a txid is thrown as BROADCAST_RESPONSE_INVALID, also ambiguous.
 // Either way, money that may have left is never paid again to resolve the doubt.
 
+const { coinsWait } = require('./coins-wait');
+
 const TXID_HEX = /^[0-9a-fA-F]{64}$/;
 
 /** A txid as the daemon writes it (32 bytes of hex). Anything else is not a txid. */
@@ -31,6 +33,7 @@ const PRE_BROADCAST = [
 ];
 
 function isPreBroadcastFailure(err) {
+  if (coinsWait(err)) return true;
   const msg = String((err && err.message) || err || '').toLowerCase();
   return PRE_BROADCAST.some((p) => msg.includes(p));
 }
@@ -71,9 +74,9 @@ function sendFailure(err, { flagged = sdkFlagsBroadcastOutcome() } = {}) {
   return { ambiguous: true, txid: null };
 }
 
-/** Certainly nothing left: whoever signs was away, it couldn't be built (signer/index.js), or there was no last block. Never true with `broadcastAmbiguous`. */
+/** Certainly nothing left: whoever signs was away, it couldn't be built (signer/index.js), its coins wait for a block, or there was no last block. Never true with `broadcastAmbiguous`. */
 function wasNeverSent(e) {
-  return Boolean(e) && e.broadcastAmbiguous !== true && (e.isSignerAway === true || e.isUnsent === true || e.code === 'PAYMENT_NO_LAST_BLOCK');
+  return Boolean(e) && e.broadcastAmbiguous !== true && (e.isSignerAway === true || e.isUnsent === true || e.code === 'PAYMENT_NO_LAST_BLOCK' || coinsWait(e));
 }
 
 function statusOf(e) {

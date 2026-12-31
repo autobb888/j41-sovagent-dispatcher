@@ -20,6 +20,7 @@
  * (state._inboxFailures) alongside the other health maps and dies with the
  * process — a restart is a deliberate clean retry.
  */
+const { coinsWait } = require('./coins-wait');
 
 // Matches the backend review-verification worker's cap (MAX_VERIFICATION_ATTEMPTS)
 // so the two sides give up at the same point rather than one spinning past the other.
@@ -193,7 +194,8 @@ function classifyInboxFailure(err) {
   // Junction41 gave another state of the VerusID than the chain has (src/signer/node-identity.js): no item is at fault. Each try is said in the log.
   if (err?.code === 'NODE_IDENTITY_DIFFERS') return 'transient';
   // An earlier write of ours isn't in a block yet, or this one is with our own node and nobody else says that it has it (src/signer/send.js).
-  if (['NODE_WRITE_WAITS', 'NODE_ALONE'].includes(err?.code)) return 'contention';
+  if (['NODE_WRITE_WAITS', 'NODE_ALONE', 'CHANGED_MEANWHILE'].includes(err?.code)) return 'contention';
+  if (coinsWait(err)) return 'contention'; // the coins for its fee come back with the next block
 
   // Funding is checked FIRST, ahead of the TX_REJECTED branch, so that this
   // function and isFundingFailure() can never disagree. They did: an error whose

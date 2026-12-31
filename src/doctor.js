@@ -587,6 +587,7 @@ function applyFeeTank(identities, rows) {
     }
     if (!r) continue;
     if (r.status) idn.feeTank = r.status;
+    else if (r.reason === 'waits-for-block') idn.feeTank = 'ok';
     else if (r.writes === 0) idn.feeTank = 'empty-unfunded';
     else if (r.writes < DEFAULT_FLOOR_WRITES) idn.feeTank = 'low';
     else idn.feeTank = 'ok';

@@ -238,12 +238,12 @@ function jobCompletionUpdateExecutor({ getClient }) {
     });
 
     // The handle's builder is the guarded one (src/identity-update.js).
-    const rawhex = await ctx.key.buildIdentityUpdate({
+    const rawhex = await require('./coins-wait').buildWith(client, utxos, () => ctx.key.buildIdentityUpdate({
       identityData,
       utxos,
       vdxfAdditions: additions,
       expiryHeight: expiryForIdentity(ci.blockHeight),
-    });
+    }));
     const txResult = await client.broadcast(rawhex);
     const txid = typeof txResult === 'string' ? txResult : txResult.txid || txResult;
     return { txid };

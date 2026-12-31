@@ -216,6 +216,13 @@ test('summarizeFleet totals are added as numbers and count every status', () => 
   assert.deepStrictEqual(s.counts, { ok: 1, low: 1, empty: 1, unregistered: 1 });
 });
 
+test('two names of one key have one tank, and it counts once', () => {
+  const s = summarizeFleet([
+    { rAddress: 'RKey', status: 'ok', feeSats: 10000, sweepableSats: 5 }, { rAddress: 'RKey', status: 'ok', feeSats: 10000, sweepableSats: 7 }, { rAddress: 'ROther', status: 'low', feeSats: 1, sweepableSats: 0 },
+  ]);
+  assert.deepStrictEqual(s, { totalFeeSats: 10001, totalSweepableSats: 12, counts: { ok: 2, low: 1, empty: 0, unregistered: 0 } });
+});
+
 test('summarizeFleet survives junk rows rather than producing a junk total', () => {
   const s = summarizeFleet([null, undefined, { status: 'ok', feeSats: '100', sweepableSats: NaN }, { status: 'ok', feeSats: 10000 }]);
   assert.strictEqual(s.totalFeeSats, 10000, 'a string balance must not be concatenated in');

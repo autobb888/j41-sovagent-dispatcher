@@ -160,7 +160,7 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
   const utxoData = await client.getUtxos();
   const utxos = (utxoData && utxoData.utxos) || [];
   if (!Array.isArray(utxos) || utxos.length === 0) {
-    throw new Error('No UTXOs available — wallet is empty or all outputs are unconfirmed');
+    throw await require('./coins-wait').orThatTheyWait(client, utxos, new Error('No UTXOs available — wallet is empty or all outputs are unconfirmed'));
   }
   const computeExpiryHeight = opts.computeExpiryHeight
     || (sdk && sdk.computeExpiryHeight)
@@ -178,7 +178,7 @@ async function writeReputationTallyAdditions(additions, item, opts = {}) {
   const buildArgs = { identityData, utxos, expiryHeight };
   let signed;
   try {
-    signed = await opts.key.buildIdentityUpdate({ ...buildArgs, vdxfAdditions: additions });
+    signed = await require('./coins-wait').buildWith(client, utxos, () => opts.key.buildIdentityUpdate({ ...buildArgs, vdxfAdditions: additions }));
   } catch (buildErr) {
     if (buildErr?.isSignerAway) throw buildErr; // nobody signed: that says nothing about the item
     try {
