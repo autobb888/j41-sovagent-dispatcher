@@ -235,11 +235,11 @@ for (const pool of ['plain', 'encrypted']) {
   });
 
   test(`setup makes the key once, and saves the identity (${pool})`, (t) => {
-    const h = home(t, pool);
-    const first = h.run(['setup', 'a', 'mine'], { timeout: { identityName: 'mine.agentplatform@', onboardId: 'o-1' } });
+    const h = home(t, pool), line = ['setup', 'a', 'mine', '--profile-name', 'Mine', '--profile-description', 'Reads code and says what is wrong'];
+    const first = h.run(line, { timeout: { identityName: 'mine.agentplatform@', onboardId: 'o-1' } });
     assert.equal(first.status, 1, first.said);
     assert.deepEqual(h.left('a'), { identity: 'mine.agentplatform@', registeringAs: 'mine.agentplatform@', kind: 'agent', registrationStatus: 'timeout', onboardId: 'o-1', lastOnboardStatus: 'pending' });
-    h.run(['setup', 'a', 'mine'], { registered: REGISTERED });
+    h.run(line, { registered: REGISTERED });
     assert.deepEqual(h.left('a'), REGISTERED, 'with the key of the first time');
   });
 }
