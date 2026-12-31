@@ -7,47 +7,18 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { LIMITS } = require('@junction41/sovagent-sdk/sovskills');
-const { whyBlocked } = require('../buyer-browse');
 const { readPurchases } = require('../data-purchase-files');
 const { DATASET_ID_RE } = require('../dataset-filter');
 const { readFailure } = require('../dataset-sale-buyer');
 const { untrusted } = require('../untrusted');
+const { webBytes } = require('../web-bytes');
 const { SKILL_MD, checkNeeds, fitsList, hexOf, openPackage } = require('./package');
 const { checkSellers } = require('./seller-catalog');
 const { allSkills, folderOf, isWhole, keepSkill } = require('./store');
 
 const no = (code, message, more = {}) => ({ ok: false, code, message, ...more });
-/** Nothing came for so long. */
-const SILENT_MS = 30_000;
-
-/**
- * The bytes at an address of the seller's computer: at most `bytes` of them. Another computer names this address, so none in this computer's own
- * network is asked, and none that sends one on. J41_ALLOW_INSECURE=1, which only somebody with a Junction41 of their own sets, lets that be.
- */
-async function fetchFree(address, bytes, { env = process.env } = {}) {
-  let url;
-  try { url = new URL(address); } catch { /* said below */ }
-  if (!['http:', 'https:'].includes(url?.protocol)) throw new Error('the seller\'s page names no address on the web');
-  const isBlocked = env.J41_ALLOW_INSECURE === '1' ? null : await whyBlocked(url.href);
-  if (isBlocked) throw new Error(`the seller's address isn't asked: ${untrusted(isBlocked, 200)}`);
-  const stop = new AbortController();
-  let timer;
-  const wait = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(new Error('nothing came for 30 seconds')), SILENT_MS); };
-  wait();
-  try {
-    const res = await fetch(url, { redirect: 'error', signal: stop.signal });
-    if (!res.ok) { stop.abort(); throw new Error(`the seller's computer answers ${res.status}`); }
-    const parts = [];
-    let size = 0;
-    for await (const part of res.body) {
-      wait();
-      size += part.length;
-      if (size > bytes) { stop.abort(); throw new Error(`the seller's computer sends more than ${bytes} bytes`); }
-      parts.push(part);
-    }
-    return Buffer.concat(parts);
-  } finally { clearTimeout(timer); }
-}
+/** The bytes at an address of the seller's computer: at most `bytes` of them (web-bytes.js). */
+const fetchFree = async (address, bytes, { env = process.env } = {}) => (await webBytes(address, bytes, { who: 'the seller\'s computer', noAddress: 'the seller\'s page names no address on the web', env })).bytes;
 
 /**
  * Are these bytes the edition that its page, or the order, speaks of? {ok: true, open}, or {ok: false, code, message}.

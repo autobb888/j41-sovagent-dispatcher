@@ -11,7 +11,7 @@ const { payJobOnce, resumeJobPayment } = require('../hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('../older-payments');
 const { isSameRunner, whoIsIt } = require('../hosting/who-runs');
 const { HireError } = require('../sealed-hires/errors');
-const { payeeOf, keepSeller, shownIdentity } = require('../seller-address');
+const { ownChain, payeeOf, keepSeller, shownIdentity } = require('../seller-address');
 const { createRequests, orderOnce } = require('../hire-requests');
 const { spellAnswers } = require('../job-id');
 const { changeLines, changesOf, factsFor, nameOnChain, offerChanged } = require('../order-facts');
@@ -318,7 +318,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     // What isn't work keeps to the word of the account too, and that is known before anybody agrees and before money moves. A computer is ordered with
     // Junction41's SovGuard where the account asks for it (the SDK's createJob); into data it never looks.
     if (!isWork && !isReadableAgain && !options.sovguard) {
-      const at = { iAddress: keys.iAddress, network: keys.key.network, client: agent.client };
+      const at = { iAddress: keys.iAddress, network: keys.key.network, client: agent.client, node: ownChain() };
       if (datasetHire && service?.sovguard !== true) await assertKept(at, 'data');
       else if (await accountWord(at) === 'unreadable') throw new HireError('ACCOUNT_SOVGUARD_UNREADABLE');
     }

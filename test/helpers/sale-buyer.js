@@ -75,7 +75,7 @@ async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(RE
   let clock = start;
   world.j41.now = () => clock;
   const result = await buyData({
-    client, keys: world.buyer, key: keyOf(world.buyer), buyerId: 'buyer-1', agentDir: world.buyerDir, ...plan, currency: 'VRSCTEST',
+    client, node: rpcChainSource({ url: world.chain.url, network: NETWORK, timeoutMs: 2000 }), keys: world.buyer, key: keyOf(world.buyer), buyerId: 'buyer-1', agentDir: world.buyerDir, ...plan, currency: 'VRSCTEST',
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
     sleep: async (ms) => {
       if (naps.push(ms) > 500) throw new Error('it waits for ever');

@@ -20,15 +20,15 @@ const { signedBounty } = require('./helpers/sealed-j41-bounties');
 const { homeOf, runWrites } = require('./helpers/write-run');
 
 /** What a command takes, by the name of its value in the help: somebody's own words, */
-const WORDS = 'text message desc description words title expr params why card.json offer.json'.split(' ');
+const WORDS = 'text message desc description words title expr params why card.json offer.json page.json'.split(' ');
 /** or something else. A name that is in neither has to be sorted here. */
 const OTHER = `
   VerusID, action, addr, address, agent, agent-id, agentId, amount, answer, archive, args, bool, bounty-id, buyer, buyer-agent-id, bytes, c, cat, category, choice,
   code, coin, coins, command, cost, country, csv, currency, date, day, days, dir, dns, field, field:asc|desc, field:op:value, fields, file, fingerprint,
-  folder, gb, hash, host:port, how, i-address, id, identity, identity-name, job, job-id, jobId, json, json|default, kind, length, level, lines, list, listing,
+  folder, gb, hash, host:port, how, i-address, id, identity, identity-name, job, job-id, jobId, json, json|default, kind, kinds, length, level, lines, list, listing,
   mb, method, min, minutes, mode, models, n, n/m, name, name or i-address, name:type, names, number, offer, other, path, pct, percent, place, policy,
   port, price, protos, public key, purchase, reason, request, role, seconds, seller, seller-agent-id, service-id, service-name, skill, slug, sovagent,
-  sovagent-or-chat, spec..., tags, terms, time, token, txid, type, types, unit, url, value, verusid, vrsc, what, who, whose, word, writes`.trim().split(/,\s+/);
+  sovagent-or-chat, sovagent-or-verusid, spec..., tags, terms, time, token, txid, type, types, unit, url, value, verusid, vrsc, what, who, whose, word, word=url, writes`.trim().split(/,\s+/);
 /** Words that nothing has to be said about here, and why. */
 const QUIET = {
   'hire --description': 'src/buy/hire-run.js says it with the offer', 'hire --q': 'src/buy/hire-run.js says it with the offer',
@@ -37,7 +37,7 @@ const QUIET = {
   'refunds --reason': 'it stays on this computer',
 };
 /** For a command with actions: the one that takes an option, where it isn't each of them. */
-const ACTION = { offer: 'set', packs: 'add', wanted: (option) => (option === '--reason' ? 'report' : 'post'), warnings: 'answer' };
+const ACTION = { account: 'page', offer: 'set', packs: 'add', wanted: (option) => (option === '--reason' ? 'report' : 'post'), warnings: 'answer' };
 
 test('a command that takes words is in the table of who can read them, or it says here why not', () => {
   const unsorted = [];
@@ -154,6 +154,8 @@ test('what everybody can read: a listing, and what a sovagent says of itself', a
     ['skill publish', ['a', skill, '--title', WORD, '--licence', 'MIT', '--price', '1', '--programs', 'none', '--websites', 'none', '--folders', 'none', '--keys', 'none', '--yes'], { home: 'skill', word: '"catalog":"', what: 'its title and description' }],
     ['offer set', ['a', 'code-review', '--file', offer, '--yes'], { env: { HELD } }],
     ['packs add', ['a', 'code-review', '--units', '50', '--days', '30', '--price', '5', '--name', WORD, '--yes'], { env: { HELD } }],
+    ['account page', ['a', '--tagline', WORD, '--yes'], { env: { HELD } }],
+    ['account sovguard', ['a', 'junction41', '--yes'], { env: { HELD }, word: 'junction41' }],
     ['warnings answer', ['w-1', WORD], { kind: 'public-words', env: answers({ request: { 'GET /v1/me/warnings': { data: [{ id: 'w-1', kind: 'not_delivered', what: 'x' }] } } }) }],
     ['wanted post', ['a', '--topic', WORD, '--country', 'NL', '--column', 'mm:number', '--rows', '500', '--max-price', '0.01', '--yes'], { kind: 'wanted', env: answers({ postWanted: { id: 'c-1', topic: WORD, columns: [], offers: [] } }) }],
     ['wanted report', ['a', 'c-1', '--reason', 'dishonest'], { kind: 'report', word: 'dishonest', env: answers({ reportWanted: {} }) }],

@@ -50,7 +50,7 @@ const WRITES = {
   chat: { message: 'model', reviewMessage: 'review' }, browse: { query: 'model' }, query: { q: 'model', where: 'model' }, // to an address of the seller's own, as a model's
   'post-bounty': 'bounty', 'apply-bounty': 'application', 'wanted post': 'wanted', 'wanted report': 'report',
   register: CHAIN, finalize: CHAIN, setup: CHAIN, 'update-profile': CHAIN, 'api-setup': CHAIN, 'data-setup': CHAIN, 'rental-setup': CHAIN,
-  'datasets publish': CHAIN, 'skill publish': CHAIN, 'offer set': CHAIN, 'packs add': CHAIN, 'warnings answer': 'public-words',
+  'datasets publish': CHAIN, 'skill publish': CHAIN, 'offer set': CHAIN, 'packs add': CHAIN, 'account page': CHAIN, 'account sovguard': CHAIN, 'warnings answer': 'public-words',
 };
 /** Was a word given? An option that can be repeated has a list, also an empty one. */
 const isGiven = (value) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== '');

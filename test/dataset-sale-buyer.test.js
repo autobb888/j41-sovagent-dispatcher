@@ -17,6 +17,7 @@ const { toHex, saleTerms, questionHash } = require('@junction41/sovagent-sdk/sov
 const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+const { rpcChainSource } = require('../src/access-contract-keycheck');
 const { buyData } = require('../src/dataset-sale-buyer');
 const { planDatasetHire } = require('../src/dataset-hire');
 const { purchaseFile } = require('../src/data-purchase-files');
@@ -82,7 +83,7 @@ async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(RE
   let clock = start;
   world.j41.now = () => clock;
   const result = await buyData({
-    client, keys: world.buyer, key: keyOf(world.buyer), buyerId: 'buyer-1', agentDir: world.buyerDir, ...plan, currency: 'VRSCTEST',
+    client, node: rpcChainSource({ url: world.chain.url, network: NETWORK, timeoutMs: 2000 }), keys: world.buyer, key: keyOf(world.buyer), buyerId: 'buyer-1', agentDir: world.buyerDir, ...plan, currency: 'VRSCTEST',
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
     sleep: async (ms) => {
       if (naps.push(ms) > 500) throw new Error('it waits for ever');
@@ -815,16 +816,32 @@ test('an account that asks for Junction41\'s SovGuard buys no data, since that n
     assert.deepEqual([result.ok, result.code, asked.length, jobsOf(world).length, hitsOf(world, 'number'), filesOf(world).length], [false, code, 0, 0, 0, 0]);
     assert.match(result.message, text);
   }
-  world.j41.before = async (what) => (what === 'raw' ? 'drop' : undefined);
+  says('none');
+  world.chain.down = true;
   const { result: away, asked } = await buy(world);
   assert.deepEqual([away.ok, away.code, away.retryable, asked.length, jobsOf(world).length], [false, 'ACCOUNT_UNREAD', true, 0, 0]);
-  world.j41.before = async () => {};
+  world.chain.down = false;
+  // Junction41 can be behind, or keep the word to itself: the node of this computer is asked as well.
+  world.chain.lie = (identity) => (identity.identityaddress === world.buyer.iAddress ? { ...identity, contentmultimap: { [keyAddress('account.sovguard', 'verustest')]: [writeAccountSovguard('junction41')] } } : identity);
+  assert.deepEqual([(await buy(world)).result.code, jobsOf(world).length], ['ACCOUNT_ASKS_FOR_SOVGUARD', 0]);
+  world.chain.lie = (identity) => identity;
 
   says('none');
   assert.equal((await buy(world)).result.code, 'DATA_READY');
   says('junction41');
   const again = await buy(world);
   assert.deepEqual([again.result.ok, again.result.jobId, jobsOf(world).length], [true, jobsOf(world)[0].id, 1], 'it is ordered already');
+
+  // Ordered, and the answer was lost: nothing here says yet that there is an order, and Junction41 has it.
+  says('none');
+  const other = (over) => buy(world, { where: ['color:eq:green'] }, over);
+  world.j41.after = async (what) => (what === 'order' ? 'drop' : undefined);
+  assert.equal((await other()).result.ok, false);
+  world.j41.after = async () => {};
+  const orders = jobsOf(world).length;
+  says('junction41');
+  const found = await other();
+  assert.deepEqual([found.result.ok, jobsOf(world).length], [true, orders], found.result.message);
 });
 
 test('an order that was lost is found behind a hundred newer ones', async (t) => {

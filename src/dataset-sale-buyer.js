@@ -39,6 +39,7 @@ const { whyOver, withFee } = require('./buy/max-total');
 const { PAGE, MAX_PAGES, readPages } = require('./job-pages');
 const { changeLines, changesOf, factsFor, isOther, offerChanged } = require('./order-facts');
 const { saleKey, mustOpen } = require('./sale-key');
+const { ownChain } = require('./seller-address');
 const { readOrder: readAnyOrder } = require('./signed-order');
 const { hashes } = require('./sovdata-hashes');
 const { readBefore, whyOtherTerms } = require('./terms-shown');
@@ -360,7 +361,7 @@ function wholeOrder(o, facts, { price: { amount, fee, currency }, description },
 
 /** Junction41's SovGuard never looks into what is bought here, so an account that asks for it on its VerusID buys none (account-word.js). What is ordered already goes on. */
 async function keepsToAccount(o) {
-  try { await assertKept({ iAddress: o.keys.iAddress, network: o.key.network, client: o.client }, nameOf(o.record) === 'skill' ? 'a skill' : 'data'); } catch (e) {
+  try { await assertKept({ iAddress: o.keys.iAddress, network: o.key.network, client: o.client, node: o.node ?? ownChain() }, nameOf(o.record) === 'skill' ? 'a skill' : 'data'); } catch (e) {
     if (e.name !== 'HireError') throw e;
     if (!(await locked(o, () => findOrder(o))).job) throw refuse(e.code, e.message, e.laterMs && { retryable: true });
   }
@@ -593,6 +594,7 @@ function factsOf(state) {
 /**
  * @param {object} o
  * @param {object} o.client - signed in as the buyer
+ * @param {object} [o.node] - the chain source that is asked what the account says about SovGuard, else the one of config.toml
  * @param {{iAddress: string, address: string}} o.keys
  * @param {object} o.key - the buyer's key handle (src/signer/light.js)
  * @param {string} o.buyerId - the buyer's name on this computer, for the commands to go on with

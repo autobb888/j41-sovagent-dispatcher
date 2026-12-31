@@ -30,7 +30,7 @@ const sdkVdxf = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { assertRemovalAlone, keyFormFor } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { isPlainCoin, coinsLeftAlone, leftInWords } = require('./plain-coins');
 const { keptWords } = require('./kept-coins');
-const { REPLACED, addressesOf, hasMoved, inNamesOf, isRepeated, keyAddress, keyValue, labelOf, namesOf, newPlaceOf, valuesOf } = require('./key-names');
+const { REPLACED, addressesOf, hasMoved, inNamesOf, isInHistory, isRepeated, keyAddress, keyValue, labelOf, namesOf, networkOf: networkOn, newPlaceOf, valuesOf } = require('./key-names');
 
 const MULTIMAPREMOVE_KEY = 'i5Zkx5Z7tEfh42xtKfwbJ5LgEWE9rEgpFY'; // vrsc::identity.multimapremove
 // Fail loud before a value the chain would truncate (the SDK's check; the job image's older SDK may not export it).
@@ -115,12 +115,15 @@ const sameJson = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.s
 const CARRIED_FIELDS = ['version', 'flags', 'minimumsignatures', 'primaryaddresses', 'parent', 'name', 'systemid',
   'timelock', 'contentmap', 'identityaddress', 'revocationauthority', 'recoveryauthority'];
 
-/** The contentmultimap keys that differ, but for those in `owned`. `addsUp`: a network, where the seller has moved to offers; then what adds up has to be left out. */
-function changedByWrite(ac, bc, owned, addsUp) {
+/**
+ * The contentmultimap keys that differ, but for those in `owned`. `addsUp`: a network, where the seller has moved to offers; then what adds up has to be left out.
+ * Elsewhere, on `network`, only what nobody reads outside of the history.
+ */
+function changedByWrite(ac, bc, owned, addsUp, network) {
   const changed = [];
   for (const k of Object.keys(ac)) {
     if (owned.has(k) || k === MULTIMAPREMOVE_KEY) continue;
-    if (addsUp && !isRepeated(k, addsUp)) {
+    if (addsUp ? !isRepeated(k, addsUp) : isInHistory(k, network)) {
       if (Object.hasOwn(bc, k)) changed.push(`contentmultimap:${k} (written again)`);
     } else if (!sameJson(ac[k], bc[k])) changed.push(`contentmultimap:${k}`);
   }
@@ -210,7 +213,7 @@ function assertIdentityCarried(prev, next, { ownedKeys, addsUp, movedOn, given, 
   if (!sameJson(privateAddressesOf(prev), privateAddressesOf(next))) changed.push('privateaddress');
   const ac = a.contentmultimap || {};
   const bc = b.contentmultimap || {};
-  changed.push(...(movedOn ? changedByMove(ac, bc, movedOn, given, a.parent) : changedByWrite(ac, bc, new Set(ownedKeys || []), addsUp)));
+  changed.push(...(movedOn ? changedByMove(ac, bc, movedOn, given, a.parent) : changedByWrite(ac, bc, new Set(ownedKeys || []), addsUp, networkOn(a))));
   if (changed.length > 0) {
     throw refuse(`Refusing to broadcast an identity update that would change what it does not own: ${changed.join(', ')}. `
       + 'Nothing was written.');
@@ -311,7 +314,7 @@ function planIdentityWrite(params) {
   for (const [k, v] of Object.entries(held)) {
     if (k === MULTIMAPREMOVE_KEY) continue; // a removal instruction is never carried forward
     // In a move, too, what isn't ours goes along as the bytes it has. All keys of ours are in `vdxfAdditions`.
-    if (clearContentmultimap ? !labelOf(k, network) : !Object.hasOwn(vdxfAdditions, k) && (!addsUp || isRepeated(k, addsUp))) cmm[k] = v;
+    if (clearContentmultimap ? !labelOf(k, network) : !Object.hasOwn(vdxfAdditions, k) && (addsUp ? isRepeated(k, addsUp) : !isInHistory(k, network))) cmm[k] = v;
   }
   // Canonical hash160 order: the daemon rejects an unsorted map (see the SDK's note, 2026-08-04).
   const sorted = {};

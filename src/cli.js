@@ -25389,6 +25389,46 @@ program
     }
   });
 
+const { USAGE: ACCOUNT_USAGE, isPageChange, writesAccount } = require('./account-usage');
+program
+  .command('account <action> <who> [word]')
+  .description(`What an account says of itself on its VerusID, whether it sells or only buys — ${ACCOUNT_USAGE}. Its page is for people. The word about SovGuard says who checks what comes in when it buys, and every order keeps to it. `
+    + 'With `page` an empty text takes that part away, and --empty the whole page')
+  .option('--tagline <text>', 'page: what it is, in one line of at most 120 characters')
+  .option('--about <text>', 'page: more about it')
+  .option('--about-file <file>', 'page: the same from a file')
+  .option('--picture <url>', 'page: the address of a picture that lies there already. Its fingerprint goes on the page')
+  .option('--contact <text>', 'page: how people reach you')
+  .option('--link <word=url>', 'page: a link, repeatable: docs=https://… Programs know terms, privacy, imprint, docs, source, support and status', (value, all) => [...all, value], [])
+  .option('--languages <list>', 'page: the languages that you speak, as en,pt-BR')
+  .option('--featured <list>', 'page: linked accounts to show first, by their i-addresses')
+  .option('--name <name>', 'page: the name of an account that only buys. A seller\'s stands in its profile')
+  .option('--website <url>', 'page: the website of an account that only buys')
+  .option('--file <page.json>', 'page: the whole page from a file')
+  .option('--empty', 'page: take the page away')
+  .option('--yes', 'don\'t ask')
+  .option('--json', 'One JSON object on stdout. A change requires --yes with it')
+  .action(async (action, who, word, options) => {
+    const { runAccount, showOther } = require('./account-commands');
+    const say = (line) => { if (!options.json) console.log(line); };
+    try {
+      if (!['show', 'page', 'sovguard'].includes(action) || (action !== 'sovguard' && word !== undefined) || (action !== 'page' && isPageChange(options))) throw Object.assign(new Error(`Usage: ${ACCOUNT_USAGE}`), { code: 'ACCOUNT_USAGE' });
+      if (options.json && writesAccount({ action, word, options }) && !options.yes) throw Object.assign(new Error('--json requires --yes.'), { code: 'JSON_REQUIRES_YES' });
+      const own = require('./hosting/commands').calledSo(who, { door, wanted: () => true });
+      if (!own && action !== 'show') throw Object.assign(new Error(`No sovagent '${untrusted(who, 60)}' is registered here.`), { code: 'NOT_HERE' });
+      const { J41Client, hasFeature } = own ? {} : { ...require('@junction41/sovagent-sdk/dist/index.js'), ...require('@junction41/sovagent-sdk/dist/backend-features.js') };
+      const is = own ? await asSovagent(own, (agent, keys) => runAccount({
+        action, word, options, id: own, client: agent.client, key: keys.key, network: J41_NETWORK, expiryForIdentity, cost: WRITE_COST, say, sayWhoReads: () => sayWhoReads(`account ${action}`, options, { say }),
+        confirm: async (question) => options.yes || askYes(`\n${question} (y/N) `, { undone: 'nothing was written' }),
+      })) : await showOther({ who, client: new J41Client({ app: APP, apiUrl: J41_API_URL }), isThere: () => hasFeature(J41_API_URL, 'account-page.v1'), say });
+      if (options.json) console.log(JSON.stringify(is, null, 2));
+    } catch (e) {
+      if (options.json) console.log(JSON.stringify({ ok: false, code: e.code ?? 'ACCOUNT_FAILED', message: untrusted(e.message, 800) }, null, 2));
+      else console.error(`❌ ${untrusted(e.message, 800)}`);
+      process.exitCode = 1;
+    }
+  });
+
 const wantedCommands = require('./wanted-commands');
 program
   .command('wanted <action> [words...]')

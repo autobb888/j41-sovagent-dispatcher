@@ -4,6 +4,7 @@
  * Everything else is its owner's, or was signed by both, so it says no before it does anything. A command that isn't in the list says no as well.
  */
 const path = require('node:path');
+const { writesAccount } = require('../account-usage');
 const { untrusted } = require('../untrusted');
 const { guestIn } = require('./guest');
 const { ownerName } = require('./refunds');
@@ -53,6 +54,8 @@ const SORTED = {
   keys: by(['move'], not(NAME, 1)),
   brand: ([action]) => (['show', 'links'].includes(action) ? FREE : not(NAME, 1, 2)),
   wallet: by(['sweep', 'send'], not(COINS, 1)),
+  // To look is free. What it says of itself is its owner's to write.
+  account: ([action, , word], options) => (writesAccount({ action, word, options }) ? not(NAME, 1) : FREE),
 };
 
 const spelled = (name) => String(name ?? '').trim().toLowerCase().replace(/@$/, '');

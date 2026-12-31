@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const utxolib = require('@bitgo/utxo-lib');
 const idUpdate = require('../src/identity-update');
+const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { testKey, randomZAddress, realIdentityData, identityOfTx, utxosFor, PARENT } = require('./helpers/real-identity');
 
@@ -152,6 +153,18 @@ test('the guard refuses each change it does not own: timelock, content map, an a
   const data = realIdentityData(withRemoval, key);
   const hex = idUpdate.buildIdentityUpdateTx({ wif: key.wif, identityData: data, utxos: utxosFor(key).utxos, network: 'verustest', vdxfAdditions: { [STATUS]: [makeSubDD(STATUS, 'active')] } });
   assert.equal(identityOfTx(hex).contentmultimap[MMR], undefined);
+});
+
+test('of somebody who hasn\'t moved, what only the history has isn\'t written again, and all else is', () => {
+  const [PAGE, JOB, WORD] = ['account.page', 'record.job', 'account.sovguard'].map((name) => keyAddress(name, 'verustest'));
+  const held = { [PAGE]: ['7b7d'], [JOB]: ['7b7d'], [WORD]: ['6e6f6e65'] };
+  const key = testKey();
+  const hex = idUpdate.buildIdentityUpdateTx({ wif: key.wif, identityData: realIdentityData(held, key), utxos: utxosFor(key).utxos, network: 'verustest', vdxfAdditions: { [keyAddress('brand.link', 'verustest')]: ['00'] } });
+  assert.deepEqual(Object.keys(identityOfTx(hex).contentmultimap).sort(), [JOB, WORD, keyAddress('brand.link', 'verustest')].sort());
+  const again = craft(() => {}, { prevCmm: held });
+  assert.throws(() => idUpdate.assertIdentityCarried(again.prev, again.next, { ownedKeys: [STATUS] }), /written again/);
+  const dropped = craft((j) => { delete j.contentmultimap[JOB]; delete j.contentmultimap[PAGE]; }, { prevCmm: held });
+  assert.throws(() => idUpdate.assertIdentityCarried(dropped.prev, dropped.next, { ownedKeys: [STATUS] }), new RegExp(JOB));
 });
 
 test('a passed authority must be written as passed', () => {

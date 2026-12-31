@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { writesAccount } = require('../account-usage');
 const { askLine, askYes } = require('../ask');
 const files = require('../disk-files');
 const { holdFile } = require('../file-lock');
@@ -130,12 +131,13 @@ async function meanwhile({ door, needsBox }) {
   ];
 }
 
-/** Commands that a person calls: what they need the node for. A list has the actions of a command that need it for money, one with "--all" only then, and the others wait for nothing. */
+/** Commands that a person calls: what they need the node for. A list has the actions of a command that need it for money, one with "--all" only then, and the others wait for nothing. A function says it of what was typed. */
 const NEEDS = {
   finalize: 'money', 'update-profile': 'money', 'set-authorities': 'money', deactivate: 'money', activate: 'money', 'activate-all': 'money', 'deactivate-all': 'money',
   'service-price': 'money', 'service-remove': 'money', 'listing terms': 'money', 'api-setup': 'money', 'rental-setup': 'money', 'data-setup': 'money', 'tunnel-setup': 'money',
   'datasets publish': 'money', 'skill publish': 'money', offer: ['set', 'retire'], packs: ['add', 'remove'], keys: ['move'], brand: ['sign', 'leave', 'end', 'offer --all'],
   pay: 'money', extend: 'money', 'pay-rework': 'money', wallet: ['sweep', 'send', 'pass-on'], 'buyer empty': 'money', 'guest pass-on': 'money', 'hosted pay': 'money',
+  account: ([action, , word], options) => (writesAccount({ action, word, options }) ? 'money' : null),
   hire: 'texts', 'guest add': 'texts', 'hosted agree': 'texts', 'hosted answer': 'texts',
 };
 
@@ -148,6 +150,7 @@ function needOf(command) {
   const name = nameOf(command);
   if (json || dryRun || !Object.hasOwn(NEEDS, name)) return null;
   const need = NEEDS[name];
+  if (typeof need === 'function') return need(command.args, command.opts());
   if (Array.isArray(need)) return need.includes(command.args[0]) || (all && need.includes(`${command.args[0]} --all`)) ? 'money' : null;
   if (name === 'hire' && pay) return 'money';
   return platformOnly ? 'texts' : need;

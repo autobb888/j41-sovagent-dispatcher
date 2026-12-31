@@ -93,6 +93,12 @@ const holdsOne = (address, network) => KEY_ROWS.find((row) => row[network] === a
  */
 const isRepeated = (address, network) => Object.hasOwn(keysToRepeat({ [address]: [] }, network), address);
 
+/**
+ * The same for whoever hasn't moved, who only buys too: of a key that came with the new names, like the page of an account, whoever reads it knows the whole
+ * history. The older keys that add up go along there, for programs that read only what stands on the identity now.
+ */
+const isInHistory = (address, network) => KEY_ROWS.some((row) => row[network] === address && row.values !== 'one' && !row.before?.length);
+
 /** Whether programs write this key by now. One that isn't there yet has its address, and its name isn't on the chain. */
 const isWritten = (name) => KEY_ROWS.some((row) => row.name === name && row.used !== false);
 
@@ -123,5 +129,5 @@ const REPLACED = ['agent.services', 'terms.dispute', 'terms.policy'];
 const hasMoved = (identityData) => Boolean(identityData?.content) || Boolean(sellsByParent(identityData?.identity)) || (valuesOf(identityData?.identity, 'listing.since') ?? []).length > 0;
 
 module.exports = {
-  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isRepeated, isWritten, keyAddress, keyValue, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, sellsByParent, valuesOf,
+  FEATURE, REPLACED, addressesOf, hasMoved, hasNewNames, holdsOne, inNamesOf, isInHistory, isRepeated, isWritten, keyAddress, keyValue, labelOf, namesOf, namesToWrite, networkOf, newPlaceOf, offersJailbox, sellsByParent, valuesOf,
 };
