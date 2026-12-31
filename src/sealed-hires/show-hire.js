@@ -2,6 +2,7 @@
 /** One entry of a sealed hire, for the terminal of either side, and as plain data for a program. Its words go nowhere else. */
 const { sentenceOf } = require('./errors');
 const { CHECKS, HELD, heldSentence } = require('./look-at');
+const { entryWords } = require('./plain-words');
 const { marked, plain } = require('./show');
 
 /** @param {'buyer'|'seller'} me - whose terminal this is @param {(line: string) => void} out */
@@ -34,11 +35,11 @@ const dataOf = ({ no, at, ts, by, kind, event, hash, text, about, files, code, w
   ...(code ? { code, ...(why ? { why } : {}) } : {}), ...(flagged ? { flagged: true } : {}), ...(check ? { check } : {}), ...(heldFor ? { heldFor } : {}), ...(away ? { away } : {}),
 });
 
-/** All entries behind that place, a page at a time. */
-async function* entriesOf(hire, after = 0) {
+/** All entries behind that place, a page at a time, in the words for a person. `asSent`: with their own, for what is proven or shown to others. */
+async function* entriesOf(hire, after = 0, { asSent = false } = {}) {
   for (let at = after, more = true; more;) {
     const page = await hire.history({ after: at, limit: 100 });
-    yield* page.entries;
+    yield* asSent ? page.entries : page.entries.map((e) => entryWords(hire, e));
     more = page.more && page.next > at;
     at = page.next;
   }

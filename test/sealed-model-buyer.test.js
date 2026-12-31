@@ -72,6 +72,8 @@ test('nothing is delivered in it: the buyer ends it when they have what they wan
   const no = await x.run(['complete', 'one', hired.job.id], { typed: 'n\n' });
   assert.match(no.stdout, /End your use of this model/);
   assert.equal(hired.job.status, 'in_progress');
+  const files = (await x.run(['artifacts', 'one', hired.job.id, '--out', path.join(x.home, 'files')])).out;
+  assert.deepEqual([files.code, /each call/.test(files.message)], ['ARTIFACTS_NONE_CALLS', true], JSON.stringify(files));
   const { out } = await x.run(['complete', 'one', hired.job.id]);
   assert.deepEqual([out.status, hired.job.status], ['completed', 'completed'], JSON.stringify(out));
   await x.goes(() => x.s.book(hired).closed === true);

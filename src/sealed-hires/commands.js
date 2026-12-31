@@ -13,6 +13,7 @@ const { saveFiles, savedLines } = require('./save-files');
 const { whoReads } = require('../who-can-read');
 const { markOrNotSaid, NOBODY_ASKED, warningFields } = require('../warning-mark');
 const { announcedLines, heldLines, plain, sealedLines } = require('./show');
+const { entryWords, orderWords } = require('./plain-words');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
 const ACTIONS = ['list', 'show', 'allow', 'refuse', 'approve', 'reject', 'take-over', 'keys-lost'];
@@ -167,7 +168,8 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
           return;
         }
         if (!HASH.test(message)) throw new HireError('HIRE_VALUE', { field: 'message' });
-        const e = await hire.find(message, { isHeldToo: true });
+        const found = await hire.find(message, { isHeldToo: true });
+        const e = found && entryWords(hire, found);
         if (!e) throw new HireError('HIRE_MESSAGE_NONE');
         if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, agentId: p.agentInfo.id, entries: [dataOf(e)] }, null, 2)); return; }
         showEntry(e);
@@ -175,15 +177,16 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
         return;
       }
       const line = hire.facts();
+      const text = orderWords(hire.kind, hire.orderText());
       const warning = await noted(line, hire.role);
-      if (!json) { showLine(p, line, id, { role: hire.role, guard: hire.guard, warning }); sideLine(p, line, id, hire.role); showText('the order', hire.orderText()); }
+      if (!json) { showLine(p, line, id, { role: hire.role, guard: hire.guard, warning }); sideLine(p, line, id, hire.role); showText('the order', text); }
       const entries = [];
       if (hire.isAccepted) for await (const e of entriesOf(hire)) { entries.push(e); showEntry(e); }
       else say(`\n${hire.role === 'buyer' ? 'The seller hasn\'t taken it yet, or their answer wasn\'t checked here yet.' : 'It has no messages yet.'}`);
       const theirs = entries.filter((e) => e.by && e.by !== hire.role).flatMap((e) => e.files ?? []);
       const saved = files === undefined ? null : await saveFiles(hire, theirs, files);
       for (const f of saved ?? []) savedLines(f, id).forEach(say);
-      if (json) out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, agentId: p.agentInfo.id, isTaken: hire.isAccepted, line, ...warningFields(warning), text: hire.orderText(), entries: entries.map(dataOf), ...(saved ? { saved } : {}) }, null, 2));
+      if (json) out(JSON.stringify({ jobId: id, sealed: true, role: hire.role, agentId: p.agentInfo.id, isTaken: hire.isAccepted, line, ...warningFields(warning), text, entries: entries.map(dataOf), ...(saved ? { saved } : {}) }, null, 2));
     },
 
     async allow({ id, agent, message }) {

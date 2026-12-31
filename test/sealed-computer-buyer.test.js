@@ -86,6 +86,19 @@ test('more time is asked for and paid while the computer runs, which Junction41 
   assert.ok(!seen(x).includes('It renders still'));
 });
 
+test('the way in is for ssh and for nobody\'s eyes: the chat names the command that has it, and no file is made of it', async (t) => {
+  const x = await scene(t);
+  const { job } = await x.has();
+  const chat = (await x.run(['job-chat', 'one', job.id])).out;
+  const its = chat.messages.find((m) => m.kind === 'delivery');
+  assert.match(its.text, /^This is the way into the computer\. .*j41-dispatcher rental-access .* has the command/);
+  const shown = [JSON.stringify(chat), JSON.stringify((await x.run(['sealed', 'show', job.id])).out)];
+  for (const said of shown) for (const word of [x.s.hostKey(), 'hostKey', 'renter']) assert.ok(!said.includes(word), word);
+  const out = path.join(x.home, 'files');
+  const files = (await x.run(['artifacts', 'one', job.id, '--out', out])).out;
+  assert.deepEqual([files.code, /rental-access/.test(files.message), fs.existsSync(out)], ['ARTIFACTS_NONE_LEASE', true, false], JSON.stringify(files));
+});
+
 test('a yes ends the rent at once, also with time left: that is said before, and that nobody has to. The seller\'s program takes the computer away', async (t) => {
   const x = await scene(t);
   const hired = await x.has();

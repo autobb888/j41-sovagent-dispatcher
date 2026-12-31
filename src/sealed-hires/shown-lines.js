@@ -88,7 +88,7 @@ function createShownLines({ hire, junction41, lookAt, now = Date.now }) {
   async function look() {
     const noted = { ...hire.kept().shown };
     const entries = [];
-    for await (const e of entriesOf(hire)) entries.push(e);
+    for await (const e of entriesOf(hire, 0, { asSent: true })) entries.push(e);
     // The hire comes first: a line that is shown meanwhile is then one too many here, and never one too few.
     const given = await junction41.shownLines(hire.jobId);
     const begun = hire.kept().shown ?? {}; // written down before a line goes, so none of this side's is missing here

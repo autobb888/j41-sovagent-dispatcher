@@ -31,6 +31,7 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
   if (!job || !job.id) fail('ARTIFACTS_NOT_READY', `Job ${jobId} not found.`, { jobId });
   if (!buyerOwnsJob(keys, job)) fail('ARTIFACTS_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
   const sealed = await tools.sealedBuy(buyerAgentId, agent, jobId, { job, say });
+  if (sealed) refuseRented(sealed.hire, { buyerAgentId, job, fail });
   if (sealed) return { ok: true, ...await sealed.commands.artifacts(tools.needKeys(sealed), { out: options.out }) };
   if (isSealedSale(job)) fail('ARTIFACTS_IS_DATA', `This order is for data. Open it with: j41-dispatcher data-open ${buyerAgentId} ${job.id}`, { jobId: job.id, status: job.status });
   const kind = await classifyArtifactJob(job, agent.client);
@@ -91,6 +92,13 @@ async function files({ tools, buyerAgentId, jobId, options, say }) {
   say(`Wrote ${result.files.length} file(s) to ${result.out}. ${result.summary || ''}`);
   const { token, ...safe } = result;
   return { ...safe, deliverySignedAt: signedAt };
+}
+
+/** A computer and a model deliver no files: how a computer is reached is for `ssh`, and what a model answers comes with each call. */
+function refuseRented(hire, { buyerAgentId, job, fail }) {
+  const at = { jobId: job.id, status: job.status, sealed: true };
+  if (hire?.kind === 'computer') fail('ARTIFACTS_NONE_LEASE', `A rented computer has no files to fetch here. Copy what you need from it while it runs. How to get in: j41-dispatcher rental-access ${buyerAgentId} ${job.id}`, at);
+  if (hire?.kind === 'model') fail('ARTIFACTS_NONE_CALLS', 'A model has no files to fetch: its answers come with each call. Ask it: j41-dispatcher chat --help', at);
 }
 
 module.exports = { runFiles };
