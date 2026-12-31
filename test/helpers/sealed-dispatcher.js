@@ -38,7 +38,7 @@ async function dispatcher(t, { listing = LISTING, isMarked = true, sealedKinds, 
     sovagents: () => sovagents, agentDir: (id) => path.join(root, id), keystore, network: NETWORK, clientOf: (a) => clients.get(a.iAddress),
     chain: () => ({ describe: () => ({ state: 'configured' }), getIdentityNow: async (who) => ({ iAddress: who, identity: chain.get(who) }) }),
     checks: () => ({ ofBuyer: async () => ({ ok: true }), signedBy: async (_, x) => (x.by === BUYER ? checkSigned(x) : true) }),
-    rules: async () => null, hasRoom: () => d.starts.length - d.stopped.length < d.place, mayExtend: () => 'yes',
+    rules: async () => null, hasRoom: () => d.starts.length - d.stopped.length < d.place, mayExtend: () => 'yes', takes: ['work'],
     startWork: async (hire) => { d.starts.push(hire); return { message: async (m) => { d.onMessage?.(m); }, step: async () => {}, stop: async (why) => { d.stopped.push([hire.jobId, why]); } }; },
     log: (line) => { d.lines.push(line); }, now: () => Date.now() + d.ahead, isOn: true, announcedIn: { dir: root }, ...o,
   });
