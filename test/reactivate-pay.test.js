@@ -136,6 +136,49 @@ test('a run that was cut off in its payment: the next one finishes that one, and
   assert.equal(new Set(lost.s.broadcasts).size, 1, 'the same one at most, which cannot pay twice');
 });
 
+/** A payment for the first pause that Junction41 never heard of: the hire went on another way, and its seller paused it once more. */
+async function pausedTwice(t, { invoice = { id: 're-2' } } = {}) {
+  const w = await paused(t);
+  w.s.goOnFails = [503, 'UNAVAILABLE'];
+  assert.equal((await w.run(GO_ON)).out.code, 'PAY_NOT_REPORTED');
+  const early = w.s.txid;
+  const still = await w.run(GO_ON); // nobody has refused it yet, so it may still count
+  assert.deepEqual([still.out.code, still.out.txid, w.s.broadcasts.length], ['PAY_NOT_REPORTED', early, 1]);
+  w.s.goOnFails = null;
+  w.s.bill = invoice && { ...w.s.bill, legsRecorded: { agent: false, fee: false }, ...invoice };
+  w.s.goneOn.length = 0;
+  w.s.coins = [['78'.repeat(32), 700_000_000]];
+  fs.rmSync(path.join(w.home, '.j41', 'dispatcher', 'send-history.json')); // that was longer ago than the spend limits look back
+  return { ...w, early };
+}
+
+test('a payment for an earlier pause that Junction41 refuses for good doesn\'t keep the next pause from being paid', async (t) => {
+  const { s, run, early } = await pausedTwice(t);
+  const { out } = await run(GO_ON);
+  assert.deepEqual([out.ok, out.code, out.reactivationId, s.broadcasts.length, s.goneOn.map((is) => is.reactivationId)], [true, 'REACTIVATED', 're-2', 2, ['re-1', 're-2']], JSON.stringify(out));
+  assert.notEqual(out.txid, early);
+  assert.deepEqual(out.unusedPayments, [{ reactivationId: 're-1', txid: early, amount: 1.05 }]);
+  const after = await run(GO_ON);
+  assert.deepEqual([after.out.code, s.broadcasts.length], ['INVALID_STATE', 2], JSON.stringify(after.out));
+
+  const person = await pausedTwice(t);
+  const { stdout } = await person.run(GO_ON, { typed: 'y\n' });
+  assert.match(stdout, new RegExp(`An earlier payment for going on with this hire, ${person.early}, was for another pause, and Junction41 doesn't count it\\. Show it to support`));
+  assert.equal(person.s.broadcasts.length, 2);
+
+  const free = await pausedTwice(t, { invoice: null }); // this time going on costs nothing
+  assert.deepEqual([(await free.run(GO_ON)).out.code, free.s.broadcasts.length], ['REACTIVATED', 1]);
+});
+
+test('one that is refused for the pause of now is never followed by a second payment', async (t) => {
+  const { s, run } = await pausedTwice(t, { invoice: {} });
+  s.goOnFails = [409, 'TXID_ALREADY_USED', 'This transaction ID is already used'];
+  for (const more of [[], ['--pay-again'], ['--pay-again', '--risk-paying-twice']]) assert.deepEqual([(await run([...GO_ON, ...more])).out.code, s.broadcasts.length], ['PAY_NOT_REPORTED', 1], more.join(' '));
+  const unheard = await pausedTwice(t); // nor is one that nobody has refused
+  unheard.s.goOnFails = [503, 'UNAVAILABLE'];
+  assert.deepEqual([(await unheard.run([...GO_ON, '--pay-again'])).out.code, unheard.s.broadcasts.length], ['PAY_NOT_REPORTED', 1]);
+});
+
 test('the spend limits hold for it where nobody watches', async (t) => {
   const { s, run, home } = await paused(t);
   const dir = path.join(home, '.j41', 'dispatcher');

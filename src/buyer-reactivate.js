@@ -35,6 +35,7 @@ function whyNotThisFee({ pause, most, amount, mayAsk }) {
  * goes, or null; everything else is as in runBuyerPayRework (buyer-rework.js). Call the result's `told()` once it has been printed. Returns { ok: true, jobId,
  * status } where it was free, the same with { paid: true, reactivationId, amount, fee, total, legs, txid, outputs, isWaiting } where it was paid,
  * { ok: true, cancelled: true }, or { ok: false, code, message, … }. `isWaiting`: the payment has to be in a block first, and then the hire goes on by itself.
+ * `unusedPayments`: earlier ones that Junction41 doesn't count, for a pause that ended another way.
  */
 async function runBuyerReactivate({
   client, payingClient = async () => client, agent, keys, jobId, buyerAgentId, yes = false, autonomous = false, payAgain = false, mayPayTwice = false, force = false, txid: foundTxid,
@@ -43,8 +44,10 @@ async function runBuyerReactivate({
   let job;
   try { job = await client.getJob(jobId); } catch (e) { return fail(codeOf(e), e.message || String(e), { jobId }); }
   if (!buyerOwnsJob(keys, job)) return fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+  const unused = [];
+  const besides = () => (unused.length ? { unusedPayments: unused } : {});
   const refuse = (r, id, extra = {}) => fail(r.code, r.message, {
-    jobId: job.id, ...(id ? { reactivationId: id } : {}), ...(r.txid ? { txid: r.txid } : {}), ...(r.retryable ? { retryable: true } : {}), ...(r.recorded === undefined ? {} : { recorded: r.recorded }), ...othersOf(r), ...extra,
+    jobId: job.id, ...besides(), ...(id ? { reactivationId: id } : {}), ...(r.txid ? { txid: r.txid } : {}), ...(r.retryable ? { retryable: true } : {}), ...(r.recorded === undefined ? {} : { recorded: r.recorded }), ...othersOf(r), ...extra,
   });
   const thrown = (e, id, before = '') => refuse({ code: codeOf(e), message: `${before}${saidOf(e)}`, retryable: Boolean(e && e.passes) }, id);
   const command = `j41-dispatcher reactivate ${buyerAgentId} ${job.id}`;
@@ -78,27 +81,35 @@ async function runBuyerReactivate({
   });
   const paid = (id, { legs, outputs, total, amount, fee }, r) => ({
     ok: true, paid: true, jobId: job.id, reactivationId: id, status: answer?.status ?? null, isWaiting: Boolean(answer?.awaitingConfirmations), amount, fee, total, legs, txid: r.txid, outputs: outputs || [],
-    ...(r.resumed ? { resumed: true } : {}), ...othersOf(r), told: () => markTold(notesDir, id),
+    ...(r.resumed ? { resumed: true } : {}), ...othersOf(r), ...besides(), told: () => markTold(notesDir, id),
   });
+  /** Junction41 refuses this payment for good, and the pause of now is another one, with an invoice of its own or for nothing. An invoice stays the same as long as its pause. */
+  const isOfEarlierPause = async (note) => Boolean(openPayments(notesDir).find((n) => n.id === note.id)?.refused)
+    && client.getReactivationInvoice(job.id).then((now) => now.id !== note.id, (e) => e.code === 'FREE_REACTIVATION');
 
   try {
     const blocked = await settleTold(partsOf(job.id, { legs: BOTH }));
     if (blocked) return refuse(blocked);
-    const note = openPayments(notesDir)[0];
-    if (note) { // begun before: that one is finished first
+    const begun = openPayments(notesDir);
+    for (const note of begun) { // that one is finished first
       const all = { legs: note.legs || BOTH, outputs: note.outputs, total: note.amount };
       const parts = partsOf(note.id, all);
       const r = foundTxid ? await adoptPayment({ ...parts, txid: foundTxid }) : await resumeJobPayment(parts);
       if (r.ok) return paid(note.id, all, r);
-      if (!(payAgain && r.mayPayAgain)) return refuse(r, note.id);
-    } else if (foundTxid) {
+      if (payAgain && r.mayPayAgain) continue;
+      if (foundTxid || !await isOfEarlierPause(note)) return refuse(r, note.id);
+      markTold(notesDir, note.id);
+      unused.push({ reactivationId: note.id, txid: r.txid, amount: note.amount });
+      say?.(`⚠️  An earlier payment for going on with this hire, ${r.txid}, was for another pause, and Junction41 doesn't count it. Show it to support.`);
+    }
+    if (!begun.length && foundTxid) {
       return refuse({ code: 'REACTIVATION_NOTHING_OPEN', message: 'No payment for going on with this job is waiting for a transaction on this machine. Nothing was reported.' });
     }
   } catch (e) { return thrown(e); }
 
   if (job.status !== 'paused') return refuse({ code: 'INVALID_STATE', message: `Job ${job.id} isn't paused: it is ${untrusted(job.status, 30)}. Nothing was sent.` }, null, { status: job.status });
   const pause = pauseOf(job);
-  const forNothing = async () => ({ ok: true, jobId: job.id, status: (await client.reactivateJob(job.id))?.status ?? 'in_progress' });
+  const forNothing = async () => ({ ok: true, jobId: job.id, status: (await client.reactivateJob(job.id))?.status ?? 'in_progress', ...besides() });
   let invoice;
   try {
     if (!(pause.fee > 0)) return await forNothing();
