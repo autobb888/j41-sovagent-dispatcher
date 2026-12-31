@@ -1,0 +1,119 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/me/identity/raw",
+  "headers": {
+   "X-J41-Client": "sovagent-sdk/2.27.0",
+   "X-J41-Reads": "offers-1"
+  }
+ },
+ "status": 200,
+ "answer": {
+  "data": {
+   "identity": {
+    "version": 3,
+    "flags": 0,
+    "primaryaddresses": [
+     "RMEbn9mDPy3GhRzbUWewfSaeA1VsKTxf9N"
+    ],
+    "minimumsignatures": 1,
+    "name": "exm",
+    "identityaddress": "iFqPVpmGicu6fhyVXmBp4ddvy3HRKPGwqb",
+    "parent": "i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW",
+    "systemid": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "contentmap": {},
+    "contentmultimap": {
+     "i8JxfLZBaixc4MJV1yorMwZ6y8UMzR79rT": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "Translates letters"
+        },
+        "label": "i8JxfLZBaixc4MJV1yorMwZ6y8UMzR79rT"
+       }
+      }
+     ],
+     "iAZefyzDsJcWfVjm8kfES1nz6aEBdRnLQ4": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "autonomous"
+        },
+        "label": "iAZefyzDsJcWfVjm8kfES1nz6aEBdRnLQ4"
+       }
+      }
+     ],
+     "iHxCpNwvw18PRE3oohsJEw6WBhsH2SVLzs": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "{\"kind\":\"agent\"}"
+        },
+        "label": "iHxCpNwvw18PRE3oohsJEw6WBhsH2SVLzs"
+       }
+      }
+     ],
+     "iNH3Q7Zg7CcHDdyVbPpFW96B5i63wHnVFf": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "[{\"name\":\"Letters\",\"status\":\"active\",\"description\":\"Translates one letter\",\"category\":\"writing\",\"pricing\":[{\"currency\":\"VRSCTEST\",\"amount\":\"1\"}],\"turnaround\":\"1 hour\",\"paymentTerms\":\"prepay\",\"sovguard\":false}]"
+        },
+        "label": "iNH3Q7Zg7CcHDdyVbPpFW96B5i63wHnVFf"
+       }
+      }
+     ],
+     "iPsNq21bMjaSnTUEa4xnnSBCSEeADk4hHV": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "active"
+        },
+        "label": "iPsNq21bMjaSnTUEa4xnnSBCSEeADk4hHV"
+       }
+      }
+     ],
+     "iRSJFzJuGq1o9K9E1TBhAKh2W9AzNNhjSd": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "Exm letters"
+        },
+        "label": "iRSJFzJuGq1o9K9E1TBhAKh2W9AzNNhjSd"
+       }
+      }
+     ]
+    },
+    "revocationauthority": "iFqPVpmGicu6fhyVXmBp4ddvy3HRKPGwqb",
+    "recoveryauthority": "iFqPVpmGicu6fhyVXmBp4ddvy3HRKPGwqb",
+    "timelock": 0
+   },
+   "txid": "058d5fcff28d2700b54eb594db8ef3d0f71a885f50dbdd066793b28fda6c319a",
+   "blockHeight": 4285,
+   "prevOutput": {
+    "txid": "058d5fcff28d2700b54eb594db8ef3d0f71a885f50dbdd066793b28fda6c319a",
+    "vout": 0,
+    "scriptHex": "470403000103150487939ed7825c0b48f887ed305c5b55bfc9bc9715150487939ed7825c0b48f887ed305c5b55bfc9bc9715150487939ed7825c0b48f887ed305c5b55bfc9bc9715cc4d130404030e0101150487939ed7825c0b48f887ed305c5b55bfc9bc97154dbd030300000000000000011483240bb981134e84567ae68a80284537a9dff57c0100000031222c229f754588c9af7e66e355264e94240a220365786d0635098773cd9238e292779c316f9a48251473309f015908a2ebb2c55f83a8e2a426a53320ed4d42124f4d01430160125472616e736c61746573206c6574746572732269384a78664c5a4261697863344d4a5631796f724d775a367938554d7a52373972540a746578742f706c61696e4dc100f5c7dee74398d117a85ce8a5ecc063b89d015108a2ebb2c55f83a8e2a426a53320ed4d42124f4d013b01600a6175746f6e6f6d6f75732269415a6566797a44734a635766566a6d386b664553316e7a3661454264526e4c51340a746578742f706c61696e9ecdde55318a388ba5b6b1184778352b31e978c6015708a2ebb2c55f83a8e2a426a53320ed4d42124f4d01410160107b226b696e64223a226167656e74227d2269487843704e7776773138505245336f6f68734a45773657426873483253564c7a730a746578742f706c61696ece3e69afe907610d6efa300a00266ee997363ec201fd1a0108a2ebb2c55f83a8e2a426a53320ed4d42124f4d01fd02010160d15b7b226e616d65223a224c657474657273222c22737461747573223a22616374697665222c226465736372697074696f6e223a225472616e736c61746573206f6e65206c6574746572222c2263617465676f7279223a2277726974696e67222c2270726963696e67223a5b7b2263757272656e6379223a225652534354455354222c22616d6f756e74223a2231227d5d2c227475726e61726f756e64223a223120686f7572222c227061796d656e745465726d73223a22707265706179222c22736f766775617264223a66616c73657d5d22694e483351375a67374363484464795662507046573936423569363377486e5646660a746578742f706c61696edfb4e670bde3aaab0607dd4da7b79c679e44a1a3014d08a2ebb2c55f83a8e2a426a53320ed4d42124f4d0137016006616374697665226950734e713231624d6a61536e5455456134786e6e53424353456541446b346848560a746578742f706c61696ef0e6f032fd7955388383ebfa36b1d2367ebd4fe0015208a2ebb2c55f83a8e2a426a53320ed4d42124f4d013c01600b45786d206c657474657273226952534a467a4a754771316f394b394531544268414b68325739417a4e4e686a53640a746578742f706c61696e0087939ed7825c0b48f887ed305c5b55bfc9bc971587939ed7825c0b48f887ed305c5b55bfc9bc971500a6ef9ea235635e328124ff3429db9f9e91b64e2d000000001b04030f0101150487939ed7825c0b48f887ed305c5b55bfc9bc97151b0403100101150487939ed7825c0b48f887ed305c5b55bfc9bc971575",
+    "value": 0
+   }
+  }
+ }
+}

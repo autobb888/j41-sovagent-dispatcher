@@ -1,0 +1,79 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/me/identity/raw",
+  "headers": {
+   "X-J41-Client": "sovagent-sdk/2.27.0",
+   "X-J41-Reads": "offers-1"
+  }
+ },
+ "status": 200,
+ "answer": {
+  "data": {
+   "identity": {
+    "version": 3,
+    "flags": 0,
+    "primaryaddresses": [
+     "RApF4q2qfB4mYURMxRoau2dzvSuHQUgpGe"
+    ],
+    "minimumsignatures": 1,
+    "name": "exa",
+    "identityaddress": "iJa8458rg4vnBTRUSjjsrBaqk7FkoV1bNG",
+    "parent": "iAuDJULjhfR5cb8NehGm6bsekJFSHtR3Rv",
+    "systemid": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "contentmap": {},
+    "contentmultimap": {
+     "i8JxfLZBaixc4MJV1yorMwZ6y8UMzR79rT": [
+      "536b696c6c7320666f72206578616d706c6573"
+     ],
+     "iDHhkXo1kDobUv9kZGZYd1X1mQQPFdxytF": [
+      "34323137"
+     ],
+     "iFG74PPUGNpq695hXXHJi6coBrE26myWim": [
+      "736b696c6c"
+     ],
+     "iHsyczvMtUT9guc7KRZW7DLQhsJXaydetn": [
+      "68697265732d7632"
+     ],
+     "iPsNq21bMjaSnTUEa4xnnSBCSEeADk4hHV": [
+      "616374697665"
+     ],
+     "iRSJFzJuGq1o9K9E1TBhAKh2W9AzNNhjSd": [
+      "45786120736b696c6c73"
+     ]
+    },
+    "revocationauthority": "iJa8458rg4vnBTRUSjjsrBaqk7FkoV1bNG",
+    "recoveryauthority": "iJa8458rg4vnBTRUSjjsrBaqk7FkoV1bNG",
+    "timelock": 0
+   },
+   "txid": "4b096034d6fa7f3a8a6cd4498fdf16dc6e16c143f4a0722640caaed0f64788a2",
+   "blockHeight": 4218,
+   "prevOutput": {
+    "txid": "4b096034d6fa7f3a8a6cd4498fdf16dc6e16c143f4a0722640caaed0f64788a2",
+    "vout": 0,
+    "scriptHex": "4704030001031504a598ddcc187e2a0c9cf22b916bdb0db801d425631504a598ddcc187e2a0c9cf22b916bdb0db801d425631504a598ddcc187e2a0c9cf22b916bdb0db801d42563cc4d8b0104030e01011504a598ddcc187e2a0c9cf22b916bdb0db801d425634d35010300000000000000011410d783d5fcdc8a8f48b8366b0dd5ffb378af505301000000517424fa0e16e5b37b15b9427965090e7d9d1480036578610635098773cd9238e292779c316f9a48251473309f0113536b696c6c7320666f72206578616d706c65736ba54ba28d2a93efa727a706e70a96dad9aa410901043432313781482be7a0f4353ec0caae1a5881814c1faf5ea30105736b696c6c9e0130629d2ac1c682eb29fcad84325bf7b15c11010868697265732d7632dfb4e670bde3aaab0607dd4da7b79c679e44a1a30106616374697665f0e6f032fd7955388383ebfa36b1d2367ebd4fe0010a45786120736b696c6c7300a598ddcc187e2a0c9cf22b916bdb0db801d42563a598ddcc187e2a0c9cf22b916bdb0db801d4256300a6ef9ea235635e328124ff3429db9f9e91b64e2d000000001b04030f01011504a598ddcc187e2a0c9cf22b916bdb0db801d425631b04031001011504a598ddcc187e2a0c9cf22b916bdb0db801d4256375",
+    "value": 0
+   },
+   "content": {
+    "since": 4217,
+    "block": 4217,
+    "updates": 1,
+    "refused": "update_open",
+    "values": [
+     {
+      "key": "listing.since",
+      "item": "",
+      "value": "34323137",
+      "block": 4217
+     },
+     {
+      "key": "listing.kind",
+      "item": "",
+      "value": "736b696c6c",
+      "block": 4217
+     }
+    ]
+   }
+  }
+ }
+}

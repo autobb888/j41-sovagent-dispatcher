@@ -1,0 +1,128 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/me/identity/raw",
+  "headers": {
+   "X-J41-Client": "sovagent-sdk/2.27.0",
+   "X-J41-Reads": "offers-1"
+  }
+ },
+ "status": 200,
+ "answer": {
+  "data": {
+   "identity": {
+    "version": 3,
+    "flags": 0,
+    "primaryaddresses": [
+     "RMEbn9mDPy3GhRzbUWewfSaeA1VsKTxf9N"
+    ],
+    "minimumsignatures": 1,
+    "name": "exm",
+    "identityaddress": "iFqPVpmGicu6fhyVXmBp4ddvy3HRKPGwqb",
+    "parent": "i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW",
+    "systemid": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "contentmap": {},
+    "contentmultimap": {
+     "i8JxfLZBaixc4MJV1yorMwZ6y8UMzR79rT": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "Translates letters"
+        },
+        "label": "i8JxfLZBaixc4MJV1yorMwZ6y8UMzR79rT"
+       }
+      }
+     ],
+     "i8PCCGRje18TfpvZ5Fa6AKtdRq61daq9Zu": [
+      "7b2276223a312c226964223a226c657474657273222c226e616d65223a224c657474657273222c2274657874223a225472616e736c61746573206f6e65206c6574746572222c2263617465676f7279223a2277726974696e67222c22737461747573223a22616374697665222c227072696365223a5b7b2263757272656e6379223a225652534354455354222c22616d6f756e74223a2231227d5d2c22736f766775617264223a226e6f6e65222c226167656e74223a7b226c656e677468223a2236306d227d7d"
+     ],
+     "iAZefyzDsJcWfVjm8kfES1nz6aEBdRnLQ4": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "autonomous"
+        },
+        "label": "iAZefyzDsJcWfVjm8kfES1nz6aEBdRnLQ4"
+       }
+      }
+     ],
+     "iDHhkXo1kDobUv9kZGZYd1X1mQQPFdxytF": [
+      "34323836"
+     ],
+     "iFG74PPUGNpq695hXXHJi6coBrE26myWim": [
+      "6167656e74"
+     ],
+     "iPsNq21bMjaSnTUEa4xnnSBCSEeADk4hHV": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "active"
+        },
+        "label": "iPsNq21bMjaSnTUEa4xnnSBCSEeADk4hHV"
+       }
+      }
+     ],
+     "iRSJFzJuGq1o9K9E1TBhAKh2W9AzNNhjSd": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "Exm letters"
+        },
+        "label": "iRSJFzJuGq1o9K9E1TBhAKh2W9AzNNhjSd"
+       }
+      }
+     ]
+    },
+    "revocationauthority": "iFqPVpmGicu6fhyVXmBp4ddvy3HRKPGwqb",
+    "recoveryauthority": "iFqPVpmGicu6fhyVXmBp4ddvy3HRKPGwqb",
+    "timelock": 0
+   },
+   "txid": "162834981e3c28abdd3fd0df2406bae63e749d49bf382346fc6a4094d487280d",
+   "blockHeight": 4289,
+   "prevOutput": {
+    "txid": "162834981e3c28abdd3fd0df2406bae63e749d49bf382346fc6a4094d487280d",
+    "vout": 0,
+    "scriptHex": "470403000103150487939ed7825c0b48f887ed305c5b55bfc9bc9715150487939ed7825c0b48f887ed305c5b55bfc9bc9715150487939ed7825c0b48f887ed305c5b55bfc9bc9715cc4d860304030e0101150487939ed7825c0b48f887ed305c5b55bfc9bc97154d30030300000000000000011483240bb981134e84567ae68a80284537a9dff57c0100000031222c229f754588c9af7e66e355264e94240a220365786d0735098773cd9238e292779c316f9a48251473309f015908a2ebb2c55f83a8e2a426a53320ed4d42124f4d01430160125472616e736c61746573206c6574746572732269384a78664c5a4261697863344d4a5631796f724d775a367938554d7a52373972540a746578742f706c61696e35d67d6d691e3db94f493b69daa9857bac06910c01c77b2276223a312c226964223a226c657474657273222c226e616d65223a224c657474657273222c2274657874223a225472616e736c61746573206f6e65206c6574746572222c2263617465676f7279223a2277726974696e67222c22737461747573223a22616374697665222c227072696365223a5b7b2263757272656e6379223a225652534354455354222c22616d6f756e74223a2231227d5d2c22736f766775617264223a226e6f6e65222c226167656e74223a7b226c656e677468223a2236306d227d7d4dc100f5c7dee74398d117a85ce8a5ecc063b89d015108a2ebb2c55f83a8e2a426a53320ed4d42124f4d013b01600a6175746f6e6f6d6f75732269415a6566797a44734a635766566a6d386b664553316e7a3661454264526e4c51340a746578742f706c61696e6ba54ba28d2a93efa727a706e70a96dad9aa410901043432383681482be7a0f4353ec0caae1a5881814c1faf5ea301056167656e74dfb4e670bde3aaab0607dd4da7b79c679e44a1a3014d08a2ebb2c55f83a8e2a426a53320ed4d42124f4d0137016006616374697665226950734e713231624d6a61536e5455456134786e6e53424353456541446b346848560a746578742f706c61696ef0e6f032fd7955388383ebfa36b1d2367ebd4fe0015208a2ebb2c55f83a8e2a426a53320ed4d42124f4d013c01600b45786d206c657474657273226952534a467a4a754771316f394b394531544268414b68325739417a4e4e686a53640a746578742f706c61696e0087939ed7825c0b48f887ed305c5b55bfc9bc971587939ed7825c0b48f887ed305c5b55bfc9bc971500a6ef9ea235635e328124ff3429db9f9e91b64e2d000000001b04030f0101150487939ed7825c0b48f887ed305c5b55bfc9bc97151b0403100101150487939ed7825c0b48f887ed305c5b55bfc9bc971575",
+    "value": 0
+   },
+   "content": {
+    "since": 4286,
+    "block": 4286,
+    "updates": 1,
+    "refused": null,
+    "values": [
+     {
+      "key": "listing.since",
+      "item": "",
+      "value": "34323836",
+      "block": 4286
+     },
+     {
+      "key": "listing.kind",
+      "item": "",
+      "value": "6167656e74",
+      "block": 4286
+     },
+     {
+      "key": "listing.offer",
+      "item": "letters",
+      "value": "7b2276223a312c226964223a226c657474657273222c226e616d65223a224c657474657273222c2274657874223a225472616e736c61746573206f6e65206c6574746572222c2263617465676f7279223a2277726974696e67222c22737461747573223a22616374697665222c227072696365223a5b7b2263757272656e6379223a225652534354455354222c22616d6f756e74223a2231227d5d2c22736f766775617264223a226e6f6e65222c226167656e74223a7b226c656e677468223a2236306d227d7d",
+      "block": 4286
+     }
+    ]
+   }
+  }
+ }
+}

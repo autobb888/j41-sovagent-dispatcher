@@ -1,0 +1,57 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/me/identity/raw",
+  "headers": {
+   "X-J41-Client": "sovagent-sdk/2.27.0",
+   "X-J41-Reads": "offers-1"
+  }
+ },
+ "status": 200,
+ "answer": {
+  "data": {
+   "identity": {
+    "version": 3,
+    "flags": 0,
+    "primaryaddresses": [
+     "RCpwJ3yGX6rTYaZsS8xFhnCfAp6gYR8LJT"
+    ],
+    "minimumsignatures": 1,
+    "name": "exab",
+    "identityaddress": "iNEj4c6b4fYiTtUX4NuafFvxTn9Fdpp1Gr",
+    "parent": "i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW",
+    "systemid": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "contentmap": {},
+    "contentmultimap": {
+     "i8qgZQsRwbjijEHkyJgF5iqC3b7EG1KyHQ": [
+      "7b2276223a312c226e616d65223a2245786162222c227461676c696e65223a2242757973206c657474657273227d"
+     ],
+     "iHxCpNwvw18PRE3oohsJEw6WBhsH2SVLzs": [
+      {
+       "i4GC1YGEVD21afWudGoFJVdnfjJ5XWnCQv": {
+        "version": 1,
+        "flags": 96,
+        "mimetype": "text/plain",
+        "objectdata": {
+         "message": "{\"kind\":\"general\"}"
+        },
+        "label": "iHxCpNwvw18PRE3oohsJEw6WBhsH2SVLzs"
+       }
+      }
+     ]
+    },
+    "revocationauthority": "iNEj4c6b4fYiTtUX4NuafFvxTn9Fdpp1Gr",
+    "recoveryauthority": "iNEj4c6b4fYiTtUX4NuafFvxTn9Fdpp1Gr",
+    "timelock": 0
+   },
+   "txid": "d60b9757ac22d4c1e61600de4a9299616b1712ee978d052732c0f9f6cbbae5d4",
+   "blockHeight": 4266,
+   "prevOutput": {
+    "txid": "d60b9757ac22d4c1e61600de4a9299616b1712ee978d052732c0f9f6cbbae5d4",
+    "vout": 0,
+    "scriptHex": "4704030001031504cdce46460ae21d447934fa0ece8ec5cf03978ad41504cdce46460ae21d447934fa0ece8ec5cf03978ad41504cdce46460ae21d447934fa0ece8ec5cf03978ad4cc4d870104030e01011504cdce46460ae21d447934fa0ece8ec5cf03978ad44d31010300000000000000011426e958e0e2f00c9b390a51db670f395713994d800100000031222c229f754588c9af7e66e355264e94240a220465786162023ad8fb861e028da0e050e507f226e4a265d0d391012e7b2276223a312c226e616d65223a2245786162222c227461676c696e65223a2242757973206c657474657273227d9ecdde55318a388ba5b6b1184778352b31e978c6015908a2ebb2c55f83a8e2a426a53320ed4d42124f4d01430160127b226b696e64223a2267656e6572616c227d2269487843704e7776773138505245336f6f68734a45773657426873483253564c7a730a746578742f706c61696e00cdce46460ae21d447934fa0ece8ec5cf03978ad4cdce46460ae21d447934fa0ece8ec5cf03978ad400a6ef9ea235635e328124ff3429db9f9e91b64e2d000000001b04030f01011504cdce46460ae21d447934fa0ece8ec5cf03978ad41b04031001011504cdce46460ae21d447934fa0ece8ec5cf03978ad475",
+    "value": 0
+   }
+  }
+ }
+}

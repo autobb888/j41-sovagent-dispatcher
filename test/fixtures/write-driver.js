@@ -4,7 +4,7 @@
  * agent is a stand-in: it has the Junction41 of test/helpers/write-scenes.js, and what is broadcast goes to the file SENT.
  * Started by test/identity-writes-cli.test.js, with the arguments of cli.js, or `screen <name> <answers>`, or `function <name>`:
  * what a running dispatcher calls. HELD is what stands on the identity, if not what stands there in all scenes. With MINES what
- * is broadcast is in a block at once. With KIND the name stands below the parent of that kind, and UPDATES is all that was written on it. ANSWERS has what other calls of the client give, as { name: answer }; for `request` by method and
+ * is broadcast is in a block at once. With KIND the name stands below the parent of that kind, and UPDATES is all that was written on it. REFUSED: the node's words for not taking what is broadcast. ANSWERS has what other calls of the client give, as { name: answer }; for `request` by method and
  * path. What they were asked goes to the file ASKED, a line for each.
  */
 const fs = require('node:fs');
@@ -27,6 +27,7 @@ class J41Agent {
       getInbox: async () => ({ data: [{ id: 'in-1', type: 'reputation_tally', vdxfData: { [TALLY]: '7b2276223a317d', [PROSE]: '7b2270223a317d' } }] }),
       getAgent: async () => ({ status: 'active', kind: 'agent' }), getAgentServices: async () => ({ data: [] }), getPackOfferText: async () => { throw Object.assign(new Error('no such order'), { statusCode: 404, code: 'ORDER_NOT_FOUND' }); }, checkMyDatasetCatalog: async () => ({ ok: true }),
     });
+    if (process.env.REFUSED) this.client.broadcast = async () => { throw new real.J41Error('Transaction rejected by the network', 'TX_REJECTED', 400, process.env.REFUSED); };
     const answers = JSON.parse(process.env.ANSWERS ?? '{}');
     for (const [method, answer] of Object.entries(answers)) {
       this.client[method] = async (...asked) => {

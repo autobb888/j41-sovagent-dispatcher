@@ -1,0 +1,44 @@
+{
+ "request": {
+  "method": "GET",
+  "path": "/v1/me/identity/raw",
+  "headers": {
+   "X-J41-Client": "sovagent-sdk/2.27.0",
+   "X-J41-Reads": "offers-1"
+  }
+ },
+ "status": 200,
+ "answer": {
+  "data": {
+   "identity": {
+    "version": 3,
+    "flags": 0,
+    "primaryaddresses": [
+     "RApF4q2qfB4mYURMxRoau2dzvSuHQUgpGe"
+    ],
+    "minimumsignatures": 1,
+    "name": "exa",
+    "identityaddress": "iJa8458rg4vnBTRUSjjsrBaqk7FkoV1bNG",
+    "parent": "iAuDJULjhfR5cb8NehGm6bsekJFSHtR3Rv",
+    "systemid": "iJhCezBExJHvtyH3fGhNnt2NhU4Ztkf2yq",
+    "contentmap": {},
+    "contentmultimap": {
+     "iFG74PPUGNpq695hXXHJi6coBrE26myWim": [
+      "736b696c6c"
+     ]
+    },
+    "revocationauthority": "iJa8458rg4vnBTRUSjjsrBaqk7FkoV1bNG",
+    "recoveryauthority": "iJa8458rg4vnBTRUSjjsrBaqk7FkoV1bNG",
+    "timelock": 0
+   },
+   "txid": "56261b46cfc19b9d04aaf930f038ee40c962d5c2f782ad3f19ba4484eee744b1",
+   "blockHeight": 4199,
+   "prevOutput": {
+    "txid": "56261b46cfc19b9d04aaf930f038ee40c962d5c2f782ad3f19ba4484eee744b1",
+    "vout": 0,
+    "scriptHex": "4704030001031504a598ddcc187e2a0c9cf22b916bdb0db801d425631504a598ddcc187e2a0c9cf22b916bdb0db801d425631504a598ddcc187e2a0c9cf22b916bdb0db801d42563cc4ced04030e01011504a598ddcc187e2a0c9cf22b916bdb0db801d425634c980300000000000000011410d783d5fcdc8a8f48b8366b0dd5ffb378af505301000000517424fa0e16e5b37b15b9427965090e7d9d1480036578610181482be7a0f4353ec0caae1a5881814c1faf5ea30105736b696c6c00a598ddcc187e2a0c9cf22b916bdb0db801d42563a598ddcc187e2a0c9cf22b916bdb0db801d4256300a6ef9ea235635e328124ff3429db9f9e91b64e2d000000001b04030f01011504a598ddcc187e2a0c9cf22b916bdb0db801d425631b04031001011504a598ddcc187e2a0c9cf22b916bdb0db801d4256375",
+    "value": 0
+   }
+  }
+ }
+}
