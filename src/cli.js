@@ -2410,6 +2410,7 @@ program
       }
     } catch (e) {
       console.error(`\n❌ Finalize failed: ${e.message}`);
+      if (isIndexerLagError(e)) console.error(`   ${INDEXER_LAG_HINT.replace('<agent-id>', agentId)}`);
       process.exit(1);
     }
   });

@@ -30,7 +30,7 @@ test('retryRegisterWithJ41 retries indexer lag 3 times then returns lag flag', a
   assert.equal(out.attempts, 3);
   assert.equal(n, 3);
   assert.deepEqual(sleeps, [5000, 5000]);
-  assert.match(INDEXER_LAG_HINT, /indexer has not caught the new identity/i);
+  assert.match(INDEXER_LAG_HINT, /doesn't know the new name yet[^]*in a minute/);
   assert.match(INDEXER_LAG_HINT, /finalize/);
 });
 
@@ -88,4 +88,19 @@ test('cli setup and register --finalize use planOnboardingAfterProfile', () => {
   const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
   assert.match(cli, /planOnboardingAfterProfile/);
   assert.match(cli, /if \(!afterProfile\.runFinalize\)/);
+});
+
+test('a name that is too new for Junction41 is asked for again for a minute, and its refusal is never taken for "registered already"', async () => {
+  for (const code of ['NAME_NOT_OURS', 'IDENTITY_NOT_INDEXED', 'IDENTITY_CHANGED']) {
+    const slept = [];
+    let asked = 0;
+    const refused = Object.assign(new Error('Not yet'), { statusCode: 409, code });
+    const late = await retryRegisterWithJ41(async () => { asked += 1; if (asked < 3) throw refused; return { agentId: 'maple' }; }, { sleep: async (ms) => { slept.push(ms); } });
+    assert.deepEqual([late.ok, late.result.agentId, slept], [true, 'maple', [15000, 15000]]);
+    slept.length = 0;
+    const never = await retryRegisterWithJ41(async () => { throw refused; }, { sleep: async (ms) => { slept.push(ms); } });
+    assert.deepEqual([never.ok, never.indexerLag, never.error.code, slept.reduce((a, b) => a + b)], [false, true, code, 60000]);
+  }
+  const other = await retryRegisterWithJ41(async () => { throw Object.assign(new Error('taken'), { statusCode: 409, code: 'ONE_NAME_ONE_KIND' }); }, { sleep: async () => assert.fail('not again') });
+  assert.deepEqual([other.ok, other.indexerLag, other.attempts], [false, false, 1]);
 });
