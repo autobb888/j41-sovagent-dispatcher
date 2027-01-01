@@ -28,7 +28,6 @@ const sdkArgs = (kind) => g.readSdkGoldens().texts.find((t) => t.kind === kind).
 // ── texts ───────────────────────────────────────────────────────────────────
 
 const job = { id: 'job-41', jobHash: JOB, buyerVerusId: OTHER_ID, amount: 2.5, currency: 'VRSCTEST' };
-const order = { sellerVerusId: OTHER_ID, description: 'Orchard slice', amount: 0.05, currency: 'VRSCTEST' };
 const manifest = { v: 1, sale: 1734330000, file: 'orchard-2026.csv', bytes: 41, sha256: 'ab'.repeat(32), parts: [{ n: 1, sha256: 'cd'.repeat(32) }] };
 const contractOfData = { ...sdkArgs('buildContractText'), buyer: ID, kind: 'data', dataset: 'orchard-2026' };
 const seller = (builder) => [`seller contract, ${builder}`, { builder, seller: ID, params: sdkArgs(builder) }];
@@ -39,8 +38,6 @@ const texts = [
   ['dataset notice', { job: { jobHash: JOB, datasetTerms: { color: 'red', q: 'ripe' } }, timestamp: TS }],
   ['dataset notice, the platform\'s hash', { job: { jobHash: JOB, datasetTerms: { color: 'red', hash: 'ef'.repeat(32) } }, timestamp: TS }],
   ['data-open', { jobId: 'job-41', identity: 'golden.agentplatform@', iAddress: ID, timestamp: TS }],
-  ['dataset hire', { order, terms: { color: 'red', q: 'ripe firm' }, timestamp: TS }],
-  ['sale hire', { order, termsHash: '6b'.repeat(32), timestamp: TS }],
   ['sale delivery', { jobHash: JOB, manifest, timestamp: TS }],
   ['compute edge attach', { jobId: 'job-41', timestamp: TS }],
   ['shielded receipt', { jobHash: JOB, txid: 'ef'.repeat(32), sellerIAddress: OTHER_ID, labourSats: 100000000, feeSats: 5000000 }],

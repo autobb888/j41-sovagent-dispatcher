@@ -64,39 +64,6 @@
    "signature": "IG3g6XLNRBshtPX/o7R/4UNzmQP0WzdQQoREIadeBXf9QEbRpYpYUhx2dXqC7KoHuPrTypxuSpI2cGdm8f26scY="
   },
   {
-   "kind": "dataset hire",
-   "args": {
-    "order": {
-     "sellerVerusId": "iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z",
-     "description": "Orchard slice",
-     "amount": 0.05,
-     "currency": "VRSCTEST"
-    },
-    "terms": {
-     "color": "red",
-     "q": "ripe firm"
-    },
-    "timestamp": 1765650000
-   },
-   "text": "J41-JOB|To:iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z|Desc:Orchard slice|Amt:0.0500 VRSCTEST|Fee:0.0025 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:cfbcac05d11ad856e8d5fdc0bdf5891a314f0f5ea4df1029e386d580cf10ca1b|Deadline:None|Ts:1765650000|I request this job and agree to pay upfront before work begins.",
-   "signature": "H/pqCzrtmNjNTlSQtXCfMf0/TLBBE1lw1CXBbnGyNnedU939vukVfr46+qFtMwW8wXofv6UbY1QP71Fjzgg+99Y="
-  },
-  {
-   "kind": "sale hire",
-   "args": {
-    "order": {
-     "sellerVerusId": "iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z",
-     "description": "Orchard slice",
-     "amount": 0.05,
-     "currency": "VRSCTEST"
-    },
-    "termsHash": "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b",
-    "timestamp": 1765650000
-   },
-   "text": "J41-JOB|To:iKtoihpBbpnHp6kZdwPtSbX4ETJUaKRG1z|Desc:Orchard slice|Amt:0.0500 VRSCTEST|Fee:0.0025 VRSCTEST|Pay:prepay|SovGuard:yes|Retain:none|Train:no|3rdParty:no|DelAttest:yes|DataFilter:6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b|Deadline:None|Ts:1765650000|I request this job and agree to pay upfront before work begins.",
-   "signature": "H38TNWzsQp6HDhdclXCMWn65vqMjymWmvfiyI/3gAf+MKdqVEOltELfiYhndu6S1ZMbYaJPVs4d54X4ttzsLAdU="
-  },
-  {
    "kind": "sale delivery",
    "args": {
     "jobHash": "a1b2c3d4e5f600112233445566778899a1b2c3d4e5f600112233445566778899",

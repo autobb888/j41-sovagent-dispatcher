@@ -1,5 +1,5 @@
 'use strict';
-/** What a buyer signs, all by the key handle: a review, a dispute, a rework, a chat, data-open, a dataset hire, API access. */
+/** What a buyer signs, all by the key handle: a review, a dispute, a rework, a chat, data-open, API access. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,7 +18,7 @@ const { keyOf } = require('./helpers/key-of');
 
 test.after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 
-const actions = g.readGoldens().texts.filter(({ kind }) => /^(buyer,|data-open|dataset hire)/.test(kind));
+const actions = g.readGoldens().texts.filter(({ kind }) => /^(buyer,|data-open)/.test(kind));
 
 /** What was signed while `fn` ran. */
 async function signedIn(fn) {
@@ -28,7 +28,7 @@ async function signedIn(fn) {
 }
 
 test('each buyer action signs the stored text once', async () => {
-  assert.equal(actions.length, 7);
+  assert.equal(actions.length, 6);
   for (const { kind, args, text, signature } of actions) {
     const signed = await signedIn(async () => {
       const { sent } = await g.buyerAct(kind, args, keyOf({ wif: g.goldenWif() }));

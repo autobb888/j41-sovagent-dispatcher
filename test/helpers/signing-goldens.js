@@ -17,7 +17,7 @@ const { Identity, IdentityScript } = require('verus-typescript-primitives');
 const { localKeyHolder } = require('@junction41/sovagent-sdk/dist/identity/key-holder.js');
 const { signMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
 const { manifestHash } = require('@junction41/sovagent-sdk/sovdata');
-const { buildDeliverMessage, buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const contractTexts = require('@junction41/sovagent-sdk/dist/signing/contract-messages.js');
 const { keyOf } = require('./key-of');
 const { expectedStatusMessage } = require('../../src/availability');
@@ -29,7 +29,6 @@ const { submitBuyerJobReview } = require('../../src/buyer-review');
 const { submitBuyerApiSessionReview } = require('../../src/buyer-review-session');
 const { buildAttachMessage } = require('../../src/compute-edge');
 const { fetchDatasetPage } = require('../../src/dataset-fetch');
-const { createDatasetHire, hireLine } = require('../../src/dataset-hire');
 const { datasetDeliveryHash } = require('../../src/dataset-terms');
 const { executeFeeSweep } = require('../../src/fee-tank');
 const { shieldedPayLine } = require('../../src/hire-shield');
@@ -60,9 +59,6 @@ async function atTime(seconds, fn) {
   Date.now = () => seconds * 1000;
   try { return await fn(); } finally { Date.now = now; }
 }
-
-/** Junction41's answers to a buyer that orders: the line to sign, and nothing else. */
-const jobLine = (o) => buildJobRequestMessage(o);
 
 /** What a buyer does with a job that is there, by the code of the commands. `client` is Junction41. */
 const buyerActions = {
@@ -99,7 +95,6 @@ const plainTexts = {
   'status': (a) => expectedStatusMessage(a),
   'dataset notice': ({ job, timestamp }) => buildDeliverMessage({ jobHash: job.jobHash, deliveryHash: datasetDeliveryHash(job), timestamp }),
   'sale delivery': ({ jobHash, manifest, timestamp }) => buildDeliverMessage({ jobHash, deliveryHash: manifestHash(manifest, hashes), timestamp }),
-  'sale hire': async ({ order, termsHash, timestamp }) => (await hireLine({ client: { getJobRequestMessage: async (o) => ({ message: jobLine(o) }) }, ...order }, termsHash, () => timestamp * 1000)).message,
   'compute edge attach': ({ jobId, timestamp }) => buildAttachMessage(jobId, timestamp),
   'shielded receipt': (a) => shieldedPayLine(a),
   'job chat': (a) => buildJobChatMessage(a),
@@ -107,7 +102,7 @@ const plainTexts = {
   'bounty award': (a) => buildBountyAwardMessage(...a),
 };
 
-const BUYERS = ['buyer', 'data-open', 'dataset hire'];
+const BUYERS = ['buyer', 'data-open'];
 
 /** What a buyer sends in a stored entry, by the code of the commands, with `key`: { sent: the body or null, answer }. */
 async function buyerAct(kind, args, key, onSend = () => {}) {
@@ -121,16 +116,11 @@ async function buyerAct(kind, args, key, onSend = () => {}) {
     const answer = await buyerActions[action]({ client: junction41For({ ...args, buyer: iAddress }, take), keys, key, jobId: 'job-41', now: timestamp }, more);
     return { sent, answer };
   }
-  if (what === 'data-open') {
-    const fetchImpl = async (_url, { body }) => {
-      if (body) take(JSON.parse(body));
-      return { ok: true, status: 200, headers: new Headers(), json: async () => (body ? { token: 't' } : { items: [] }) };
-    };
-    const answer = await atTime(args.timestamp, () => fetchDatasetPage({ origin: 'http://127.0.0.1:1', jobId: args.jobId, keys, key, fetchImpl }));
-    return { sent, answer };
-  }
-  const client = { getService: async () => ({ sovguard: true }), getJobRequestMessage: async (o) => ({ message: jobLine(o) }), createJob: async (o) => { take(o); return { id: 'job-41' }; } };
-  const answer = await createDatasetHire({ agent: { client }, key, ...args.order, serviceId: 's-41', terms: args.terms, now: () => args.timestamp * 1000 });
+  const fetchImpl = async (_url, { body }) => {
+    if (body) take(JSON.parse(body));
+    return { ok: true, status: 200, headers: new Headers(), json: async () => (body ? { token: 't' } : { items: [] }) };
+  };
+  const answer = await atTime(args.timestamp, () => fetchDatasetPage({ origin: 'http://127.0.0.1:1', jobId: args.jobId, keys, key, fetchImpl }));
   return { sent, answer };
 }
 
