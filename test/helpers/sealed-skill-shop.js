@@ -32,12 +32,17 @@ async function sealedSkillShop(t, folder, { price = '0.5', needs = {}, make = cr
   if (!pack.ok) throw new Error(pack.message);
   const x = await make(t, { datasets: [{ id: 'get-weather', pack, needs: needsOf(needs), wholePrice: price ?? '0.5' }], listing: { ...LISTING, name: 'Skills', description: 'Skills for an AI.' }, ...scene });
   const skills = skillWorld(t);
-  const { page, zip, sha256 } = skills.sell('get-weather', folder, { seller: SELLER, needs, ...(price && { free: false, freeAt: null, wholePrice: { amount: price, currency: 'VRSCTEST' } }), ...over });
-  x.relist({ catalog: JSON.parse(Buffer.from(Object.values(skills.onChain.get(SELLER).contentmultimap)[0][0], 'hex'))[0].catalog });
+  /** Its next edition on the page, with the list of them on the seller's VerusID. The seller's program goes on with the one of before. */
+  const put = (id, from, more = {}) => {
+    const is = skills.sell(id, from, { seller: SELLER, needs, ...(price && { free: false, freeAt: null, wholePrice: { amount: price, currency: 'VRSCTEST' } }), ...over, ...more });
+    x.relist({ catalog: JSON.parse(Buffer.from(Object.values(skills.onChain.get(SELLER).contentmultimap)[0][0], 'hex'))[0].catalog });
+    return is;
+  };
+  const { page, zip, sha256 } = put('get-weather', folder);
   x.chain[PLATFORM] = { identityaddress: PLATFORM, name: 'agentplatform', parent: x.s.identity.parent, primaryaddresses: [skills.platform.address], minimumsignatures: 1, flags: 0, contentmultimap: {} };
   x.j41.identities.set(PLATFORM, x.chain[PLATFORM]);
   x.beside = (req) => (req.at === `GET /v1/agents/${SELLER}` ? { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'skill', status: 'active', ...x.readsNow() } } : skillsSay(skills, req));
-  const shop = { x, skills, page, zip, sha256, seller: SELLER, dir: x.dir };
+  const shop = { x, skills, put, page, zip, sha256, seller: SELLER, dir: x.dir };
   shop.run = async (args, { stdin = '', env = {}, ...o } = {}) => {
     const { status, ...is } = await x.run(['skill', ...args], { typed: stdin, env, ...o });
     return { ...is, code: status };

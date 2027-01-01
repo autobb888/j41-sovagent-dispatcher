@@ -15,7 +15,7 @@ const { payeeOf, keepSeller, shownIdentity } = require('../seller-address');
 const { createRequests, orderedBefore } = require('../hire-requests');
 const { spellAnswers } = require('../job-id');
 const { changeLines, changesOf, nameOnChain, offerChanged } = require('../order-facts');
-const { saidOf } = require('../own-fault');
+const { isFormOver, saidOf } = require('../own-fault');
 const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { readBefore, whyOtherTerms } = require('../terms-shown');
@@ -338,7 +338,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     // With this --request-id there is a hire already: it isn't ordered again, and what is left is its payment. That is asked about once it is looked at.
     const jobBefore = (isReadableAgain ? ordered.job.id : sealedPlan?.isAgain && sealedPlan.jobId) || null;
     if (jobBefore) say(`  Order:  ${jobBefore}, made with this --request-id before. Nothing is ordered again.`);
-    else say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
+    else say(`  Pay:    ${options.pay ? 'yes, as soon as the seller has taken the order' : 'no, only the order: the seller waits for the payment'}`);
     say('');
 
     // One that was ordered with this --request-id before may be paid by now, with the very payment that the wallet waits for. That is looked at first.
@@ -563,9 +563,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (e.name === 'HireError' || e.name === 'SealedHireError') {
       fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(e.why ? { why: e.why } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined ? { retryable: true } : {}) });
     }
-    const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');
+    const why = saidOf(e);
+    if (isFormOver(e)) fail(e.code, why);
+    const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(why);
     if (m) fail(m[1], m[2]);
-    const { code, message, ...more } = brokeOff(at, e.message, buyerAgentId);
+    const { code, message, ...more } = brokeOff(at, why, buyerAgentId);
     return fail(code, message, more);
   }
 }

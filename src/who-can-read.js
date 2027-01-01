@@ -14,16 +14,17 @@ const kindOf = (type) => (Object.hasOwn(KINDS, type ?? '') ? KINDS[type] : 'hire
 /**
  * Who can read a purchase, as lines. `kind`: the listing's type. In a sealed hire `sovguard` says for which side Junction41's is on (`toBuyer`,
  * `toSeller`). Whoever has one of their own sees that too, `mine`, and before an order also that the seller has one, `theirs`. `runBy`: who runs the
- * seller for its owner, where somebody does ({ hostName, ownerName }): they can read all of it, sealed or not.
+ * seller for its owner, where somebody does ({ hostName, ownerName }): they can read all of it, sealed or not. `side`: who reads these lines, 'buyer' or
+ * 'seller'. What is sold sealed has other words for each.
  */
-function readersOf({ kind: type, isSealed, sovguard, runBy = null }) {
+function readersOf({ kind: type, isSealed, sovguard, runBy = null, side = 'buyer' }) {
   const kind = isSealed ? `sealed-${kindOf(type)}` : kindOf(type);
   const isSale = kind === 'sealed-data' || kind === 'sealed-skill'; // Junction41's SovGuard never looks into what is bought
   const { toBuyer, toSeller } = (isSealed && !isSale && sovguard) || {};
   const { mine, theirs } = (isSealed && sovguard) || {};
   const what = (words) => (kind === 'sealed-hire' ? words : 'the messages'); // nor does any other, nor into the way to a computer or the calls of a model
   const { short, aside } = whoCanRead(kind, {
-    sovguard: toBuyer && toSeller ? 'both' : toBuyer ? 'buyer' : toSeller ? 'seller' : 'none', runBy: runBy && { host: untrusted(runBy.hostName ?? runBy.host, 80), owner: untrusted(runBy.ownerName ?? runBy.owner, 80) },
+    sovguard: toBuyer && toSeller ? 'both' : toBuyer ? 'buyer' : toSeller ? 'seller' : 'none', runBy: runBy && { host: untrusted(runBy.hostName ?? runBy.host, 80), owner: untrusted(runBy.ownerName ?? runBy.owner, 80) }, side,
   });
   return [
     short, aside.replace(/\.$/, ''),
@@ -55,6 +56,8 @@ const WRITES = {
   register: CHAIN, finalize: CHAIN, setup: CHAIN, 'update-profile': CHAIN, 'api-setup': CHAIN, 'data-setup': CHAIN, 'rental-setup': CHAIN,
   'datasets publish': CHAIN, 'skill publish': CHAIN, 'offer set': CHAIN, 'packs add': CHAIN, 'account page': CHAIN, 'account sovguard': CHAIN, 'warnings answer': 'public-words',
 };
+/** Those of them that the seller runs, about a hire. Every other about a hire is the buyer's. */
+const SELLERS_OWN = ['decline', 'respond-dispute', 'hosted answer'];
 /** Was a word given? An option that can be repeated has a list, also an empty one. */
 const isGiven = (value) => (Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== '');
 /** What the words of this command are, each kind once. None: it sends none this time. */
@@ -67,7 +70,8 @@ function kindsOf(command, options = {}) {
  * that it is about (readersOf). `what`: which words, where it isn't all that goes.
  */
 function sayWhoReads(command, options, { of = {}, say = console.log, what } = {}) {
-  for (const kind of kindsOf(command, options)) say(kind === JOB ? readersLine(of) : writingLine(kind, what));
+  const side = SELLERS_OWN.includes(command) ? 'seller' : 'buyer';
+  for (const kind of kindsOf(command, options)) say(kind === JOB ? readersLine({ ...of, side }) : writingLine(kind, what));
 }
 /** Does this command send words about a hire this time? */
 const sendsToHire = (command, options) => kindsOf(command, options).includes(JOB);
@@ -104,13 +108,15 @@ function ordersLine(agentId, type, { isSealed = false, sovguard = null, isReadab
 /** What `privacy` shows, in this order. */
 const HERE = ['sealed-hire', 'hire', 'bounty', 'bounty-award', 'application', 'wanted', 'sealed-data', 'data', 'sealed-skill', 'skill', 'sealed-computer', 'computer', 'sealed-model', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
 
+/** What the SDK says of a kind, and after it the same for who sells, where that has words of its own. */
+const forBoth = (kind) => { const [buyer, seller] = ['buyer', 'seller'].map((side) => whoCanRead(kind, { side })); return seller.what === buyer.what ? [buyer] : [buyer, seller]; };
+
 /** The whole table, each with everything that is known of it. */
 function readersTable() {
   const wide = 18;
   const row = (name, text) => (text ? `  ${name.padEnd(wide)}${text}` : null);
   return [
-    ...HERE.flatMap((kind) => {
-      const { what, short, aside, can, cannot, others, kept } = whoCanRead(kind);
+    ...HERE.flatMap(forBoth).flatMap(({ what, short, aside, can, cannot, others, kept }) => {
       return [
         `${what}: ${short}.`, row('', aside), row('Junction41 can', can), row('Junction41 can\'t', cannot),
         ...others.map((who, i) => row(i ? '' : 'Others who can', who)), row('How long', kept), '',

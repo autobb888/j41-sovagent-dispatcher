@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const NUMBERS = require('../src/site/page/numbers');
-const { door, doorNumber, hoursInWords, lengthOf, silent } = require('../src/junction41-rules');
+const { codeInWords, door, doorNumber, hoursInWords, lengthOf, sentenceOfCode, silent } = require('../src/junction41-rules');
 
 const FOLDER = path.join(__dirname, '..', 'src', 'rules');
 const bytes = (name) => fs.readFileSync(path.join(FOLDER, name));
@@ -33,4 +33,15 @@ test('a number that isn\'t there is an error, and never undefined', () => {
   assert.throws(() => lengthOf('title'));
   assert.deepEqual([lengthOf('text'), lengthOf('review'), silent.complainHours, silent.judge], [2000, 1000, 24, null]);
   assert.deepEqual([1, 24, 72, 96, 168].map(hoursInWords), ['1 hour', '24 hours', '72 hours', '4 days', '7 days']);
+});
+
+test('of Junction41\'s sentences for its codes a person reads none that is for whoever writes programs', () => {
+  const { codes } = require('@junction41/sovagent-sdk/rules/api.json');
+  const all = Object.keys(codes);
+  assert.ok(all.length > 300, `${all.length}`);
+  for (const code of all) assert.doesNotMatch(sentenceOfCode(code) ?? '', /\/v1|J41-|(?:GET|POST) \//, code);
+  for (const code of ['FORM_OVER', 'FORM_NOT_READ', 'SEALED_HIRE_NOT_FOR_KIND']) assert.match(codeInWords(code), new RegExp(`Nothing was ordered\\. .* \\(${code}\\)$`));
+  assert.equal(sentenceOfCode('JOB_CANCELLED'), 'The hire was cancelled before the payment was recorded.', 'the rest of it stays');
+  assert.equal(sentenceOfCode('SELF_HIRE_BLOCKED'), codes.SELF_HIRE_BLOCKED);
+  assert.equal(sentenceOfCode('NO_SUCH_CODE'), null);
 });

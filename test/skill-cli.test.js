@@ -9,7 +9,7 @@ const { allSkills } = require('../src/skills/store');
 const { sealedSkillShop } = require('./helpers/sealed-skill-shop');
 const { BUYER } = require('./helpers/sealed-purchase-scene');
 const { skillShop } = require('./helpers/skill-buyer');
-const { paymentsOf, run } = require('./helpers/sale-buyer');
+const { paymentsOf } = require('./helpers/sale-buyer');
 const { SKILL, folderWith, newFolder, serveSeller, skillSeller } = require('./helpers/skills');
 
 const GIVEN = { needs: { programs: ['python3'], websites: ['api.example.com'], folders: [], keys: [] }, title: 'Get weather', licence: 'MIT' };
@@ -99,7 +99,6 @@ test('show, updates, trust and result', async (t) => {
   const news = await shop.json(['updates']);
   assert.deepEqual(news.said.skills.map((s) => [s.newEdition, s.files.added, s.newNeeds.keys]), [[2, ['b.md'], ['API key of example.com']]]);
 
-  shop.world.identities.add({ iAddress: shop.seller, address: shop.world.agent.address });
   const trust = await shop.json(['trust', 'add', BUYER]);
   assert.deepEqual(trust.said.trusted.map((w) => w.who), [BUYER]);
   assert.equal((await shop.json(['trust', 'remove', BUYER])).said.trusted.length, 0);
@@ -123,12 +122,11 @@ test('show, updates, trust and result', async (t) => {
 test('the mark of the seller stands beside its skills, before one is bought and after', async (t) => {
   const shop = await sealedSkillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
   const warning = [{ kind: 'made_up', text: 'Junction41 stopped this account.' }];
-  const { before } = shop.world.j41;
-  shop.world.j41.before = async (...args) => (args[4].url.startsWith('/v1/warnings?') ? { data: [{ account: shop.seller, warning }] } : before(...args));
+  shop.x.front = async ({ at }) => (at === 'GET /v1/warnings' ? { data: [{ account: shop.seller, warning }] } : undefined);
   const mark = /\[!\] Warning: Junction41 stopped this account\./;
-  const listed = await run(shop.world, ['listings', '--kind', 'skill']);
+  const listed = await shop.x.run(['listings', '--kind', 'skill'], { typed: '' });
   assert.match(listed.stdout, mark, listed.stderr);
-  assert.deepEqual(JSON.parse((await run(shop.world, ['listings', '--kind', 'skill', '--json'])).stdout).rows[0].warning, warning);
+  assert.deepEqual(JSON.parse((await shop.x.run(['listings', '--kind', 'skill', '--json'], { typed: '' })).stdout).rows[0].warning, warning);
   shop.page.warning = warning;
   assert.match((await shop.run(['show', `${shop.seller}/get-weather`])).stdout, mark);
   assert.equal((await shop.json(['get', shop.seller, 'get-weather', '--as', 'one', '--yes'])).said.ok, true);

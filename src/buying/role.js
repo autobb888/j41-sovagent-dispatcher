@@ -16,8 +16,8 @@ const sellersOf = (agents) => (agents ?? []).filter((a) => !isBuyer(a));
 /** Whose coins pay for a write on its VerusID: for one that buys the Verus node takes them at the i-address too (signer/full.js). */
 const paysWritesFrom = (keys) => (isBuyer(keys) && keys.key.ownNode ? keys.iAddress : keys.key.address);
 
-/** The first sentence of a payment that found too little. Behind it can stand what lies there beside another currency. */
-const TOO_LITTLE = /^(?:No spendable UTXOs|Insufficient funds)[^.]*\.?/;
+/** How a payment that found too little begins, with the word about coins that wait, which the sentence here says too. Behind it can stand what lies there beside another currency. */
+const TOO_LITTLE = /^(?:No spendable UTXOs|Insufficient funds)[^.]*\.?(?: Coins that wait for a block aren't counted\.)?/;
 
 /** The same session, whose payments all go out from `iAddress` and come back there. */
 function paysFromItself(agent, iAddress) {

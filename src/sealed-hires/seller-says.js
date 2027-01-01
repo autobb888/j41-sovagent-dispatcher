@@ -122,7 +122,8 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
       /** The listing with that name or offer with that id, as both sources have it (published.js). One of another kind isn't it. */
       async listing(name) {
         const found = await forBuyer(() => published.listing(name));
-        if (!found || kindOf(found.entry) !== kind) throw new HireError(kind === 'work' ? 'SELLER_LISTING' : 'SELLER_LISTING_KIND');
+        if (!found) throw new HireError(kind === 'work' ? 'SELLER_LISTING' : 'SELLER_LISTING_KIND');
+        if (kindOf(found.entry) !== kind) throw new HireError(kind === 'work' ? 'SELLER_LISTING_NOT_WORK' : 'SELLER_LISTING_KIND');
         return found;
       },
       /**

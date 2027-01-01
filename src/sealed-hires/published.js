@@ -23,7 +23,7 @@ const { TAKEN, isHiredSealed } = require('./kinds');
 
 const KEPT_MS = 60_000;
 /**
- * Junction41 gives ten such answers a minute, and many sovagents may ask from behind one address. So what it showed holds as long as the node shows what it showed
+ * Junction41 gives only some such answers a minute, and many sovagents may ask from behind one address. So what it showed holds as long as the node shows what it showed
  * then, for this long. Where the two don't say the same it is asked again, but not more often than this.
  */
 const SHOWN_KEPT_MS = 10 * 60_000;

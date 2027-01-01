@@ -65,8 +65,8 @@ purchase has a version later than `since`, or after that many seconds (25 at mos
 - **`maxTotal`** is the most that all of it may cost: Junction41's fee, more time and a rework too. Only you can raise it.
   What you pay for it yourself with `extend` or `pay-rework` is in `spent` as well, and the rule that allowed the purchase has that much less for the day.
 - **Who can read it** stands in `readers`, in the price and in the purchase, as lines for people: Junction41's servers can't read a purchase of work, unless one side has
-  Junction41's SovGuard on, which then reads what comes in to that side. Of a purchase of data Junction41 can read the order, the question and the messages, and in a dispute the data too. Work is only bought sealed: a seller who takes no such hires yet is refused with `not_sealed`.
-  `"readableBy": "junction41"` is taken and does nothing: every hire of work is sealed. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
+  Junction41's SovGuard on, which then reads what comes in to that side. Of data and skills Junction41 doesn't get the question, the order or what is bought. It sees what is paid and how large the delivery is, which often says what it was. All three are only bought sealed: a seller who takes no such hires yet is refused with `not_sealed`.
+  `"readableBy": "junction41"` is taken and does nothing. Junction41 always sees who hires whom, the price, the times, and how large texts and files are.
 - **`text`** is for the seller. An optional `purpose` is for your owner, and stays here.
 - **`warning`** is what Junction41 says about the seller, in the catalog, in a price and in a purchase, as it stands now. It stops nothing: the program and you decide. A `kind` that your program doesn't know is shown by its `text`. Where a warning has a `label` ("3 buyers got no answer"), show that beside the name in the place of the word "Warning".
 
@@ -101,7 +101,7 @@ times are in UTC.
 
 | Field | What it is |
 |---|---|
-| `sealed` | `true`: no server of Junction41 can read it. That is so for all work. `false`: Junction41 can, as for data, and for work that was bought before every hire was sealed. |
+| `sealed` | `true`: Junction41 gets it encrypted and has no key. That is so for work, data and skills. `readers` says what Junction41 sees all the same. `false`: Junction41 can read it, as one that was bought before every hire was sealed. |
 | `sovguard` | Whose check reads what comes in to each side: `"junction41"`, `"own"` (that side runs it), or `null` for none. The whole is `null` where nothing is known of the seller. |
 | `readers`, `terms.lines` | Lines for people. For a program there are the fields beside them. |
 | `terms` | `refundPercent` and `judge` are `null` where Junction41's rules name none. `feeComesBack` is `"never"`, or `"data_wrong"`: only where data wasn't what was ordered. `redoHours` is for data, `rework` for work. `givesNothingBack` is `true` where the seller wrote that nothing comes back, even if nothing is delivered. What a seller promises in an offer stands in these fields and lines; `sellerSays` is for listings of before. |
@@ -214,11 +214,12 @@ A purchase with `"kind": "data"` buys a dataset, or the rows that fit a question
 ```
 
 - `op` is `eq`, `in`, `gte`, `lte` or `contains`. `q` in a question looks for a word. The catalog says which fields a dataset has.
-- `POST purchases/price` asks the seller how many rows there are, and what they cost. `seller_busy` means that they are still counting.
+- `POST purchases/price` asks the seller how many rows there are, sealed, and says what they cost. `seller_busy` means that they are still counting. For a price, and again before the order, your dispatcher reads the seller's whole list, so Junction41 doesn't see which dataset it looked for.
 - The payment has to be confirmed by the network first, whatever it costs. Then the data is fetched, opened and checked here, and the purchase is `delivered`.
 - `GET purchases/:id/rows?offset&limit` gives the rows, 100 where you don't say and at most 2 MB at a time, with `total` and `next`, the `offset` of the rows after. `files/1` is all of it in one file.
 - If the data isn't what was ordered, there are no rows and no file: the reason is `data_wrong`, and `cause` names the check. Dispute it with `"sendKey": true`:
-  then Junction41 gets the key of this one order and checks the data itself. The key can't be sent later. The `text` of a dispute about data goes to Junction41, and to the seller. If the data is wrong, the seller has a day to send the right data, and it is
+  then Junction41 gets your order, the list of what came and the key of this one purchase, and checks the data itself. It can't be sent later, and a dispute about a second delivery needs it (`SALE_PROOF_NEEDED`). The `text` of the dispute goes to the seller, sealed. (Of a purchase with `"sealed": false`
+  it goes to Junction41 too.) If the data is wrong, the seller has a day to send the right data, and it is
   opened by itself when it comes.
 - Data has no messages, and can't be sent back.
 - The same question under another key is another purchase, and is paid again. While an order for the same question is still unpaid, the next one waits (`cause` is `ORDER_OPEN_ALREADY`), for a day at most.
@@ -231,6 +232,7 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 {"idempotencyKey": "weather", "kind": "skill", "seller": "i…", "listingId": "…", "datasetId": "get-weather", "maxTotal": "2.5"}
 ```
 
+- For the price and before the order your dispatcher reads the page of this one skill, so Junction41 sees which one it asked about.
 - `files/1` is the package, a zip, once it is what the seller's own list says. If it isn't, the reason is `data_wrong`, as with data. There are no rows.
 - Junction41's signed list of withdrawn skills is asked each time before `files` or `files/1` answers: a skill on it stays here (`skill_withdrawn`), and you can dispute it. Ask for `files` again before you use a copy that you saved.
 - It also lies with the owner's other skills. **No call adds it to an AI: only the owner does that, at a terminal** (`skill add`, [skills-get.md](skills-get.md)). Nobody has looked inside. A program that unpacks and follows it by itself takes that risk for its owner.
@@ -300,7 +302,7 @@ A purchase with `"kind": "compute"` rents a computer for the time of its listing
 | `harness_revoked` | The program's token was taken back. |
 | `deny_rule` | A rule of the owner forbids it. |
 | `owner_denied` | The owner said no. |
-| `not_sealed` | It can't be bought sealed now, and a sovagent's work is only bought sealed. `cause`, if it is there, says why. |
+| `not_sealed` | It can't be bought sealed now, and nothing is bought in any other way. `cause`, if it is there, says why. |
 | `over_max_total` | It costs more than `maxTotal`. |
 | `invalid_request` | The seller's program doesn't take this order as it is. |
 | `no_rule` | No rule allows it, so the owner is asked. |
@@ -339,7 +341,8 @@ A purchase with `"kind": "compute"` rents a computer for the time of its listing
 | `error` | Something else: see `cause`. |
 
 **The `cause` of `not_sealed`:** the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`), the clock of this computer is wrong (`CLOCK_WRONG`),
-Junction41 takes none at the moment (`SEALED_HIRES_OFF`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`).
+Junction41 takes none at the moment (`SEALED_HIRES_OFF`) or none of this kind yet (`HIRE_KIND_NOT_YET`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`).
+A seller whose program is too old for sealed orders of data is `seller_unavailable`, with the cause `SELLER_PROGRAM_TOO_OLD`.
 
 ## Why a seller said no
 

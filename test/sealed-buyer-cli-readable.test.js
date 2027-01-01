@@ -30,6 +30,19 @@ test('work that can\'t be hired sealed isn\'t hired: on mainnet, and at a seller
   assert.deepEqual([(await x.hire()).out.sealed, x.j41.jobs.size], [true, 1], 'the old setting changes nothing');
 });
 
+test('what the library says to whoever writes programs, and a mistake of this program, never stand before the person who hires', async (t) => {
+  const x = await createCliScene(t);
+  x.front = ({ at }) => (at === 'GET /v1/services/svc-1' ? { status: 410, code: 'FORM_OVER' } : null);
+  const over = await x.hire();
+  assert.deepEqual([over.status, over.out.code, over.out.ordered, x.j41.jobs.size], [1, 'FORM_OVER', false, 0], JSON.stringify(over.out));
+  assert.equal(over.out.message, 'Every order is sealed now, and this version of the program can\'t make one for this. Nothing was ordered. Bring it up to date and try again.');
+  x.front = null;
+  const [on, breaks] = ['sealed-hires-on.js', 'hire-breaks.js'].map((f) => path.join(__dirname, 'fixtures', f));
+  const fault = await x.hire([], { env: { NODE_OPTIONS: `--require ${on} --require ${breaks}` } });
+  assert.deepEqual([fault.status, fault.out.code, fault.out.ordered, x.j41.jobs.size], [1, 'HIRE_NOT_MADE', false, 0], JSON.stringify(fault.out));
+  assert.match(fault.out.message, /^This program made a mistake of its own, and what it was stands in \S+last-fault\.txt\. Bring it up to date and try again\. If it happens again, report it with that file: https:\S+\. No job was made\.$/);
+});
+
 test('the folder of the sealed hires can\'t be read: a command says so with a code, and does nothing', { skip: process.getuid?.() === 0 && 'root reads every folder' }, async (t) => {
   const x = await createCliScene(t, { isMarked: false, sellerIsOn: false });
   const out = { jobId: (await x.orderedBefore('r-1')).id };

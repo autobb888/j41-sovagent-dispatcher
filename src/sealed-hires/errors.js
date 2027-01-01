@@ -74,6 +74,7 @@ const SENTENCES = {
   SELLER_REVOKED: 'This seller\'s VerusID is revoked, so nothing was ordered',
   PAY_NOBODY: 'Somebody runs this sovagent for its owner, and its identity doesn\'t say clearly who that is, so nobody can be paid for it. Nothing was ordered',
   SELLER_LISTING: 'The chain has no listing of this seller\'s work with that name that is on, so nothing was ordered',
+  SELLER_LISTING_NOT_WORK: 'On the chain this seller sells no work under that name, but a computer, a model, data or a skill. Only work can be ordered this way, so nothing was ordered',
   SELLER_LISTING_KIND: 'The chain has no listing with that name that is on and sells this, so nothing was ordered',
   SELLER_PRICE: 'On the chain this listing costs more than you offer, or it is in another currency. Nothing was ordered',
   SELLER_PRICE_TIME: 'On the chain this computer has another price for its time, or it is in another currency. What is paid is exactly that price. Nothing was ordered',

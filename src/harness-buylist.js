@@ -132,8 +132,8 @@ const ruleMatches = (rule, req) => (rule.kind === 'any' || rule.kind === req.kin
   && (rule.listing === 'any' || rule.listing === req.listingId)
   && (rule.dataset == null || rule.dataset === req.datasetId);
 
-/** Until every hire was sealed a rule could allow work that Junction41 can read. The word may stand in an old file still. */
-const NO_READABLE = 'a sovagent\'s work is only bought sealed, so that Junction41 can\'t read it';
+/** Until every hire was sealed a rule could allow one that Junction41 can read. The word may stand in an old file still. */
+const NO_READABLE = 'everything is bought sealed now, and there is no other way';
 
 /** What the owner is told of a rule naming a mode that is not sold now, or with a word that means nothing any more; null for any other rule. */
 function ruleNote(rule) {

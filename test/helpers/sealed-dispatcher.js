@@ -40,7 +40,7 @@ async function dispatcher(t, { listing = LISTING, isMarked = true, sealedKinds, 
     checks: () => ({ ofBuyer: async () => ({ ok: true }), signedBy: async (_, x) => (x.by === BUYER ? checkSigned(x) : true) }),
     rules: async () => null, hasRoom: () => d.starts.length - d.stopped.length < d.place, mayExtend: () => 'yes', takes: ['work'],
     startWork: async (hire) => { d.starts.push(hire); return { message: async (m) => { d.onMessage?.(m); }, step: async () => {}, stop: async (why) => { d.stopped.push([hire.jobId, why]); } }; },
-    log: (line) => { d.lines.push(line); }, now: () => Date.now() + d.ahead, isOn: true, announcedIn: { dir: root }, ...o,
+    log: (line) => { d.lines.push(line); }, now: () => Date.now() + d.ahead, isOn: true, announcedIn: { dir: root }, ways: { data: () => () => () => { throw new Error('these two do work'); } }, ...o,
   });
   for (const { id } of sovagents) fs.mkdirSync(path.join(root, id), { recursive: true });
   d.service = d.make();

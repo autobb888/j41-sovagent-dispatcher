@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
 const { soldAs } = require('../src/sealed-hires/kinds');
 const { priceOf } = require('../src/sealed-hires/purchase');
 const { checkPackage } = require('../src/skills/get');
@@ -372,4 +373,36 @@ test('the second delivery is the right one: it is checked, saved beside nothing 
   // All of it lies here now: nobody is asked any more, also not in a new run.
   const { result: later, logins } = await x.open(id);
   assert.deepEqual([later.ok, logins], [true, 0]);
+});
+
+test('`sealed show` of data and of a skill: each side reads in its own words who can read it, the seller also before they take the order', async (t) => {
+  const x = await createPurchaseScene(t, { datasets: [{ id: 'apples', content: rowsTo(40), price: '0.001', wholePrice: '0.03' }, skillOf(t)] });
+  const { program, agent, agentDir } = x.s;
+  const shop = path.join(x.dir, 'agents', 'shop');
+  const show = async (id, as) => {
+    if (as === 'shop') { // the seller's folder as it is now, on the computer of the command
+      fs.rmSync(shop, { recursive: true, force: true });
+      fs.cpSync(agentDir, shop, { recursive: true, verbatimSymlinks: true });
+      fs.writeFileSync(path.join(shop, 'keys.json'), JSON.stringify({ ...agent, identity: 'shop.agentplatform@' }), { mode: 0o600 });
+    }
+    const { poll } = program;
+    program.poll = async () => {}; // it takes nothing while somebody looks
+    try { const r = await x.run(['sealed', 'show', id, '--agent', as], { typed: '' }); assert.equal(r.status, 0, r.stderr); return r.stdout; } finally { program.poll = poll; }
+  };
+  const lineOf = (kind, side) => { const { short, aside } = whoCanRead(kind, { side }); return `\n  ${short}. ${aside.replace(/\.$/, '')}\n`; };
+  for (const [flags, kind] of [[WHOLE, 'sealed-data'], [{ skill: true, dataset: 'get-weather', whole: true }, 'sealed-skill']]) {
+    const said = {};
+    const id = bought(await x.buy(flags, { onNap: async () => {
+      said.open ??= await show([...x.s.j41.jobs.values()].at(-1).id, 'shop');
+      await program.poll();
+    } }), x);
+    said.taken = await show(id, 'shop');
+    assert.deepEqual([/It isn't taken/.test(said.open), /It isn't taken/.test(said.taken)], [true, false]);
+    for (const [at, text] of Object.entries(said)) {
+      assert.ok(text.includes(lineOf(kind, 'seller')), `${kind}, ${at}\n${text}`);
+      assert.doesNotMatch(text, /your order|you buy/);
+    }
+    const mine = await show(id, 'one');
+    assert.ok(mine.includes(lineOf(kind, 'buyer')), `${kind}\n${mine}`);
+  }
 });
