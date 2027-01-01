@@ -28,8 +28,11 @@ const real = (moment) => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtur
 const updatesOf = (...moments) => moments.map((moment) => { const is = real(moment); return { height: is.content?.block ?? is.blockHeight, identity: is.identity }; });
 const under = (is, name) => is.identity.contentmultimap[keyAddress(name, NETWORK)];
 const statusOf = (is) => { const { status, unparseable } = inspectChainSalesStatus(is, NETWORK); return { status, unparseable }; };
-/** Junction41 with this answer. */
-const client = (is) => ({ getIdentityRaw: async () => ({ data: structuredClone(is) }) });
+/** Junction41 with this answer. It takes every kind sealed. */
+const client = (is) => ({
+  getIdentityRaw: async () => ({ data: structuredClone(is) }),
+  request: async (method, at) => { assert.equal(`${method} ${at}`, 'GET /v1/version'); return { sealedKinds: ['agent', 'gpu-rental', 'api-endpoint', 'dataset'] }; },
+});
 
 const SELLERS = { ...Object.fromEntries(Object.entries(KINDS).map(([kind, id]) => [`seller-${kind}.offer-in-block`, [kind, id]])), 'seller-agent.active-again': ['agent', 'letters'], 'moved-seller.move-in-block': ['agent', 'letters'], 'moved-seller.offer-after-move-in-block': ['agent', 'letters'] };
 
