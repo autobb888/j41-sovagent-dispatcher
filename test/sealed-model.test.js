@@ -97,7 +97,9 @@ test('while a complaint is open nobody calls it. When both agree that it goes on
   const s = await createModelScene(t);
   const hired = await s.hired();
   await s.call(hired);
-  await s.complains(hired, { cost: 0.5 });
+  await assert.rejects(s.complains(hired, { cost: 0.5 }), { code: 'HIRE_MODEL_NO_REWORK', message: /--action refund/ });
+  hired.job.status = 'delivered'; // from here on the seller says it with another program
+  await s.complains(hired, { cost: 0.5, isElsewhere: true });
   assert.deepEqual([hired.job.status, s.book(hired).sealed.isOpen], ['rework', false], 'it costs something, and isn\'t paid yet');
   s.j41.pay(hired.job.id);
   await s.look(hired);
@@ -115,12 +117,12 @@ test('sending back and doing it again at no cost give no call that nobody paid f
   await s.call(hired);
   const is = () => [s.book(hired).sealed.paidSats, s.book(hired).spentSats, s.book(hired).sealed.isOpen];
   const before = is();
-  await s.complains(hired);
+  await s.complains(hired, { isElsewhere: true });
   assert.deepEqual([hired.job.status, is()], ['delivered', before]);
   await s.sendBack(hired, 'Once more.');
   await s.look(hired);
   assert.deepEqual([hired.job.status, is()], ['in_progress', before]);
-  await s.complains(hired);
+  await s.complains(hired, { isElsewhere: true });
   await s.restart();
   await s.look(hired);
   assert.deepEqual(is(), before);

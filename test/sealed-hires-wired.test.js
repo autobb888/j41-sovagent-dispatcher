@@ -622,15 +622,18 @@ test('respond-dispute, with no rework left in the policy: the buyer is told in t
   assert.equal(w.j41.seen.some((s) => s.includes('another rework')), false);
 });
 
-test('respond-dispute for a rented computer: to do it again is no answer, the refund is named, and nothing is sent', async (t) => {
+test('respond-dispute for a rented computer or the calls of a model: to do it again is no answer, the refund is named, and nothing is sent', async (t) => {
   const w = await world(t);
   const run = await asCommand(t, w);
   const { job } = await disputed(w);
-  job.serviceType = 'gpu-rental';
-  const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', 'rework', '--message', 'Once more.', '--yes');
-  assert.deepEqual([code, job.dispute.action], [1, 'pending'], out);
-  assert.match(out, /a whole new period that nobody paid for\. Give money back instead, with --action refund/);
-  assert.doesNotMatch(out, /Dispute response for job/);
+  for (const [type, says] of [['gpu-rental', /a whole new period that nobody paid for/], ['api-endpoint', /no more calls than they have paid for already/]]) {
+    job.serviceType = type;
+    const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', 'rework', '--message', 'Once more.', '--yes');
+    assert.deepEqual([code, job.dispute.action], [1, 'pending'], out);
+    assert.match(out, says);
+    assert.match(out, /Give money back instead, with --action refund/);
+    assert.doesNotMatch(out, /Dispute response for job/);
+  }
 });
 
 test('respond-dispute, at the limit of the policy: a rework that was promised and never came is offered again, and one that was delivered isn\'t', async (t) => {

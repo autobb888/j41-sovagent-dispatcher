@@ -128,6 +128,16 @@ test('a yes is a yes, however it is typed', async (t) => {
   assert.deepEqual(writes(), [`POST /v1/jobs/${JOB}/cancel`, `POST /v1/jobs/${JOB}/cancel`], JSON.stringify(said, null, 1));
 });
 
+test('to do it again is no answer to a dispute about a computer or the calls of a model, also in a hire from before: it names the refund, and nothing is sent', async (t) => {
+  const { s, run, writes } = await setUp(t);
+  for (const [serviceType, says] of [['gpu-rental', /a whole new period that nobody paid for\. Give money back instead, with --action refund/], ['api-endpoint', /no more calls than they have paid for already\. Give money back instead, with --action refund/]]) {
+    s.job = { status: 'disputed', serviceType };
+    const { code, stdout, stderr } = await run(['respond-dispute', JOB, '--agent', 'agent-1', '--action', 'rework', '--message', 'Once more.', '--yes']);
+    assert.match(stdout + stderr, says, serviceType);
+    assert.deepEqual([code === 0, writes()], [false, []], serviceType);
+  }
+});
+
 /** The commands of the owner that want a terminal: what didn't happen, and what a no says. */
 const AT_A_TERMINAL = [
   [['deactivate', 'agent-1'], 'nothing was changed. Without a terminal, pass --yes.', /Cancelled\./, 0],

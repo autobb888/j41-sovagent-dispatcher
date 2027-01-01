@@ -105,13 +105,23 @@ function limitsOfHire(dir, jobId) {
 }
 
 /**
+ * "I do it again" as the answer to a dispute: why it is none for this hire, as a code, or null. Who rents a computer or calls a model would get nothing by it that isn't paid
+ * already. `kind`: what the hire itself says it is (sealed-hires/kinds.js).
+ */
+function whyNotAgain({ serviceType, kind: listed } = {}, kind = null) {
+  if (kind === 'computer' || serviceType === 'gpu-rental') return 'HIRE_COMPUTER_NO_REWORK';
+  return kind === 'model' || serviceType === 'api-endpoint' || listed === 'model' ? 'HIRE_MODEL_NO_REWORK' : null;
+}
+
+/**
  * The share for an answer to a dispute that gives money back: { percent, warning? } or { no }, why it can't be said.
  * @param {number|null} promised - termsOfHire
  * @param {string} [asked] - as it was typed; without it the promised one
  * @param {number|null} [least] - leastForOwn
+ * @param {boolean} [mayRedo] - is doing it again an answer in this hire (whyNotAgain)
  */
-function shareToGive(promised, asked, least = null) {
-  const tooLittle = { no: `this complaint is your own, so the least that you can pay back is ${least} %. Give at least that with --refund-percent, or offer the work again with --action rework` };
+function shareToGive(promised, asked, least = null, mayRedo = true) {
+  const tooLittle = { no: `this complaint is your own, so the least that you can pay back is ${least} %. Give at least that with --refund-percent${mayRedo ? ', or offer the work again with --action rework' : ''}` };
   if (asked === undefined) {
     if (least !== null && (promised ?? 0) < least) return tooLittle;
     if (promised === null) return { no: '--refund-percent is required: this hire promises no share of its own' };
@@ -154,4 +164,4 @@ function policyOf(identityData, agentDir, network) {
   return kept ? JSON.parse(kept).disputePolicy : null;
 }
 
-module.exports = { keepPolicyBefore, leastForOwn, limitsOfHire, offerOrdered, pauseOfHire, policyOf, shareToGive, termsOfHire };
+module.exports = { keepPolicyBefore, leastForOwn, limitsOfHire, offerOrdered, pauseOfHire, policyOf, shareToGive, termsOfHire, whyNotAgain };

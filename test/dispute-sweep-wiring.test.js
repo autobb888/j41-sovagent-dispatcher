@@ -209,6 +209,13 @@ test('a dispute that only the seller can answer is said at each start and once a
   assert.deepEqual([readLedger(), events.length], [{}, 1]);
 });
 
+test('of a rented computer the same is said without doing it again, which is no answer there', async () => {
+  clearLedger();
+  const { state } = silentHire([], { id: 'job-silent-computer', serviceType: 'gpu-rental' });
+  const line = (await heard(() => sweepDisputesForRefund(state))).split('\n').find((l) => l.includes('Nothing was delivered in job-silent-computer'));
+  assert.match(line, /--action refund --refund-percent <1-100> --message <text>, or with --action rejected$/);
+});
+
 test('the buyer of a sealed hire whose keys aren\'t here is told once they are, and the seller reads once why they weren\'t', async () => {
   const { state } = silentHire([], { id: 'job-keyless', sealed: { last: 1 } });
   let hire = null;

@@ -15498,7 +15498,7 @@ async function sweepDisputesForRefund(state) {
         if (dispute.action !== 'refund' && !share) {
           await toAnswer.seen({
             dir: DISPATCHER_DIR, id: jobId, saidAt: (state._toAnswerSaid ??= new Map()), say: (line) => console.log(`[DisputeSweep] ⚠️  ${agentInfo.id}: ${line}`), emit: (...a) => state.emitEvent?.(...a),
-            is: { agentId: agentInfo.id, amount: job.amount, currency: job.currency ?? NATIVE_COIN, buyer: job.buyerVerusId, isNothing: share === 0, endsAt: dispute.deadline_at ?? dispute.deadlineAt ?? null },
+            is: { agentId: agentInfo.id, amount: job.amount, currency: job.currency ?? NATIVE_COIN, buyer: job.buyerVerusId, isNothing: share === 0, mayRedo: !whyNotAgain(job), endsAt: dispute.deadline_at ?? dispute.deadlineAt ?? null },
             async tellBuyer(text) {
               if (!job.sealed) return void await agent.client.sendChatMessage(jobId, text);
               const hire = sealedHiresOf(state).of(agentInfo).sealed.byJob(jobId);
@@ -15781,7 +15781,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
-const { leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire } = require('./hire-terms');
+const { leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire, whyNotAgain } = require('./hire-terms');
 const { hasMoved } = require('./key-names');
 const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 const { holdOf, seenFor } = require('./refund-seen');
@@ -23383,13 +23383,14 @@ program
       const open = action === 'rework' ? null : await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/dispute`).catch(() => null); // without it Junction41 refuses it too
       const least = leastForOwn(open, { seller: keys.iAddress, buyer: job.buyerVerusId });
       if (action === 'rejected' && least !== null) {
-        console.error(`❌ This complaint is your own, so there is nothing to say no to. Pay at least ${least} % back with --action refund, or offer the work again with --action rework. Nothing was answered.`);
+        console.error(`❌ This complaint is your own, so there is nothing to say no to. Pay at least ${least} % back with --action refund${noRedo ? '' : ', or offer the work again with --action rework'}. Nothing was answered.`);
         process.exit(1);
       }
-      const share = isRefund ? shareToGive(terms.promised, options.refundPercent, least) : {};
+      const share = isRefund ? shareToGive(terms.promised, options.refundPercent, least, !noRedo) : {};
       if (share.no) {
         console.error(`❌ ${share.no}. Nothing was answered.`);
         process.exit(1);
+      const noRedo = whyNotAgain(job);
       }
       const refundPercent = share.percent;
 
@@ -23399,8 +23400,8 @@ program
             + 'and the dispatcher sends it by itself. Answer with --action refund or --action rejected.');
           process.exit(1);
         }
-        if (isSealed && job.serviceType === 'gpu-rental') {
-          console.error(`❌ ${require('./sealed-hires/errors').sentenceOf({ code: 'HIRE_COMPUTER_NO_REWORK' })}.`);
+        if (noRedo) {
+          console.error(`❌ ${require('./sealed-hires/errors').sentenceOf({ code: noRedo })}.`);
           process.exit(1);
         }
       }

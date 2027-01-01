@@ -11,6 +11,7 @@
 const { hireAmount, jobRef, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { sameCurrency } = require('../dataset-price');
 const { isDefaultedSale } = require('../dispute-sweep');
+const { whyNotAgain } = require('../hire-terms');
 const { HireError, sentenceOf } = require('./errors');
 const { satsOf } = require('./order-check');
 
@@ -47,7 +48,8 @@ async function answerDispute({ seller, job, action, refundPercent = null, rework
   const { steps } = seller;
   const ref = job.jobHash;
   const hire = hireOf(seller, ref);
-  if (action === 'rework' && (hire ? hire.kind === 'computer' : job.serviceType === 'gpu-rental')) throw new HireError('HIRE_COMPUTER_NO_REWORK');
+  const no = action === 'rework' && whyNotAgain(job, hire?.kind);
+  if (no) throw new HireError(no);
   const signed = signedWith({ seller, job, action });
   if (!hire) {
     await steps.answerWithoutWords({ ref, jobId: job.id, action, refundPercent, reworkCost, ...signed });

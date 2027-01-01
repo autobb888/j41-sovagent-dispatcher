@@ -147,7 +147,7 @@ test('never a readable one: a winner who takes no sealed hires isn\'t hired', as
 test('the price is the bounty\'s, and a listing that costs more isn\'t hired for it', async (t) => {
   const s = await withBounty(t, { amount: 0.5 });
   assert.equal(await s.award(), null);
-  assert.match(s.said[0], /costs more than you offer/);
+  assert.match(s.said[0], /this listing costs 1 VRSCTEST, and you offer 0\.5/);
   assert.deepEqual(orders(s), []);
 });
 

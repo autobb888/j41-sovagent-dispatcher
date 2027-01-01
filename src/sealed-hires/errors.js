@@ -136,6 +136,7 @@ const SENTENCES = {
   HIRE_COMPUTER_NOT_STARTED: 'The computer didn\'t start. The buyer was told, and it is tried again. Look at the lines before this one, and at: j41-dispatcher doctor',
   HIRE_COMPUTER_OVER: 'the buyer wants the computer once more, and its time is over, so it isn\'t started again: nobody paid for that. If the buyer opens a dispute, you can give money back there: j41-dispatcher respond-dispute',
   HIRE_COMPUTER_NO_REWORK: 'For a rented computer there is no doing it again: that would be a whole new period that nobody paid for. Give money back instead, with --action refund and --refund-percent. Nothing was answered',
+  HIRE_MODEL_NO_REWORK: 'For the calls of a model there is no doing it again: the buyer would get no more calls than they have paid for already. Give money back instead, with --action refund and --refund-percent. Nothing was answered',
   HIRE_COMPUTER_NO_MORE: 'The buyer paid for more time, and it couldn\'t be added: the computer\'s time was over already, or the payment buys no whole period. If the buyer opens a dispute, you can give the money back there: j41-dispatcher respond-dispute',
   WAY_IN_KIND: 'This hire isn\'t one of a computer, so there is no way into one',
   WAY_IN_NONE: 'The computer isn\'t there yet. Its seller starts it once the hire is paid, and that can take some minutes. Ask again',
