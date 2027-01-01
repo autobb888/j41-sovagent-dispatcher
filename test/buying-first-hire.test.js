@@ -20,14 +20,14 @@ const COMES = 1e8 - STAYS - 10_000;
 /** `agent-1` only buys, and holds `coins(addressOfItsKey)`. A block has what was sent once somebody has looked for coins. `x.sent`: who got what, in the order in which it left. */
 async function shopper(t, { coins = (R) => [plain(R, 1e8)], role = 'buyer', price = 0.5, ...facts } = {}) {
   const me = generateKeypair('verustest');
-  const x = await scene(t, { me, noted: null, service: { price } });
+  const x = await scene(t, { me, noted: null, service: { price }, buyer: I });
   const { s } = x;
   keepSeller(path.join(x.home, '.j41', 'dispatcher'), JOB, { who: SELLER, name: NAME, amount: price });
   Object.assign(s, { looks: true, sellers: { ...s.sellers, [I]: me.address }, job: { ...s.job, buyerVerusId: I, amount: price, payment: { ...s.job.payment, feeAmount: price * 0.05 } } });
   fs.writeFileSync(path.join(x.home, '.j41', 'dispatcher', 'agents', 'agent-1', 'keys.json'), JSON.stringify({ ...me, identity: 'shop.agentplatform@', iAddress: I, ...(role && { role }), ...facts }), { mode: 0o600 });
   let list = coins(me.address);
   let taken = 0;
-  const who = Object.fromEntries([[I, 'i'], [me.address, 'R'], [s.payTo, 'seller'], [s.job.payment.platformFeeAddress, 'fee']].map(([a, name]) => [scriptOf(a), name]));
+  const who = Object.fromEntries([[I, 'i'], [me.address, 'R'], [s.payTo, 'seller'], [SELLER, 'seller'], [s.job.payment.platformFeeAddress, 'fee']].map(([a, name]) => [scriptOf(a), name]));
   x.sent = () => s.broadcasts.map((rawhex) => {
     const tx = Transaction.fromHex(rawhex, networks.verustest);
     return { txid: tx.getId(), from: tx.ins.map((i) => Buffer.from(i.hash).reverse().toString('hex')), to: tx.outs.map((o) => [who[o.script.toString('hex')] ?? 'somebody else', o.value]) };

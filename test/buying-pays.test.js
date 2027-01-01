@@ -44,8 +44,8 @@ for (const [what, { args, sats, job = {}, extensions = [], world = scene }] of O
     const { s, run } = w;
     Object.assign(s.job, job);
     s.extensions.push(...structuredClone(extensions));
-    const { payment: { address, platformFeeAddress } } = s.job;
     const { out, stderr } = await run(args, { env });
+    const { payment: { address, platformFeeAddress } } = s.job; // `hire` makes that job
     assert.equal(out.ok, true, `${JSON.stringify(out)}\n${stderr}`);
     paidFrom(s.purse, { i: s.buyer, r: s.address }, sats, what);
     assert.deepEqual([address, platformFeeAddress].map((to) => pays(s.broadcasts[1], to)), [true, true]);

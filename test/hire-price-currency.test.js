@@ -12,13 +12,9 @@ const SCREEN = path.join(__dirname, 'fixtures', 'screen.js');
 const hire = (amount, ...more) => ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', String(amount), ...more];
 const usdt = (price) => ({ currency: 'USDT', price });
 const vrsc = (price, currency = 'VRSC') => ({ currency, price });
-/** Junction41 with this listing, whose `price` is its first one. */
+/** Junction41 with this listing, whose `price` is its first one. On the chain the list is called `pricing`. */
 const listed = (s, list, { serviceType = 'api-endpoint', kind = 'model' } = {}) => {
-  s.answers = ({ at, send }) => {
-    if (at === 'GET /v1/services/svc-1') { send(200, { data: { id: 'svc-1', name: 'Chat', serviceType, markupPct: 0, ...list[0], acceptedCurrencies: list } }); return true; }
-    if (/^GET \/v1\/agents\/[^/]+$/.test(at)) { send(200, { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind, status: 'active' } }); return true; }
-    return false;
-  };
+  Object.assign(s, { service: { serviceType, markupPct: 0, ...list[0], acceptedCurrencies: list, pricing: list }, seller: { kind } });
 };
 
 test('USDT 1 or VRSC 2: less than 2 VRSC orders nothing, 2 does, and the price shown is the one that counts', async (t) => {
@@ -27,7 +23,7 @@ test('USDT 1 or VRSC 2: less than 2 VRSC orders nothing, 2 does, and the price s
   const less = await run(hire(1));
   assert.deepEqual([less.status, less.out.code, less.out.ordered, s.ordered.length], [1, 'LISTING_PRICE', false, 0]);
   const { status, out, stdout } = await run(hire(2), { typed: 'y\n' });
-  assert.deepEqual([status, s.ordered.length, s.ordered[0]?.amount], [0, 1, 2], JSON.stringify(out));
+  assert.deepEqual([status, s.ordered.length, s.ordered[0]?.amount], [0, 1, '2'], JSON.stringify(out));
   assert.match(stdout, /Service: svc-1 .*listed=2 VRSCTEST/);
 });
 
@@ -45,17 +41,18 @@ test('no clear price in the hire\'s currency: nothing is ordered, and it says wh
   }
 });
 
-test('a model session: its price and its ceiling are the ones in the hire\'s currency', async (t) => {
+test('the calls of a model: the least is the price in the hire\'s currency, and more can be paid in advance', async (t) => {
   const { s, run } = await scene(t);
   const model = { serviceType: 'api-endpoint', kind: 'model' };
   listed(s, [usdt(0.1), vrsc(2)], model);
   const right = await run(hire(2));
   assert.deepEqual([right.status, right.out.code, right.out.jobId, s.ordered.length], [0, 'HIRED', JOB, 1], 'it is twenty times the first price');
-  const dear = await run(hire(21));
-  assert.equal(dear.out.code, 'AMOUNT_EXCEEDS_SERVICE_PRICE');
+  assert.equal((await run(hire(1))).out.code, 'LISTING_PRICE');
+  const more = await run(hire(50));
+  assert.deepEqual([more.out.code, s.ordered.length, s.ordered[1].amount], ['HIRED', 2, '50']);
   listed(s, [usdt(0.1), vrsc(0)], model);
   assert.equal((await run(hire(2))).out.code, 'CURRENCY_NOT_ACCEPTED');
-  assert.equal(s.ordered.length, 1);
+  assert.equal(s.ordered.length, 2);
 });
 
 test('the dashboard offers the amount in the coin that `hire` pays with, or none', async (t) => {

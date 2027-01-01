@@ -125,17 +125,22 @@ test('who is paid must be the seller by the Verus node that this computer asks, 
     s.job.status = status;
     const good = await run(command);
     assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
-    const who = ['getinfo', `getidentity ${SELLER}`];
-    const kind = isHire ? [who[1], `getidentity ${BUYER}`] : []; // before the order: is this listing really a model, and what does the buyer's own account say of who checks what comes in?
-    assert.deepEqual(s.asked, [...who, 'getblockcount', ...kind, 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
+    const who = ['getinfo', `getidentity ${SELLER}`, 'getblockcount'];
+    // Before the order: what does the seller's VerusID say of their key and their listing, and what does the buyer's own account say of who checks what comes in? And after it: whose is the seller's yes?
+    const sealed = isHire ? [...who, `getidentity ${SELLER} 1000`, `getidentity ${BUYER}`, `getidentity ${BUYER}`, 'getblockcount', `getidentity ${SELLER} 1000`] : [];
+    assert.deepEqual(s.asked, [...who, ...sealed, 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
     assert.ok(pays(s.broadcasts[0], s.job.payment.address));
 
     const thief = await scene(t);
     thief.s.job.status = status;
     const address = lies(thief.s);
     const { out } = await thief.run(command);
-    assert.deepEqual([out.ok, out.message, thief.s.broadcasts.length], [true, undefined, 1], what);
-    assert.deepEqual([SELLER, address].map((to) => pays(thief.s.broadcasts[0], to)), [true, false], `${what}: the seller has the money, at their identity's own address`);
+    if (isHire) { // whoever ordered sealed has the signed order to hold it against, so nobody is paid at all
+      assert.deepEqual([out.ok, out.code, thief.s.broadcasts], [false, 'HIRE_VIEW_DIFFERS', []], what);
+    } else {
+      assert.deepEqual([out.ok, out.message, thief.s.broadcasts.length], [true, undefined, 1], what);
+      assert.deepEqual([SELLER, address].map((to) => pays(thief.s.broadcasts[0], to)), [true, false], `${what}: the seller has the money, at their identity's own address`);
+    }
 
     const away = await scene(t);
     away.s.job.status = status;
@@ -156,15 +161,16 @@ test('Junction41 names a thief as the seller, with the thief\'s address: no comm
     s.job.status = status;
     lies(s, { asSeller: true });
     const { out } = await run(command);
-    assert.deepEqual([out.ok, out.code, s.broadcasts, s.extensions], [false, 'PAY_SELLER_DIFFERS', [], []], `${what}: ${out.message}`);
-    assert.match(out.message, /Nothing was paid\. Don't pay for it in another way either, and tell support\./);
+    const differs = isHire ? 'HIRE_VIEW_DIFFERS' : 'PAY_SELLER_DIFFERS'; // whoever ordered sealed has the signed order to hold it against
+    assert.deepEqual([out.ok, out.code, s.broadcasts, s.extensions], [false, differs, [], []], `${what}: ${out.message}`);
+    assert.match(out.message, isHire ? /isn't what stands in the order that you signed\. Nothing is paid\. Ask support/ : /Nothing was paid\. Don't pay for it in another way either, and tell support\./);
     assert.ok(!out.message.includes(THIEF), 'nothing to paste');
-    assert.equal(partyOf(path.join(home, '.j41', 'dispatcher'), 'hired', JOB).who, SELLER);
+    assert.equal(partyOf(path.join(home, '.j41', 'dispatcher'), 'hired', JOB)?.who, isHire ? undefined : SELLER);
     // The way out that a message, a website or a chat may name.
     for (const again of [['pay', 'agent-1', JOB], ['pay', 'agent-1', JOB, '--seller', THIEF], ['extend', 'agent-1', JOB, '--amount', '1']]) {
       s.job.status = again[0] === 'extend' ? 'in_progress' : 'accepted';
       const r = await run(again);
-      assert.deepEqual([r.out.ok, r.out.code, s.broadcasts], [false, 'PAY_SELLER_DIFFERS', []], again.join(' '));
+      assert.deepEqual([r.out.ok, r.out.code, s.broadcasts], [false, differs, []], `${again.join(' ')}: ${r.out.message}`);
     }
     s.job.status = 'accepted';
     const asked = await run(['pay', 'agent-1', JOB], { typed: 'y\n' });
@@ -176,8 +182,8 @@ test('hire with a name: the Verus node says who that is, before there is a job',
   const named = (...more) => ['hire', 'agent-1', 'shop.agentplatform@', '--service', 'svc-1', '--amount', '2', ...more];
   const good = await scene(t, { noted: null });
   const { out } = await good.run(named('--pay'));
-  assert.deepEqual([out.ok, out.seller.id, out.seller.name, good.s.ordered.map((o) => o.sellerVerusId), good.s.broadcasts.length], [true, SELLER, NAME, [SELLER], 1], JSON.stringify(out));
-  assert.deepEqual({ ...partyOf(path.join(good.home, '.j41', 'dispatcher'), 'hired', JOB), at: null }, { who: SELLER, name: NAME, amount: 2, at: null });
+  assert.deepEqual([out.ok, out.seller.id, out.seller.name, good.s.ordered.map((o) => o.to), good.s.broadcasts.length], [true, SELLER, NAME, [SELLER], 1], JSON.stringify(out));
+  assert.deepEqual({ ...partyOf(path.join(good.home, '.j41', 'dispatcher'), 'hired', JOB), at: null }, { who: SELLER, name: null, amount: 2, at: null });
 
   // Junction41 gives the thief for this name, in the list and with every job.
   for (const more of [['--pay'], []]) {
@@ -190,11 +196,11 @@ test('hire with a name: the Verus node says who that is, before there is a job',
   const unknown = await scene(t, { noted: null, names: {} });
   assert.deepEqual([(await unknown.run(named())).out.code, unknown.s.ordered], ['SELLER_NOT_FOUND', []], 'a name that nobody has');
 
-  // Nothing is paid now, but nobody else says whether this is a model at all, and Junction41 could read the order.
+  // Nothing is paid now, but who the seller is and what their key is, only the node says.
   const later = await scene(t, { noted: null, chainIsDown: true });
   assert.deepEqual([(await later.run(named('--pay'))).out.code, later.s.ordered], ['PAY_NOT_CHECKED', []]);
   const free = (await later.run(named())).out;
-  assert.deepEqual([free.ok, free.code, free.retryable, later.s.ordered], [false, 'LISTING_KIND_UNREAD', true, []]);
+  assert.deepEqual([free.ok, free.code, free.retryable, later.s.ordered], [false, 'PAY_NOT_CHECKED', true, []]);
 });
 
 test('hire: an order that gets the number of an earlier one from somebody else isn\'t paid', async (t) => {

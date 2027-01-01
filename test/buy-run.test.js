@@ -17,7 +17,6 @@ test('a hire that was killed, and then the same number again: one order, one pay
   await Promise.all(places.map((at) => t.test(at, async (tt) => {
     const { s, run } = await scene(tt);
     s.looks = true;
-    s.answers = ({ at: asked, send }) => asked === 'GET /v1/me/jobs' && (send(200, { data: s.ordered.length ? [{ ...s.job, serviceId: 'svc-1', description: s.ordered[0].description, jobHash: require('../src/hire-signature').jobHashOf(s.job.buyerVerusId, SELLER, s.ordered[0]), timestamps: { created: new Date().toISOString() } }] : [], meta: {} }), true);
     const args = [...HIRE, '--request-id', 'r-1'];
     const cut = await run(args, { at });
     assert.equal(cut.killed, true, 'it was killed there');
@@ -44,11 +43,14 @@ test('a number that nothing was ordered with yet changes nothing about the price
   assert.deepEqual([out.ok, out.code, s.ordered.length, unique(s)], [false, 'LISTING_PRICE', 0, 0]);
 });
 
-test('a fee that is higher in the order than it should be isn\'t paid either', async (t) => {
-  const { s, run } = await scene(t);
+test('a fee that is higher at Junction41 than it should be isn\'t paid either: not for a new order, and not for one from before', async (t) => {
+  const { s, run, orderedBefore } = await scene(t);
   s.job.payment.feeAmount = 0.10000001;
+  await orderedBefore('old');
+  const old = (await run([...HIRE, '--max-total', '2.1', '--request-id', 'old'])).out;
+  assert.deepEqual([old.code, old.ordered, old.jobId, s.ordered.length, unique(s)], ['OVER_MAX_TOTAL', true, JOB, 0, 0]);
   const { out } = await run([...HIRE, '--max-total', '2.1']);
-  assert.deepEqual([out.code, out.ordered, out.jobId, unique(s)], ['OVER_MAX_TOTAL', true, JOB, 0]);
+  assert.deepEqual([out.code, out.ordered, out.jobId, s.ordered.length, unique(s)], ['HIRE_VIEW_DIFFERS', true, JOB, 1, 0], 'the signed order says what the fee is');
 });
 
 test('data: above --max-total nothing is ordered, and an open order isn\'t gone on with', async (t) => {

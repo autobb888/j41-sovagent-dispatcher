@@ -3,6 +3,13 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -20,13 +27,14 @@
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
+    "requestId": "<number>",
     "terms": {
-     "form": null,
+     "form": "entry",
      "id": null,
-     "sha256": null,
+     "sha256": "<tx1>",
      "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
+     "complainMinutes": null,
+     "rework": null,
      "redoHours": null,
      "refundPercent": null,
      "refundHours": 72,
@@ -37,9 +45,6 @@
      "lines": [
       "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
       "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
       "If you can't agree, nobody decides. (Junction41's rule)",
       "Junction41's fee doesn't come back."
      ],
@@ -53,19 +58,12 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [],
    "reported": 0
@@ -76,18 +74,17 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder.",
+    "  Who reads it: No server of Junction41 can read this hire. If the other side uses the website, the page that opens it there comes from Junction41.",
+    "  In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
     "    If you can't agree, nobody decides. (Junction41's rule)",
     "    Junction41's fee doesn't come back.",
     "  Amount: 2 VRSCTEST",
@@ -102,16 +99,7 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [],
    "reported": 0
@@ -122,18 +110,17 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder.",
+    "  Who reads it: No server of Junction41 can read this hire. If the other side uses the website, the page that opens it there comes from Junction41.",
+    "  In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
     "    If you can't agree, nobody decides. (Junction41's rule)",
     "    Junction41's fee doesn't come back.",
     "  Amount: 2 VRSCTEST",
@@ -155,18 +142,17 @@
    "status": 1,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder.",
+    "  Who reads it: No server of Junction41 can read this hire. If the other side uses the website, the page that opens it there comes from Junction41.",
+    "  In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
     "    If you can't agree, nobody decides. (Junction41's rule)",
     "    Junction41's fee doesn't come back.",
     "  Amount: 2 VRSCTEST",
@@ -206,6 +192,13 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -223,13 +216,14 @@
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
+    "requestId": "<number>",
     "terms": {
-     "form": null,
+     "form": "entry",
      "id": null,
-     "sha256": null,
+     "sha256": "<tx1>",
      "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
+     "complainMinutes": null,
+     "rework": null,
      "redoHours": null,
      "refundPercent": null,
      "refundHours": 72,
@@ -240,9 +234,6 @@
      "lines": [
       "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
       "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
       "If you can't agree, nobody decides. (Junction41's rule)",
       "Junction41's fee doesn't come back."
      ],
@@ -250,10 +241,10 @@
     },
     "warning": null,
     "paid": true,
-    "txid": "<tx1>",
+    "txid": "<tx2>",
     "outputs": [
      {
-      "address": "<seller>",
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "amount": 2
      },
      {
@@ -265,24 +256,17 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -303,24 +287,24 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder.",
+    "  Who reads it: No server of Junction41 can read this hire. If the other side uses the website, the page that opens it there comes from Junction41.",
+    "  In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
     "    If you can't agree, nobody decides. (Junction41's rule)",
     "    Junction41's fee doesn't come back.",
     "  Amount: 2 VRSCTEST",
     "  Pay:    yes — dual output after create",
     "",
     "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Waiting for the seller to take it, two minutes at most …",
     "✅ Payment broadcast <tx1>… (2 outputs)",
     "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
     "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
@@ -330,21 +314,12 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -365,24 +340,24 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder.",
+    "  Who reads it: No server of Junction41 can read this hire. If the other side uses the website, the page that opens it there comes from Junction41.",
+    "  In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
     "    If you can't agree, nobody decides. (Junction41's rule)",
     "    Junction41's fee doesn't come back.",
     "  Amount: 2 VRSCTEST",
     "  Pay:    yes — dual output after create",
     "",
     "✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Waiting for the seller to take it, two minutes at most …",
     "✅ Payment broadcast <tx1>… (2 outputs)",
     "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
     "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
@@ -392,21 +367,12 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -427,25 +393,25 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder.",
+    "  Who reads it: No server of Junction41 can read this hire. If the other side uses the website, the page that opens it there comes from Junction41.",
+    "  In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.",
     "  [!] Warning: Owes 1 buyer a refund since 20 December",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
     "    If you can't agree, nobody decides. (Junction41's rule)",
     "    Junction41's fee doesn't come back.",
     "  Amount: 2 VRSCTEST",
     "  Pay:    yes — dual output after create",
     "",
     "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Waiting for the seller to take it, two minutes at most …",
     "✅ Payment broadcast <tx1>… (2 outputs)",
     "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
     "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
@@ -455,21 +421,12 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -489,6 +446,13 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -506,13 +470,14 @@
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
+    "requestId": "<number>",
     "terms": {
-     "form": null,
+     "form": "entry",
      "id": null,
-     "sha256": null,
+     "sha256": "<tx1>",
      "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
+     "complainMinutes": null,
+     "rework": null,
      "redoHours": null,
      "refundPercent": null,
      "refundHours": 72,
@@ -523,9 +488,6 @@
      "lines": [
       "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
       "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
       "If you can't agree, nobody decides. (Junction41's rule)",
       "Junction41's fee doesn't come back."
      ],
@@ -545,10 +507,10 @@
      }
     ],
     "paid": true,
-    "txid": "<tx1>",
+    "txid": "<tx2>",
     "outputs": [
      {
-      "address": "<seller>",
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "amount": 2
      },
      {
@@ -560,24 +522,17 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -598,25 +553,25 @@
    "status": 0,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder.",
+    "  Who reads it: No server of Junction41 can read this hire. If the other side uses the website, the page that opens it there comes from Junction41.",
+    "  In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.",
     "  Junction41 didn't say whether anything is noted about this seller.",
     "  What holds for this hire:",
     "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
     "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
     "    If you can't agree, nobody decides. (Junction41's rule)",
     "    Junction41's fee doesn't come back.",
     "  Amount: 2 VRSCTEST",
     "  Pay:    yes — dual output after create",
     "",
     "Broadcast dual payment of 2 to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
+    "   Waiting for the seller to take it, two minutes at most …",
     "✅ Payment broadcast <tx1>… (2 outputs)",
     "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
     "   A second pay in this block will be refused (PAY_PENDING) or rejected by the network.",
@@ -626,21 +581,12 @@
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -660,6 +606,13 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -677,13 +630,14 @@
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
+    "requestId": "<number>",
     "terms": {
-     "form": null,
+     "form": "entry",
      "id": null,
-     "sha256": null,
+     "sha256": "<tx1>",
      "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
+     "complainMinutes": null,
+     "rework": null,
      "redoHours": null,
      "refundPercent": null,
      "refundHours": 72,
@@ -694,9 +648,6 @@
      "lines": [
       "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
       "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
       "If you can't agree, nobody decides. (Junction41's rule)",
       "Junction41's fee doesn't come back."
      ],
@@ -706,10 +657,10 @@
     "warning": null,
     "warningUnknown": true,
     "paid": true,
-    "txid": "<tx1>",
+    "txid": "<tx2>",
     "outputs": [
      {
-      "address": "<seller>",
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "amount": 2
      },
      {
@@ -721,24 +672,17 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -758,6 +702,13 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -775,13 +726,14 @@
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
+    "requestId": "<number>",
     "terms": {
-     "form": null,
+     "form": "entry",
      "id": null,
-     "sha256": null,
+     "sha256": "<tx1>",
      "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
+     "complainMinutes": null,
+     "rework": null,
      "redoHours": null,
      "refundPercent": null,
      "refundHours": 72,
@@ -792,9 +744,6 @@
      "lines": [
       "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
       "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
       "If you can't agree, nobody decides. (Junction41's rule)",
       "Junction41's fee doesn't come back."
      ],
@@ -802,10 +751,10 @@
     },
     "warning": null,
     "paid": true,
-    "txid": "<tx1>",
+    "txid": "<tx2>",
     "outputs": [
      {
-      "address": "<seller>",
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "amount": 2
      },
      {
@@ -818,24 +767,17 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -869,19 +811,70 @@
  ],
  "hire: no amount": [
   {
-   "status": 1,
+   "status": 0,
    "out": {
-    "ok": false,
-    "code": "BAD_AMOUNT",
-    "message": "--amount must be a positive number",
-    "ordered": false,
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform@",
+     "kind": "model"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "requestId": "<number>",
+    "terms": {
+     "form": "entry",
+     "id": null,
+     "sha256": "<tx1>",
+     "edition": "2027-01-01",
+     "complainMinutes": null,
+     "rework": null,
+     "redoHours": null,
+     "refundPercent": null,
+     "refundHours": 72,
+     "judge": null,
+     "feeComesBack": "never",
+     "sellerSays": null,
+     "givesNothingBack": false,
+     "lines": [
+      "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+      "A refund is paid within 72 hours. (Junction41's rule)",
+      "If you can't agree, nobody decides. (Junction41's rule)",
+      "Junction41's fee doesn't come back."
+     ],
+     "warning": null
+    },
+    "warning": null,
+    "paid": false,
+    "txid": null,
+    "outputs": [],
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
-   "ordered": [],
+   "ordered": [
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
+   ],
    "paid": [],
    "reported": 0
   }
@@ -892,7 +885,7 @@
    "out": {
     "ok": false,
     "code": "LISTING_PRICE",
-    "message": "This session is 2.00000000. Pass --amount of at least that. A larger window can pay more, up to the 10x ceiling.",
+    "message": "This session is 2.00000000. Pass --amount of at least that. More can be paid in advance.",
     "ordered": false,
     "contractVersion": 1
    },
@@ -1070,250 +1063,54 @@
    "status": 1,
    "stdout": [
     "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
     ""
    ],
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "❌ What kind of listing this is couldn't be read from the Verus node: the chain source at <url>/… answered HTTP 503. Nothing was ordered. Try again in a minute."
+    "❌ What this seller says about sealed hires can't be read from the Verus node and Junction41 just now, so nothing was ordered. Try again in a minute (CHAIN_RPC_HTTP)."
    ],
    "ordered": [],
    "paid": [],
    "reported": 0
   }
  ],
- "hire: the node is behind, and still is at `pay`, and then isn't": [
-  {
-   "status": 0,
-   "stdout": [
-    "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
-    "",
-    "  Buyer:  buyer.agentplatform@ (agent-1)",
-    "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
-    "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
-    "  What holds for this hire:",
-    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
-    "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
-    "    If you can't agree, nobody decides. (Junction41's rule)",
-    "    Junction41's fee doesn't come back.",
-    "  Amount: 2 VRSCTEST",
-    "  Pay:    no — create only (seller waits for payment)",
-    "",
-    "Create this job for 2 with i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 without paying yet? (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
-    "   Pay later: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b [--yes]",
-    "   or from the website. Seller cannot start work until payment verifies.",
-    ""
-   ],
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
-   ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
-   "paid": [],
-   "reported": 0
-  },
+ "hire: the node is behind": [
   {
    "status": 1,
    "stdout": [
     "[J41] ✅ Authenticated",
-    ""
-   ],
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "❌ Whether this address is the seller's couldn't be checked: the Verus node is 100 blocks behind. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml."
-   ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
-   "paid": [],
-   "reported": 0
-  },
-  {
-   "status": 0,
-   "stdout": [
-    "[J41] ✅ Authenticated",
-    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
-    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
-    ""
-   ],
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
-   ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
-   "paid": [
-    [
-     {
-      "to": "<seller>",
-      "sats": 200000000
-     },
-     {
-      "to": "<fee>",
-      "sats": 10000000
-     },
-     {
-      "to": "<me>",
-      "sats": 689990000
-     }
-    ]
-   ],
-   "reported": 1
-  }
- ],
- "hire: the node is behind, and away at `pay`, and then isn't; the seller is paid at their identity": [
-  {
-   "status": 0,
-   "stdout": [
-    "[J41] ✅ Authenticated",
-    "  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.",
     "",
     "  Buyer:  buyer.agentplatform@ (agent-1)",
     "  Seller: i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993  kind=model",
     "  Service: svc-1  type=api-endpoint  listed=2 VRSCTEST",
-    "  Who reads it: Junction41 can read what goes through it, but not your calls to the seller's own address.",
-    "  What holds for this hire:",
-    "    Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
-    "    A refund is paid within 72 hours. (Junction41's rule)",
-    "    You can complain up to 24 hours after a delivery. (Junction41's rule)",
-    "    You can send the work back 3 times without paying more. (Junction41's rule)",
-    "    Time that the seller was away isn't added. (Junction41's rule)",
-    "    If you can't agree, nobody decides. (Junction41's rule)",
-    "    Junction41's fee doesn't come back.",
-    "  Amount: 2 VRSCTEST",
-    "  Pay:    no — create only (seller waits for payment)",
-    "",
-    "Create this job for 2 with i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993 without paying yet? (y/N) ✅ Job 1111111a-2222-4333-8444-55555555555b created (status=accepted)",
-    "   Pay later: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b [--yes]",
-    "   or from the website. Seller cannot start work until payment verifies.",
-    ""
-   ],
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
-   ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
-   "paid": [],
-   "reported": 0
-  },
-  {
-   "status": 1,
-   "stdout": [
-    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
     ""
    ],
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "❌ Whether this address is the seller's couldn't be checked: the chain source at <url>/… answered HTTP 503. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml."
+    "❌ What this seller says about sealed hires can't be read from the Verus node and Junction41 just now, so nothing was ordered. Try again in a minute (HEIGHT_MISMATCH)."
    ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
+   "ordered": [],
    "paid": [],
    "reported": 0
-  },
-  {
-   "status": 0,
-   "stdout": [
-    "[J41] ✅ Authenticated",
-    "Broadcast dual payment of 2.1 (2 to the seller, and a fee of 0.1) to shop.agentplatform.VRSCTEST@ (i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993)? This spends the buyer's wallet. (y/N) ✅ Payment broadcast <tx1>…",
-    "   The next payment from this wallet goes out once this one has arrived: a minute or two.",
-    ""
-   ],
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext"
-   ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
-   "paid": [
-    [
-     {
-      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-      "sats": 200000000
-     },
-     {
-      "to": "<fee>",
-      "sats": 10000000
-     },
-     {
-      "to": "<me>",
-      "sats": 689990000
-     }
-    ]
-   ],
-   "reported": 1
   }
  ],
  "hire: Junction41 says that somebody runs a seller whom nobody runs": [
   {
    "status": 1,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": false,
     "code": "PAY_NOT_CHECKED",
     "message": "Junction41 says that somebody runs this sovagent for its owner. The Verus node doesn't say so, or didn't answer, so whom to pay isn't sure. Nothing was ordered. Try again in a few minutes.",
@@ -1323,7 +1120,9 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [],
    "paid": [],
@@ -1394,12 +1193,32 @@
    "out": {
     "ok": false,
     "code": "SOVGUARD_NOT_HERE",
-    "message": "Data has SovGuard on only where its listing says so, so --sovguard isn't for it. Nothing was ordered.",
+    "message": "Junction41's SovGuard can't look into data, so --sovguard isn't for it. Nothing was ordered.",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
     "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: a model, of a seller without sealed hires": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "NOT_SEALED",
+    "message": "This seller can't be hired now. Every hire is sealed, and they take no sealed ones yet: they have to update their dispatcher and leave it running. Nothing was ordered.",
+    "ordered": false,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none"
    ],
    "ordered": [],
    "paid": [],
@@ -1426,20 +1245,94 @@
    "reported": 0
   }
  ],
+ "hire: work": [
+  {
+   "status": 0,
+   "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
+    "ok": true,
+    "code": "HIRED",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "status": "accepted",
+    "buyer": {
+     "agentId": "agent-1",
+     "identity": "buyer.agentplatform@",
+     "iAddress": "<buyer>"
+    },
+    "seller": {
+     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+     "name": "shop.agentplatform@",
+     "kind": "agent"
+    },
+    "serviceId": "svc-1",
+    "amount": 2,
+    "currency": "VRSCTEST",
+    "requestId": "<number>",
+    "terms": {
+     "form": "entry",
+     "id": null,
+     "sha256": "<tx1>",
+     "edition": "2027-01-01",
+     "complainMinutes": 1440,
+     "rework": 3,
+     "redoHours": null,
+     "refundPercent": null,
+     "refundHours": 72,
+     "judge": null,
+     "feeComesBack": "never",
+     "sellerSays": null,
+     "givesNothingBack": false,
+     "lines": [
+      "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
+      "A refund is paid within 72 hours. (Junction41's rule)",
+      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
+      "You can send the work back 3 times without paying more. (Junction41's rule)",
+      "Time that the seller was away isn't added. (Junction41's rule)",
+      "If you can't agree, nobody decides. (Junction41's rule)",
+      "Junction41's fee doesn't come back."
+     ],
+     "warning": null
+    },
+    "warning": null,
+    "paid": false,
+    "txid": null,
+    "outputs": [],
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
+   ],
+   "ordered": [
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:ed57ae4a5c22|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
+   ],
+   "paid": [],
+   "reported": 0
+  }
+ ],
  "hire: Junction41 calls work a model": [
   {
    "status": 1,
    "out": {
     "ok": false,
-    "code": "LISTING_KIND_DIFFERS",
-    "message": "Junction41 shows Chat as a model, and the seller's identity on the chain says something else. Nothing was ordered.",
+    "code": "SELLER_LISTING_KIND",
+    "message": "The chain has no listing with that name that is on and sells this, so nothing was ordered.",
     "ordered": false,
-    "retryable": false,
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [],
    "paid": [],
@@ -1451,15 +1344,16 @@
    "status": 1,
    "out": {
     "ok": false,
-    "code": "LISTING_KIND_DIFFERS",
-    "message": "Junction41 shows Chat as a model, and the seller's identity on the chain has no listing with that name. Nothing was ordered.",
+    "code": "SELLER_LISTING_KIND",
+    "message": "The chain has no listing with that name that is on and sells this, so nothing was ordered.",
     "ordered": false,
-    "retryable": false,
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [],
    "paid": [],
@@ -1492,7 +1386,7 @@
    "out": {
     "ok": false,
     "code": "SOVGUARD_NOT_HERE",
-    "message": "Work is always hired sealed, and there --sovguard does nothing. Say who checks what comes in to you with `j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.",
+    "message": "Every hire is sealed, and there --sovguard does nothing. Say who checks what comes in to you with `j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.",
     "ordered": false,
     "contractVersion": 1
    },
@@ -1509,6 +1403,13 @@
   {
    "status": 1,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": false,
     "code": "PAY_PENDING",
     "message": "The payment before this one (transaction eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee) has not arrived yet, and what it left in the wallet can't be spent before that. Nothing was paid now. Try again in a few minutes.",
@@ -1517,7 +1418,9 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [],
    "paid": [],
@@ -1528,6 +1431,13 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -1545,13 +1455,14 @@
     "serviceId": "svc-1",
     "amount": 2,
     "currency": "VRSCTEST",
+    "requestId": "<number>",
     "terms": {
-     "form": null,
+     "form": "entry",
      "id": null,
-     "sha256": null,
+     "sha256": "<tx1>",
      "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
+     "complainMinutes": null,
+     "rework": null,
      "redoHours": null,
      "refundPercent": null,
      "refundHours": 72,
@@ -1562,9 +1473,6 @@
      "lines": [
       "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
       "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
       "If you can't agree, nobody decides. (Junction41's rule)",
       "Junction41's fee doesn't come back."
      ],
@@ -1572,143 +1480,7 @@
     },
     "warning": null,
     "paid": true,
-    "txid": "<tx1>",
-    "outputs": [
-     {
-      "address": "<seller>",
-      "amount": 2
-     },
-     {
-      "address": "<fee>",
-      "amount": 0.1
-     }
-    ],
-    "contractVersion": 1
-   },
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
-   ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
-   "paid": [
-    [
-     {
-      "to": "<seller>",
-      "sats": 200000000
-     },
-     {
-      "to": "<fee>",
-      "sats": 10000000
-     },
-     {
-      "to": "<me>",
-      "sats": 689990000
-     }
-    ]
-   ],
-   "reported": 1
-  }
- ],
- "hire: above the limits, for a program": [
-  {
-   "status": 1,
-   "out": {
-    "ok": false,
-    "code": "SPEND_DENIED",
-    "message": "Amount 2000 (200000000000 sat) exceeds the hard per-tx cap of 100000000000 sats. No job was made.",
-    "ordered": false,
-    "retryable": false,
-    "contractVersion": 1
-   },
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
-   ],
-   "ordered": [],
-   "paid": [],
-   "reported": 0
-  }
- ],
- "hire: sending is switched off": [
-  {
-   "status": 1,
-   "out": {
-    "ok": false,
-    "code": "SPEND_DENIED",
-    "message": "Financial operations suspended (API outage). Clears automatically when the platform responds; if the daemon is not running, remove <home>/.j41/dispatcher/financial-suspended. No job was made.",
-    "ordered": false,
-    "retryable": true,
-    "contractVersion": 1
-   },
-   "stderr": [
-    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
-   ],
-   "ordered": [],
-   "paid": [],
-   "reported": 0
-  }
- ],
- "hire: Junction41 names somebody else's address": [
-  {
-   "status": 0,
-   "out": {
-    "ok": true,
-    "code": "HIRED",
-    "jobId": "1111111a-2222-4333-8444-55555555555b",
-    "status": "accepted",
-    "buyer": {
-     "agentId": "agent-1",
-     "identity": "buyer.agentplatform@",
-     "iAddress": "<buyer>"
-    },
-    "seller": {
-     "id": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "name": "shop.agentplatform.VRSCTEST@",
-     "kind": "model"
-    },
-    "serviceId": "svc-1",
-    "amount": 2,
-    "currency": "VRSCTEST",
-    "terms": {
-     "form": null,
-     "id": null,
-     "sha256": null,
-     "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
-     "redoHours": null,
-     "refundPercent": null,
-     "refundHours": 72,
-     "judge": null,
-     "feeComesBack": "never",
-     "sellerSays": null,
-     "givesNothingBack": false,
-     "lines": [
-      "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
-      "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
-      "If you can't agree, nobody decides. (Junction41's rule)",
-      "Junction41's fee doesn't come back."
-     ],
-     "warning": null
-    },
-    "warning": null,
-    "paid": true,
-    "txid": "<tx1>",
+    "txid": "<tx2>",
     "outputs": [
      {
       "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
@@ -1723,19 +1495,12 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<thief>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
@@ -1756,33 +1521,122 @@
    "reported": 1
   }
  ],
- "hire: a fee that is too high": [
+ "hire: above the limits, for a program": [
   {
    "status": 1,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": false,
-    "code": "HIRE_NOT_FINISHED",
-    "message": "Job 1111111a-2222-4333-8444-55555555555b is made, and then it broke off: Refusing to pay implausible/malformed platform fee (amount=50, job=2). Don't hire again. This pays it, or finds the payment if there is one: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
-    "ordered": true,
-    "jobId": "1111111a-2222-4333-8444-55555555555b",
-    "next": "j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
+    "code": "SPEND_DENIED",
+    "message": "Amount 2000 (200000000000 sat) exceeds the hard per-tx cap of 100000000000 sats. No job was made.",
+    "ordered": false,
+    "retryable": false,
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: sending is switched off": [
+  {
+   "status": 1,
+   "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
+    "ok": false,
+    "code": "SPEND_DENIED",
+    "message": "Financial operations suspended (API outage). Clears automatically when the platform responds; if the daemon is not running, remove <home>/.j41/dispatcher/financial-suspended. No job was made.",
+    "ordered": false,
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: Junction41 names somebody else's address": [
+  {
+   "status": 1,
+   "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
+    "ok": false,
+    "code": "HIRE_VIEW_DIFFERS",
+    "message": "What Junction41 shows of this hire isn't what stands in the order that you signed. Nothing is paid. Ask support (PayTo).",
+    "ordered": true,
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
+   ],
+   "paid": [],
+   "reported": 0
+  }
+ ],
+ "hire: a fee that is too high": [
+  {
+   "status": 1,
+   "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
+    "ok": false,
+    "code": "HIRE_VIEW_DIFFERS",
+    "message": "What Junction41 shows of this hire isn't what stands in the order that you signed. Nothing is paid. Ask support (Fee).",
+    "ordered": true,
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "requestId": "<number>",
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
+   ],
+   "ordered": [
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [],
    "reported": 0
@@ -1792,15 +1646,25 @@
   {
    "status": 1,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": false,
-    "code": "HIRE_NOT_MADE",
-    "message": "This seller takes no hires now. No job was made.",
+    "code": "HIRE_ORDER_NOT_TAKEN",
+    "message": "Junction41 didn't take the order, so there is no hire, and nothing is paid (SELLER_AWAY).",
     "ordered": false,
+    "why": "SELLER_AWAY",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [],
    "paid": [],
@@ -1830,29 +1694,26 @@
   {
    "status": 1,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": false,
     "code": "PAY_FAILED",
-    "message": "Job 1111111a-2222-4333-8444-55555555555b is created, but not paid: No UTXOs available — wallet is empty or all outputs are unconfirmed. Pay it with: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
-    "ordered": true,
-    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "message": "Insufficient funds: this payment takes 2.1001 VRSCTEST with the chain's fee, and its wallet has nothing that it can pay with. Nothing was ordered.",
+    "ordered": false,
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
-   "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
-   ],
+   "ordered": [],
    "paid": [],
    "reported": 0
   }
@@ -1861,33 +1722,34 @@
   {
    "status": 1,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": false,
     "code": "PAY_FAILED",
     "message": "Job 1111111a-2222-4333-8444-55555555555b is created, but not paid: missing inputs ... Pay it with: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b",
     "ordered": true,
     "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "requestId": "<number>",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -1907,34 +1769,35 @@
   {
    "status": 1,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": false,
     "code": "PAY_UNKNOWN",
     "message": "A payment for job 1111111a-2222-4333-8444-55555555555b may have gone out (transaction <tx1>): gone. Do not pay in another way. Run this again in a few minutes: j41-dispatcher pay agent-1 1111111a-2222-4333-8444-55555555555b. It sends this same transaction again if it has to, which cannot pay twice. If it never goes through, a new payment is possible from block 1070 on, in about 70 minutes.",
     "ordered": true,
     "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "requestId": "<number>",
     "txid": "<tx1>",
     "contractVersion": 1
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -1954,6 +1817,13 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off",
+     "theirs": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -1973,12 +1843,12 @@
     "currency": "VRSCTEST",
     "requestId": "r-1",
     "terms": {
-     "form": null,
+     "form": "entry",
      "id": null,
-     "sha256": null,
+     "sha256": "<tx1>",
      "edition": "2027-01-01",
-     "complainMinutes": 1440,
-     "rework": 3,
+     "complainMinutes": null,
+     "rework": null,
      "redoHours": null,
      "refundPercent": null,
      "refundHours": 72,
@@ -1989,9 +1859,6 @@
      "lines": [
       "Money back: the seller promises none. You get what you both agree on. (Junction41's rule)",
       "A refund is paid within 72 hours. (Junction41's rule)",
-      "You can complain up to 24 hours after a delivery. (Junction41's rule)",
-      "You can send the work back 3 times without paying more. (Junction41's rule)",
-      "Time that the seller was away isn't added. (Junction41's rule)",
       "If you can't agree, nobody decides. (Junction41's rule)",
       "Junction41's fee doesn't come back."
      ],
@@ -1999,10 +1866,10 @@
     },
     "warning": null,
     "paid": true,
-    "txid": "<tx1>",
+    "txid": "<tx2>",
     "outputs": [
      {
-      "address": "<seller>",
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "amount": 2
      },
      {
@@ -2014,24 +1881,17 @@
    },
    "stderr": [
     "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
-    "[J41] ✅ Authenticated"
+    "[J41] ✅ Authenticated",
+    "[Contract] key checks: chain source <url>/…, expects VRSCTEST, auth none",
+    "[Sealed hire] Made the key for your sealed hires: <home>/.j41/dispatcher/plain-master-key.json. It belongs into every copy of this folder."
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -2049,6 +1909,12 @@
   {
    "status": 0,
    "out": {
+    "sealed": true,
+    "sovguard": {
+     "toBuyer": null,
+     "toSeller": null,
+     "mine": "off"
+    },
     "ok": true,
     "code": "HIRED",
     "jobId": "1111111a-2222-4333-8444-55555555555b",
@@ -2079,21 +1945,12 @@
     "[J41] ✅ Authenticated"
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
    "paid": [
     [
      {
-      "to": "<seller>",
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
       "sats": 200000000
      },
      {
@@ -2113,7 +1970,7 @@
    "out": {
     "ok": false,
     "code": "REQUEST_ID_USED",
-    "message": "This --request-id was used for another order. Nothing was ordered.",
+    "message": "This --request-id was used for another order. Nothing was ordered. Take a new one for a new order.",
     "ordered": false,
     "requestId": "r-1",
     "contractVersion": 1
@@ -2123,17 +1980,71 @@
     "[J41] ✅ Authenticated"
    ],
    "ordered": [
-    {
-     "sellerVerusId": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
-     "description": "Hire via dispatcher (agent-1)",
-     "amount": 2,
-     "currency": "VRSCTEST",
-     "serviceId": "svc-1",
-     "paymentAddress": "<seller>",
-     "sovguardEnabled": false,
-     "signed": "J41-JOB|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Desc:Hire via dispatcher (agent-1)|Amt:2.0000 VRSCTEST|Fee:0.1000 VRSCTEST|Pay:prepay|SovGuard:no|Retain:none|Train:no|3rdParty:no|DelAttest:yes|Deadline:None|Ts:<time>|I request this job and agree to pay upfront before work begins."
-    }
+    "J41-JOB|v:3|From:<buyer>|To:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|Svc:Chat|Form:entry|Terms:1a25e94a01f8|HireNonce:<new>|DescCommit:<new>|Packet:<new>|Amt:2 VRSCTEST|Fee:0.1 VRSCTEST|Pay:prepay|PayTo:i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993|SG-ToBuyer:-|SG-ToSeller:-|JobSig:<new>|BuyerJobKey:<new>|Wrap:<new>|Data:Retain:none,Train:no,3rdParty:no,DelAttest:yes|Deadline:-|Ts:<new>|I request this job and agree to pay upfront before work begins."
    ],
+   "paid": [
+    [
+     {
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 2
+  }
+ ],
+ "pay: the node is behind, and then isn't": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_NOT_CHECKED",
+    "message": "Whether this address is the seller's couldn't be checked: the Verus node is 100 blocks behind. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  },
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "<seller>",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "warning": null,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
    "paid": [
     [
      {
@@ -2150,7 +2061,71 @@
      }
     ]
    ],
-   "reported": 2
+   "reported": 1
+  }
+ ],
+ "pay: the node is away, and then isn't; the seller is paid at their identity": [
+  {
+   "status": 1,
+   "out": {
+    "ok": false,
+    "code": "PAY_NOT_CHECKED",
+    "message": "How far the chain is couldn't be checked: the Verus node that this computer asks did not answer. Nothing was paid. Try again in a few minutes. If it stays like this, look at rpc_url under [chain] in config.toml.",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": null,
+    "retryable": true,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [],
+   "reported": 0
+  },
+  {
+   "status": 0,
+   "out": {
+    "ok": true,
+    "code": "PAID",
+    "jobId": "1111111a-2222-4333-8444-55555555555b",
+    "txid": "<tx1>",
+    "outputs": [
+     {
+      "address": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "amount": 2
+     },
+     {
+      "address": "<fee>",
+      "amount": 0.1
+     }
+    ],
+    "warning": null,
+    "contractVersion": 1
+   },
+   "stderr": [
+    "[J41] WARNING: Using insecure HTTP — credentials sent in cleartext",
+    "[J41] ✅ Authenticated"
+   ],
+   "ordered": [],
+   "paid": [
+    [
+     {
+      "to": "i47gahHaoEKP8YZcu2qPvGFtAGiC9AF993",
+      "sats": 200000000
+     },
+     {
+      "to": "<fee>",
+      "sats": 10000000
+     },
+     {
+      "to": "<me>",
+      "sats": 689990000
+     }
+    ]
+   ],
+   "reported": 1
   }
  ],
  "pay: for a program": [

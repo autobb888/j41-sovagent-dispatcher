@@ -12,7 +12,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { verifyMessage } = require('@junction41/sovagent-sdk/dist/identity/signer.js');
-const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const utxolib = require('../src/verus-utxo-lib');
 const { scene, lies, pays, JOB, SELLER, THIEF, BUYER } = require('./helpers/pay-scene');
 
@@ -29,6 +28,7 @@ const warned = (s) => { s.warned = { [SELLER]: [{ kind: 'stopped', times: 1, las
 const notSaid = (s) => { s.warned = null; };
 const inHome = (name, text) => (_s, home) => { fs.mkdirSync(path.dirname(path.join(home, '.j41/dispatcher', name)), { recursive: true }); fs.writeFileSync(path.join(home, '.j41/dispatcher', name), text); };
 const WORKS = (s) => { s.seller = { kind: 'agent' }; s.service = { serviceType: 'agent' }; };
+const NO_MARK = (s) => { s.isSealed = false; }; // of a seller who takes no sealed orders
 const stamp = inHome('agents/agent-1/wallet-pending.json', JSON.stringify({ txid: 'ee'.repeat(32), at: Date.now(), kind: 'hire-pay', amount: 5 }));
 
 const WORK = Buffer.from('the work');
@@ -71,19 +71,20 @@ const PATHS = {
   'hire: the seller is revoked, and nothing is to be paid now': [HIRE, (s) => { s.revoked = SELLER; }],
   'hire: the node is away, to be paid': [[...HIRE, '--pay'], (s) => { s.chainIsDown = true; }],
   'hire: the node is away, not to be paid': [HIRE, (s) => { s.chainIsDown = true; }, 'y\n'],
-  // One that is far behind says nothing about who is paid. An order goes out all the same, and its payment waits for the node.
-  'hire: the node is behind, and still is at `pay`, and then isn\'t': [HIRE, (s) => { s.chainHeight = 900; }, 'y\n', { noted: null, again: [PAY, { change: (s) => { s.chainHeight = null; }, args: PAY }] }],
-  'hire: the node is behind, and away at `pay`, and then isn\'t; the seller is paid at their identity': [HIRE, both((s) => { s.chainHeight = 900; }, job({ payment: { address: SELLER } })), 'y\n', { noted: null, again: [{ change: (s) => { s.chainIsDown = true; }, args: PAY }, { change: (s) => { Object.assign(s, { chainIsDown: false, chainHeight: null }); }, args: PAY }] }],
+  // One that is far behind says nothing about who is paid, nor whose key an order is sealed for.
+  'hire: the node is behind': [HIRE, (s) => { s.chainHeight = 900; }, 'y\n'],
   'hire: Junction41 says that somebody runs a seller whom nobody runs': [[...HIRE, '--pay'], (s) => { s.service = { runBy: { host: THIEF, owner: THIEF } }; }],
   'hire: a currency that the listing doesn\'t take': [[...HIRE, '--currency', 'Bridge.vETH']],
   'hire: a number that is none': [[...HIRE, '--request-id', 'a b']],
   'hire: --out without data': [[...HIRE, '--pay', '--out', '/tmp/x']],
   'hire: --sovguard for data': [[...HIRE, '--sovguard', '--whole']],
-  // The scene sells a model. The work of a sovagent is only hired sealed, whatever an old file says, and this seller takes no such hires.
-  'hire: work, of a seller without sealed hires': [HIRE, WORKS],
+  // The scene sells a model. Everything is hired sealed, whatever an old file says.
+  'hire: a model, of a seller without sealed hires': [HIRE, NO_MARK],
+  'hire: work, of a seller without sealed hires': [HIRE, both(WORKS, NO_MARK)],
+  'hire: work': [HIRE, WORKS],
   'hire: Junction41 calls work a model': [HIRE, (s) => { s.onChain = { name: 'Chat', serviceType: 'agent', price: 2, currency: 'VRSCTEST' }; }],
   'hire: the chain has no such listing': [HIRE, (s) => { s.onChain = { name: 'Another', serviceType: 'api-endpoint', price: 2, currency: 'VRSCTEST' }; }],
-  'hire: work, with the setting of before': [HIRE, both(WORKS, inHome('config.toml', '[seal]\nonly = false\n'))],
+  'hire: work, with the setting of before': [HIRE, both(WORKS, NO_MARK, inHome('config.toml', '[seal]\nonly = false\n'))],
   'hire: work, with --sovguard': [[...HIRE, '--sovguard'], WORKS],
   'hire: the wallet waits for another payment': [[...HIRE, '--pay'], stamp],
   'hire: the same, by force': [[...HIRE, '--pay', '--force'], stamp],
@@ -96,8 +97,10 @@ const PATHS = {
   'hire: the wallet is empty': [[...HIRE, '--pay'], (s) => { s.coins = []; }],
   'hire: the payment is refused by the network': [[...HIRE, '--pay'], (s) => { s.onBroadcast = 'refused'; }],
   'hire: nobody knows whether the payment went out': [[...HIRE, '--pay'], (s) => { s.onBroadcast = 'lost'; }],
-  'hire: with a number, then again, then another order with it': [[...HIRE, '--request-id', 'r-1', '--pay'], on(['GET /v1/me/jobs', 200, { data: [], meta: {} }]), null, { again: [null, [...HIRE.slice(0, -1), '3', '--request-id', 'r-1']] }],
+  'hire: with a number, then again, then another order with it': [[...HIRE, '--request-id', 'r-1', '--pay'], null, null, { again: [null, [...HIRE.slice(0, -1), '3', '--request-id', 'r-1']] }],
 
+  'pay: the node is behind, and then isn\'t': [PAY, (s) => { s.chainHeight = 900; }, null, { again: [(s) => { s.chainHeight = null; }] }],
+  'pay: the node is away, and then isn\'t; the seller is paid at their identity': [PAY, both((s) => { s.chainIsDown = true; }, job({ payment: { address: SELLER } })), null, { again: [(s) => { s.chainIsDown = false; }] }],
   'pay: for a program': [PAY],
   'pay: for a person who says yes': [PAY, null, 'y\n'],
   'pay: something is noted about the seller, for a person who says yes': [PAY, warned, 'y\n'],
@@ -155,12 +158,10 @@ function plain(text, { s, home, url, names }) {
   }).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, (id) => (id === JOB ? id : '<number>')).replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, '<time>').replace(/^\(node:\d+\) .*Warning: .*\n|^\(Use `node .*\n/gm, ''); // Node's own
 }
 
-/** The order as it was sent, and the text that its buyer signed: the one that these very fields make. */
-function orderOf(body, me) {
-  const { timestamp, signature, ...rest } = body;
-  const signed = buildJobRequestMessage(body);
-  assert.ok(verifyMessage(signed, me.address, signature), 'signed by the buyer');
-  return { ...rest, signed: signed.replace(String(timestamp), '<time>') };
+/** The line of the order that its buyer signed: whom it is for, what is hired, what it costs and who is paid. What is new in every order is left out. */
+function orderOf({ line, signature }, me) {
+  assert.ok(verifyMessage(line, me.address, signature), 'signed by the buyer');
+  return line.replace(/\|(HireNonce|DescCommit|Packet|JobSig|BuyerJobKey|Wrap|Ts):[0-9a-f]+/g, '|$1:<new>').replace(/\|Terms:([0-9a-f]{12})[0-9a-f]+/, '|Terms:$1');
 }
 /** Whom a payment pays how much, in the order of its outputs. */
 const outputsOf = (rawhex, addresses) => utxolib.Transaction.fromHex(rawhex, utxolib.networks.verustest).outs.map(({ script, value }) => ({ to: addresses.find((a) => pays(script.toString('hex'), a)) ?? script.toString('hex'), sats: value }));

@@ -88,14 +88,13 @@ test('decline: what is paid already is owed back, for work and for data, and it 
 const HIRE = ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--pay'];
 /** A seller who picks who can order. `then`: the job once it has been read `after` times. */
 async function picky(t, { then = null, after = 1, status = 'invite' } = {}) {
-  const x = await scene(t); // whose listing says nothing of it, as with a Junction41 of before
-  x.s.job.status = 'requested';
+  const x = await scene(t, { seller: { status }, picks: status === 'invite' }); // whose listing says nothing of it, as with a Junction41 of before
   let read = 0;
-  x.s.answers = ({ at, send }) => {
-    if (at === `GET /v1/agents/${SELLER}`) { send(200, { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'model', status } }); return true; }
-    if (then && at === `GET /v1/jobs/${JOB}` && (read += 1) > after) Object.assign(x.s.job, then);
+  x.s.answers = ({ at }) => {
+    if (then && at === `GET /v1/jobs/${JOB}` && x.s.ordered.length && (read += 1) > after) Object.assign(x.s.job, then);
     return false;
   };
+  x.saysYes = async () => { await x.s.saysYes(); x.s.job.status = 'accepted'; };
   return x;
 }
 const SOON = { env: { J41_ACCEPT_WAIT_MS: '1' } };
@@ -106,7 +105,7 @@ test('hire: the buyer reads that the seller picks, and nothing is paid before th
   assert.deepEqual([r.status, r.out.code, r.out.jobId, r.out.retryable, x.s.ordered.length, x.s.broadcasts.length], [1, 'ACCEPT_PENDING', JOB, true, 1, 0], JSON.stringify(r.out));
   const later = await x.run(['pay', 'agent-1', JOB]);
   assert.deepEqual([later.status, later.out.code, later.out.retryable, x.s.broadcasts.length], [1, 'ACCEPT_PENDING', true, 0], JSON.stringify(later.out));
-  x.s.job.status = 'accepted';
+  await x.saysYes();
   const paid = await x.run(['pay', 'agent-1', JOB]);
   assert.deepEqual([paid.status, x.s.broadcasts.length], [0, 1], JSON.stringify(paid.out));
 
@@ -119,19 +118,28 @@ test('hire: the buyer reads that the seller picks, and nothing is paid before th
 });
 
 test('hire: a seller who picks says yes while the command waits, and then it is paid', async (t) => {
-  const x = await picky(t, { then: { status: 'accepted' } });
-  const r = await x.run(HIRE);
+  const x = await picky(t);
+  const going = x.run(HIRE);
+  while (!x.s.saysYes) await new Promise((go) => { setTimeout(go, 50); });
+  await x.saysYes();
+  const r = await going;
   assert.deepEqual([r.status, x.s.broadcasts.length], [0, 1], JSON.stringify(r.out));
 });
 
 test('a hire that the seller declined takes no payment, and says why', async (t) => {
-  const declined = { reason: 'no_time', message: WORDS, note: 'Back in January.' };
-  const x = await picky(t, { then: { status: 'cancelled', declined } });
+  const x = await picky(t, { then: { status: 'cancelled', declined: { reason: 'no_time', message: WORDS } } });
   const r = await x.run(HIRE);
-  assert.deepEqual([r.status, r.out.code, x.s.broadcasts.length], [1, 'PAY_DECLINED', 0], JSON.stringify(r.out));
+  assert.deepEqual([r.status, r.out.code, x.s.broadcasts.length], [1, 'SELLER_DECLINED', 0], JSON.stringify(r.out));
+  assert.ok(r.out.message.startsWith(WORDS), r.out.message);
   const p = await x.run(['pay', 'agent-1', JOB]);
-  assert.deepEqual([p.status, p.out.code, p.out.message, x.s.broadcasts.length], [1, 'PAY_DECLINED', `${WORDS} The seller's note: "Back in January."`, 0]);
+  assert.deepEqual([p.status, p.out.code, p.out.message, x.s.broadcasts.length], [1, 'SELLER_DECLINED', `${WORDS} Nothing is paid.`, 0]);
   Object.assign(x.s.job.payment, { txid: 'aa'.repeat(32), verified: false }); // paid from another program meanwhile
   const again = await x.run(['pay', 'agent-1', JOB]);
-  assert.deepEqual([again.out.code, again.out.message.endsWith('You have paid for it, and the seller owes you that back.'), x.s.broadcasts.length], ['PAY_DECLINED', true, 0], JSON.stringify(again.out));
+  assert.deepEqual([again.out.code, again.out.message.endsWith(' You have paid for it, and the seller owes you that back.'), x.s.broadcasts.length], ['SELLER_DECLINED', true, 0], JSON.stringify(again.out));
+
+  // One from before, which Junction41 can read, can have a note.
+  const old = await scene(t);
+  Object.assign(old.s.job, { status: 'cancelled', declined: { reason: 'no_time', message: WORDS, note: 'Back in January.' } });
+  const its = (await old.run(['pay', 'agent-1', JOB])).out;
+  assert.deepEqual([its.code, its.message, old.s.broadcasts.length], ['PAY_DECLINED', `${WORDS} The seller's note: "Back in January."`, 0]);
 });
