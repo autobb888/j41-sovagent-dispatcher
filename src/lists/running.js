@@ -172,6 +172,8 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
       ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'declined', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null, ...untilOf(h) })),
     ],
     disputes: kept(() => each('the disputes', disputesOf)),
+    /** Computers that stopped before their time was over, in hires that are still open. */
+    gone: () => (state.sealedHires?.list() ?? []).filter((h) => h.gone),
     /** Orders that were taken and that nobody has paid: what was ordered from here, and what a computer here is kept for. */
     async unpaid() {
       const { items, notAsked } = await ordered();

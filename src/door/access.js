@@ -13,8 +13,8 @@ const AGAIN_MS = 30_000;
 const sentWith = (jobId) => ({ j41JobId: jobId });
 
 const notYet = (message, cause, laterMs) => callError('wrong_state', message, { cause, ...(laterMs && { retryAfter: Math.ceil(laterMs / 1000) }) });
-/** The seller hasn't sent the way in yet, or their program isn't at the relay now. */
-const WAITS = ['WAY_IN_NONE', 'WAY_IN_AWAY'];
+/** The seller hasn't sent the way in yet, their program isn't at the relay now, or the computer is gone before its time. */
+const NO_WAY_IN = ['WAY_IN_NONE', 'WAY_IN_AWAY', 'WAY_IN_GONE'];
 /** What is bought, as its owner reads it. */
 const workOrUse = (kind) => ({ compute: 'the use of a computer', model: 'the use of a model' }[kind] ?? 'work');
 
@@ -46,7 +46,7 @@ function modelWay({ apiKey, endpointUrl, models, expiresAt }) {
 async function accessOf({ tools, buyer, hire, me, job }) {
   if (hire.kind === 'computer') {
     const { command, host, port, user, fingerprint, keyFile, hostFile } = await buyer.wayIn(hire)
-      .catch((e) => { throw WAITS.includes(e.code) ? notYet(e.message, e.code, e.laterMs) : e; });
+      .catch((e) => { throw NO_WAY_IN.includes(e.code) ? notYet(e.message, e.code, e.laterMs) : e; });
     return { how: 'ssh', command, host, port, user, fingerprint, files: [keyFile, hostFile].map(({ name, text }) => ({ name, text })) };
   }
   if (hire.kind !== 'model') throw notYet('Nothing is rented in this purchase', 'WAY_IN_KIND');

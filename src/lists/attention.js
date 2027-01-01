@@ -23,6 +23,7 @@ const { createPacksStore } = require('../orders/packs-store');
 const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { NOT_REDONE, adviceFor } = require('../send-back');
 const { complainWith, dayOf } = require('../promised-work');
+const { goneForSeller } = require('../sealed-hires/gone');
 const { untrusted } = require('../untrusted');
 const { isPaymentHold, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
@@ -269,6 +270,13 @@ const unpaid = ({ items, notAsked }) => ({
   notAsked,
 });
 
+/** Computers that stopped before the time was over that somebody had paid for. */
+const goneComputers = (hires) => ({
+  items: hires.map((h) => item('computer', h.jobId, {
+    agentId: h.agentId, since: new Date(h.gone.at).toISOString(), until: h.gone.until, amount: h.amount == null ? null : String(h.amount), currency: h.currency, isMoney: true, who: h.buyer, ...goneForSeller(h),
+  })),
+});
+
 const byDate = (a, b) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
 const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMoney - a.isMoney) || byDate(a.until, b.until) || byDate(a.since, b.since) || (a.key < b.key ? -1 : 1);
 
@@ -276,7 +284,7 @@ const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMo
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder
  * @param {string} [o.agentsDir]
- * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>, unpaid: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
+ * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>, gone: () => object[], unpaid: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
  * @param {string} [o.whyNot] - why `running` is null
  * @param {(rows: object[], whoOf: (row: object) => string|null) => Promise<object[]>} o.addWarnings - what is noted about the other side of each (warning-mark.js)
  * @returns {Promise<{items: object[], next: null, notAsked: {what: string, why: string}[]}>}
@@ -288,6 +296,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const sources = [
     ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)], ['the Verus node', () => verusNode(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
+    ['computers that stopped too early', () => (running ? goneComputers(running.gone()) : null)],
     ['orders that nobody has paid', async () => (running ? unpaid(await running.unpaid()) : null)],
   ];
   for (const [what, look] of sources) {

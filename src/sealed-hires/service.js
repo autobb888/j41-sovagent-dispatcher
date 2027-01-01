@@ -28,8 +28,10 @@ const { readBy, standsAt } = require('./show');
 const { createSovguard, listingFor } = require('./sovguard');
 const otherSide = require('./other-side');
 const { createSaid } = require('./sovguard-said');
+const { OVER } = require('./steps');
 const { waitsForPay } = require('../hire-pay');
 const { jobPaymentReady } = require('../job-payment');
+const { reviewUntil } = require('../review-window');
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -188,12 +190,20 @@ function createSealedService({
   });
 
   /** What a person sees of one hire. No text, no key and no name of a file. */
+  /** A computer that stopped before its time was over, as long as its hire is open and no other one runs for it: { at, ends, until, isGuest } (gone.js). Else null. */
+  function goneOf(p, ref, job) {
+    if (job.serviceType !== 'gpu-rental' || OVER.has(job.status)) return null;
+    let kept;
+    try { kept = p.sealed.open(ref)?.kept(); } catch { return null; } // its keys are lost, and its row says so. One that another dispatcher has isn't here
+    const { at, ends } = kept?.computer?.gone ?? {};
+    return at ? { at, ends, until: reviewUntil(job), isGuest: Boolean(guestIn(agentDir(p.agentInfo.id))) } : null;
+  }
   function shown(p, { job, line, guard, isRunning, ...is }) {
     const sovguard = line && { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role: 'seller', line, guard }) };
     const timeOf = (s) => (s ? new Date(s * 1000).toISOString() : null);
     return {
       ...is, sealed: true, buyer: job.buyerVerusId ?? null, status: job.status ?? null, paid: jobPaymentReady(job), amount: job.amount ?? null, currency: job.currency ?? null,
-      orderedAt: timeOf(line?.ts), deadline: timeOf(line?.deadline), sovguard, stands: standsAt(is), readBy: readBy(sovguard),
+      orderedAt: timeOf(line?.ts), deadline: timeOf(line?.deadline), sovguard, stands: standsAt(is), readBy: readBy(sovguard), gone: goneOf(p, is.ref, job),
     };
   }
 

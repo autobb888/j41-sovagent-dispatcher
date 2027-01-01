@@ -6,6 +6,7 @@
 const { marked, untrusted, untrustedLines } = require('../untrusted');
 const { SENTENCES } = require('./errors');
 const { markOf } = require('../warning-mark');
+const { goneForSeller } = require('./gone');
 
 const STAGES = {
   taken: 'taken, not paid yet', queued: 'paid, waits for a free place', working: 'in work', over: 'over', failed: 'failed: no worker brought the work', lost: 'its keys are lost',
@@ -34,6 +35,12 @@ const standsAt = ({ stage, code }) => STAGES[stage] ?? (stage ? untrusted(stage,
 /** What SovGuard holds back in a hire, a message or a file, each with the command that a person needs. */
 const heldLines = (h) => (h.held ?? []).map(({ stored, kind, code }) => `      ${untrusted(code, 40)}: a ${kind === 'file' ? 'file' : 'message'} is held back. Read it and decide: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --message ${untrusted(stored, 64)}`);
 
+function goneLines(h) {
+  if (!h.gone) return [];
+  const { text, do: next } = goneForSeller(h);
+  return [`      HIRE_COMPUTER_GONE: ${text}`, ...(next ? [`      ${next}`] : [])];
+}
+
 /** One hire, as service.js gives it: a line, and what is wrong or waits for a person under it. */
 function hireLines(h) {
   const money = `${untrusted(h.amount ?? '?', 20)} ${untrusted(h.currency ?? '', 40)}`.trim();
@@ -43,6 +50,7 @@ function hireLines(h) {
     `  ${untrusted(h.jobId, 60)}  agent=${untrusted(h.agentId, 60)}  sealed  ${standsAt(h)}  ${money}${times.length ? `  ${times.join(', ')}` : ''}  (${readBy(h.sovguard)})`,
     ...(markOf(h.warning) ? [`      The buyer: ${markOf(h.warning)}`] : []),
     ...(h.code ? [`      ${h.code}: ${h.sentence}`] : []),
+    ...goneLines(h),
     ...(isHeld ? [`      Read it: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --agent ${untrusted(h.agentId, 60)}`] : []),
     ...heldLines(h),
     // Each command is a line of its own, to be copied. With another amount than the buyer wrote nobody can say yes.

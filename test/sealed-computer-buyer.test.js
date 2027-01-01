@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createComputerScene } = require('./helpers/sealed-computer-scene');
 const { createWayCli } = require('./helpers/sealed-way-cli');
-const { noteWayIn } = require('../src/sealed-hires/way-in');
+const { createWayIn, isGone, noteGone, noteWayIn } = require('../src/sealed-hires/way-in');
 
 const scene = (t, o, more) => createWayCli(t, () => createComputerScene(t, o), { kind: 'compute', ...more });
 const HOUR = 3_600_000;
@@ -104,6 +104,64 @@ test('the way in is for ssh and for nobody\'s eyes: the chat names the command t
   assert.deepEqual([files.code, /rental-access/.test(files.message), fs.existsSync(out)], ['ARTIFACTS_NONE_LEASE', true, false], JSON.stringify(files));
 });
 
+const atMinute = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+test('a computer that is gone before its time: the way in and the hire both say that it doesn\'t come back, and what its buyer can do, until when', async (t) => {
+  const x = await scene(t, { relay: true });
+  x.front = ({ at }) => (at.endsWith('/compute-edge/attach') ? { status: 409, code: 'COMPUTE_EDGE_NOT_OPEN' } : null);
+  const hired = await x.has();
+  const id = hired.job.id;
+  const access = (o) => x.run(['rental-access', 'one', id], o);
+  const until = atMinute(Date.parse(hired.job.deliveredAt) + 2 * HOUR);
+
+  // The seller's program isn't there, and nobody has heard anything yet: the words hold for a computer that runs, and for one that is gone.
+  const away = (await access()).out;
+  assert.deepEqual([away.code, away.retryable], ['WAY_IN_AWAY', true], JSON.stringify(away));
+  assert.match(away.message, /Ask again in a minute\. If the chat says that the computer is gone, it doesn't come back: ask for money back there, or open a dispute while the hire is open/);
+
+  await x.s.breaks(hired);
+  await x.goes(() => x.s.lines.some((line) => line.includes('HIRE_COMPUTER_GONE'))); // `wrote` would take the message out of the folder that the commands read
+  for (const [kind, can] of [['delivered', `or open a dispute until ${until} UTC (j41-dispatcher dispute one ${id} --reason "...")`], ['disputed', 'A dispute about this hire is open, and its seller can give money back there']]) {
+    if (kind === 'disputed') assert.equal((await x.run(['dispute', 'one', id, '--reason', 'It stopped.'])).out.ok, true);
+    assert.equal(hired.job.status, kind);
+    const gone = (await access()).out;
+    assert.deepEqual([gone.ok, gone.code, gone.retryable ?? false], [false, 'WAY_IN_GONE', false], JSON.stringify(gone));
+    for (const words of ['is gone before its time was over, and it doesn\'t come back', `write to its seller (j41-dispatcher job-chat one ${id} --message "...")`, can]) assert.ok(gone.message.includes(words), `${gone.message}\n${words}`);
+    assert.doesNotMatch(gone.message, /Ask again/);
+    for (const command of ['inspect', 'job-chat']) {
+      const { stdout } = await x.run([command, 'one', id], { typed: '' });
+      assert.ok(stdout.includes(gone.message), `${stdout}\n${gone.message}`);
+      assert.doesNotMatch(stdout, /is paid for|Nobody answers in the chat/);
+    }
+    assert.equal((await x.run(['inspect', 'one', id])).out.state.isComputerGone, true);
+  }
+  assert.equal(fs.existsSync(path.join(x.agentDir, 'computers')), false);
+});
+
+test('once another computer is there its way in counts, and while it is started nobody reads that there is none', async () => {
+  const hireOf = (kept) => ({ kind: 'computer', jobId: 'job-1', kept: () => kept, change: async (work) => work(kept) });
+  const kept = { wayIn: { no: 3, text: 'a' } };
+  const hire = hireOf(kept);
+  const is = (status, reworkCost) => isGone(hire, { status, reworkCost });
+  assert.deepEqual([is('delivered'), isGone(hireOf({}), { status: 'delivered' })], [false, false]);
+  for (const no of [7, 5]) await noteGone(hire, { no });
+  assert.equal(kept.goneNo, 7);
+  // Who sends it back and pays nothing for that gets no other one. Paid for, one is on its way.
+  assert.deepEqual([is('delivered'), is('disputed'), is('rework', 0), is('rework'), is('rework', 0.5), is('in_progress')], [true, true, true, true, false, false]);
+  const NOW = Date.parse('2027-01-01T08:00:00Z');
+  const asked = (job) => createWayIn({ orders: { view: async () => job }, reading: { catchUp: async () => null }, client: () => null, now: () => NOW })(hire).catch((e) => [e.code, e.laterMs > 0, e.message]);
+  assert.deepEqual((await asked({ status: 'rework', reworkCost: 0.5 })).slice(0, 2), ['WAY_IN_NONE', true], 'the old way in opens nothing any more');
+  // Junction41 ends the hire some time after its end: until then there is still somebody to write to, and no dispute any more.
+  for (const [at, can] of [['2027-01-01T08:01:00Z', ', or open a dispute until 2027-01-01 08:01 UTC.'], ['2027-01-01T07:59:00Z', '.']]) {
+    const [code, isLater, words] = await asked({ status: 'delivered', reviewWindowExpiresAt: at });
+    assert.deepEqual([code, isLater, words.slice(words.indexOf('write to its seller') + 19)], ['WAY_IN_GONE', false, can]);
+  }
+  await noteWayIn(hire, { no: 9, text: 'b' });
+  assert.equal(is('delivered'), false);
+  await noteGone(hire, { no: 7 }); // read again
+  assert.equal(is('delivered'), false);
+});
+
 test('a message that is read again after a newer one doesn\'t bring the way of before back', async () => {
   const kept = {};
   const hire = { change: async (work) => work(kept) };
@@ -131,7 +189,7 @@ test('until when the computer is there, and that nobody can send it back: what t
   const { job } = await x.has();
   const until = new Date(Date.parse(job.deliveredAt) + 2 * HOUR).toISOString();
   const said = await x.run(['job-chat', 'one', job.id], { typed: '' });
-  assert.match(said.stdout, new RegExp(`Until ${until.slice(0, 16).replace('T', ' ')} UTC the computer is yours, and you can open a dispute\\. After that the hire ends by itself`));
+  assert.match(said.stdout, new RegExp(`Until ${until.slice(0, 16).replace('T', ' ')} UTC the computer is paid for, and you can open a dispute\\. After that the hire ends by itself, and it is too late for a dispute`));
   assert.doesNotMatch(said.stdout, /send.?back|send the work|work was delivered/i);
   assert.match(said.stdout, /Nobody answers in the chat of a computer/);
   assert.equal((await x.run(['job-chat', 'one', job.id])).out.state.reviewUntil, until);

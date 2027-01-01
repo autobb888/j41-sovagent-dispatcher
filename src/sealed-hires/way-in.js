@@ -11,7 +11,9 @@ const { ed25519 } = require('@noble/curves/ed25519');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeFolder, replace } = require('../disk-files');
+const { reviewUntil } = require('../review-window');
 const { HireError } = require('./errors');
+const { goneForBuyer } = require('./gone');
 const { OVER } = require('./steps');
 
 const AGAIN_MS = 10_000;
@@ -31,24 +33,32 @@ const noteWayIn = (hire, { no, text }) => hire.change((kept) => {
   return !was ? 'first' : was.text === text ? null : 'other';
 });
 
+/** The seller's message that the computer is gone before its time (gone.js): a way in that came before it opens nothing any more. */
+const noteGone = (hire, { no }) => hire.change((kept) => { if (!(kept.goneNo >= no)) kept.goneNo = no; });
+const isNoneThere = ({ wayIn, goneNo = 0 }) => goneNo > (wayIn?.no ?? 0);
+/** Is it gone, and no other one on its way? In any other state of the hire the seller starts one: it was paid for anew. */
+const isGone = (hire, { status, reworkCost }) => isNoneThere(hire.kept()) && (status === 'delivered' || status === 'disputed' || (status === 'rework' && !(Number(reworkCost) > 0)));
+
 /**
  * @param {object} o
  * @param {object} o.orders - buyer-order.js
  * @param {object} o.reading - buyer-read.js
  * @param {() => object} o.client
+ * @param {() => number} [o.now]
  */
-function createWayIn({ orders, reading, client }) {
+function createWayIn({ orders, reading, client, now = Date.now }) {
   /**
    * The computer of this hire as it is reached now: what sshFiles of the SDK gives, and `isOther`: it is reached in another way than when somebody asked here before. Asked anew each
-   * time, because the relay gives another port whenever the seller's program connects.
+   * time, because the relay gives another port whenever the seller's program connects. `commands`: for a person, what they can write and complain with (gone.js).
    */
-  return async function wayIn(hire) {
+  return async function wayIn(hire, commands = {}) {
     if (hire.kind !== 'computer') throw new HireError('WAY_IN_KIND');
     const job = await orders.view(hire);
     if (OVER.has(job.status)) throw new HireError('WAY_IN_OVER');
     const stopped = await reading.catchUp(hire, job);
     const { wayIn: is, sshSeed } = hire.kept();
-    if (!is) throw stopped ? new HireError(stopped) : new HireError('WAY_IN_NONE', { laterMs: AGAIN_MS });
+    if (isGone(hire, job)) throw new HireError('WAY_IN_GONE', { sentence: goneForBuyer({ status: job.status, reviewUntil: reviewUntil(job) }, { ...commands, now: now() }) });
+    if (!is || isNoneThere(hire.kept())) throw stopped ? new HireError(stopped) : new HireError('WAY_IN_NONE', { laterMs: AGAIN_MS });
     const access = readAccess(is.text);
     const relay = access.at === 'relay' ? await client().getComputerRelay(hire.jobId) : undefined;
     if (relay === null) throw new HireError('WAY_IN_AWAY', { laterMs: AGAIN_MS });
@@ -65,4 +75,4 @@ function saveWayIn(folder, { keyFile, hostFile }) {
   return fs.realpathSync(folder);
 }
 
-module.exports = { computerOrder, createWayIn, noteWayIn, saveWayIn };
+module.exports = { computerOrder, createWayIn, isGone, noteGone, noteWayIn, saveWayIn };

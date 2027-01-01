@@ -19,14 +19,13 @@ const { givesTime } = require('../rental-end');
 const { rentalExtensionGrant } = require('../rental-job');
 const { partOf } = require('../work-payment-check');
 const { HireError, codeOf, sentenceOf } = require('./errors');
+const { goneText } = require('./gone');
 const { codeIn } = require('./rentals');
 const { OVER } = require('./steps');
 
 /** In these the buyer has the computer, or gets it. */
 const RUNS = new Set(['accepted', 'in_progress', 'rework']);
 const LATER_MS = 60_000;
-const inUtc = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
-const GONE = (ends) => `This computer is gone before its time was over: you had paid for it until ${inUtc(ends)}. Its machine stopped, and no other one is started by itself. You can ask for money back: write here, or open a dispute while the hire is still open.`;
 const BACK = 'All of it goes back to you once the seller says yes: it stands in their list of refunds, and you don\'t have to ask for it. If it doesn\'t come, write here';
 const PAID_LATE = (amount, currency) => `You paid ${amount} ${currency} for more time, and no time could be given for it, because there is no computer for this hire any more. No other one is started by itself. ${BACK}, or open a dispute while the hire is still open.`;
 const PAID_UNSEEN = (amount, currency) => `You paid ${amount} ${currency} for more time, and no time could be given for it: this program can't see that payment yet, and the computer was taken back at the end that it had. No other one is started by itself. Once the payment shows, all of it can go back to you: it stands in the seller's list of refunds, and you don't have to ask for it. If it doesn't come, write here, or open a dispute while the hire is still open.`;
@@ -187,10 +186,10 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
 
   /** It is gone, and its time isn't over. */
   async function tellGone(hire, ends) {
-    if (!hire.kept().computer.gone) await note(hire, { gone: { id: `gone-${hire.kept().round?.no ?? 0}`, ends, isTold: false } }); // the words stay the same, whenever they go out
+    if (!hire.kept().computer.gone) await note(hire, { gone: { id: `gone-${hire.kept().round?.no ?? 0}`, at: now(), ends, isTold: false } }); // the words stay the same, whenever they go out
     const { gone } = hire.kept().computer;
     if (gone.isTold) return;
-    await tellBuyer(hire, gone.id, GONE(gone.ends));
+    await tellBuyer(hire, gone.id, goneText(gone.ends));
     say(hire, `HIRE_COMPUTER_GONE: ${sentenceOf(new HireError('HIRE_COMPUTER_GONE'))}`);
     await note(hire, { gone: { ...gone, isTold: true } });
   }

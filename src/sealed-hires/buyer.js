@@ -101,7 +101,7 @@ function createBuyer(o) {
     ...does,
     openDispute: open,
     /** How a rented computer is reached now, with the files for `ssh` (way-in.js). */
-    wayIn: createWayIn({ orders, reading, client }),
+    wayIn: createWayIn({ orders, reading, client, now }),
     paying,
     sovguard: o.sovguard,
     /** The extension that was asked for with this number of the caller's, or null. */

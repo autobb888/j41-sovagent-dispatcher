@@ -85,6 +85,19 @@ test('a computer: what it costs and who can read it, then ordered and paid. Its 
   assert.equal((await access(x, p.id)).code, 'wrong_state');
 });
 
+test('a computer that is gone before its time: its program reads that it doesn\'t come back and what it can do, and isn\'t told to ask again', async (t) => {
+  const x = await open(t, createComputerScene, 'compute');
+  const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  const p = await x.goesTo(id, 'delivered');
+  assert.equal((await access(x, id)).status, 200);
+  await x.s.breaks({ job: x.job(p.jobId) });
+  await x.goes(() => x.s.lines.some((line) => line.includes('HIRE_COMPUTER_GONE')));
+  const { status, code, body } = await access(x, id);
+  assert.deepEqual([status, code, body.cause, body.retryAfter], [409, 'wrong_state', 'WAY_IN_GONE', undefined], JSON.stringify(body));
+  assert.match(body.error, /is gone before its time was over, and it doesn't come back\. You can ask for money back: write to its seller, or open a dispute until \d{4}-\d\d-\d\d \d\d:\d\d UTC\.?$/);
+  assert.deepEqual((await x.does(`GET /v1/harness/purchases/${id}`)).next, ['access', 'accept', 'dispute', 'messages']);
+});
+
 test('a computer whose time is over is accepted like all else, and work is accepted as before, with endNow or without', async (t) => {
   const x = await open(t, createComputerScene, 'compute');
   const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));

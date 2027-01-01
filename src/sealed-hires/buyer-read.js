@@ -12,10 +12,11 @@ const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { isRented, soldAs } = require('./kinds');
 const { partsOf } = require('./junction41');
+const { saysGone } = require('./gone');
 const { laterOf } = require('./later');
 const { HELD, heldSentence } = require('./look-at');
 const { OVER } = require('./steps');
-const { noteWayIn } = require('./way-in');
+const { isGone, noteGone, noteWayIn } = require('./way-in');
 
 const KEPT_ANSWERS = 20;
 
@@ -50,6 +51,7 @@ function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) 
         const is = await noteWayIn(hire, { no, text });
         if (is) say(hire, `the computer that you rent ${is === 'first' ? 'is there' : 'is reached in another way now'}. How to get in: j41-dispatcher rental-access ${me.id} ${hire.jobId}`);
       }
+      if (kind === 'chat' && hire.kind === 'computer' && saysGone(text)) await noteGone(hire, { no });
       if (kind === 'dispute_response') await hire.change((kept) => {
         kept.answers = [...(kept.answers ?? []).filter((a) => a.no !== no), { no, commit, head: headOf(text) }].slice(-KEPT_ANSWERS);
       });
@@ -175,7 +177,7 @@ function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) 
     const until = reviewUntil(job);
     const open = isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null;
     return {
-      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(hire.kind !== 'work' && { kind: soldAs(hire) }), ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
+      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(hire.kind !== 'work' && { kind: soldAs(hire) }), ...(until && { reviewUntil: until }), ...(hire.kind === 'computer' && isGone(hire, job) && { isComputerGone: true }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
       delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null), ...(has.code && laterOf(has)) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: !isAnswered ? null
         : open ? open

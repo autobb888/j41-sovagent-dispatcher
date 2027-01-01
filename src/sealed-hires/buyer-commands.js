@@ -10,6 +10,7 @@ const { whatCloses } = require('../hire-terms');
 const { complainWith, promisedLine } = require('../promised-work');
 const { reviewLine } = require('../review-window');
 const { HireError, sentenceOf, SENTENCES } = require('./errors');
+const { goneForBuyer } = require('./gone');
 const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
@@ -50,6 +51,9 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
   const result = (hire, code, more = {}) => ({ code, jobId: hire.jobId, sealed: true, ...more });
   const statusOf = async (hire) => (await buyer.view(hire)).status;
 
+  /** What a person can do about a computer that is gone. */
+  const commandsFor = (jobId) => ({ write: `j41-dispatcher job-chat ${agentId} ${jobId} --message "..."`, complain: complainWith(agentId, jobId) });
+
   /** What a person has to know of a hire before its words: what is wrong, and what waits for them. */
   function sayState(is) {
     say(`Who reads this hire: ${whoReads({ kind: is.kind, isSealed: true, sovguard: is.sovguard, runBy: is.runBy })}.`);
@@ -61,9 +65,10 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
     ].filter(Boolean);
     for (const line of new Set(lines)) say(`⚠️  ${line}`);
     if (is.dispute?.action && is.dispute.action !== 'pending') say(`${is.dispute.code ? 'What Junction41 shows as their answer' : 'The seller\'s answer to your dispute'}: ${{ refund: `${is.dispute.refundPercent} % of the money back`, rework: Number(is.dispute.reworkCost) > 0 ? `the work again for ${is.dispute.reworkCost} ${plain(is.dispute.currency)}` : 'the work again, for free', rejected: 'they reject it' }[is.dispute.action] ?? plain(is.dispute.action)}.`);
-    if (is.kind === 'compute' || is.kind === 'model') say('Nobody answers in the chat of a computer or a model.');
+    if (is.isComputerGone) say(`⚠️  ${goneForBuyer(is, { ...commandsFor(is.jobId), now: now() })}.`);
+    else if (is.kind === 'compute' || is.kind === 'model') say('Nobody answers in the chat of a computer or a model.');
     else if (is.status === 'delivered') say(`Nobody answers in the chat now, because the work was delivered. What you write is read once you send the work back: j41-dispatcher send-back ${agentId} ${is.jobId} --reason-file <file>`);
-    if (is.reviewUntil) say(reviewLine(is.reviewUntil, { isRental: is.kind === 'compute', now: now() }));
+    if (is.reviewUntil && !is.isComputerGone) say(reviewLine(is.reviewUntil, { isRental: is.kind === 'compute', now: now() }));
     if (is.disputeFrom !== undefined) say(promisedLine(is.disputeFrom, { complain: complainWith(agentId, is.jobId), now: now() }));
     for (const a of is.asks) {
       say(`The seller asks for ${plain(a.amount)} ${plain(a.currency)} more. ${a.code ? sentenceOf(new HireError(a.code)) : `Agree and pay: j41-dispatcher extend ${agentId} ${is.jobId} --request ${a.rowId}`}`
@@ -160,7 +165,7 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
     },
     /** The files for `ssh` in this folder, and the command that uses them. */
     async wayIn(hire, folder) {
-      const { command, host, port, user, fingerprint, keyFile, hostFile, isRelayed, isOther } = await buyer.wayIn(hire);
+      const { command, host, port, user, fingerprint, keyFile, hostFile, isRelayed, isOther } = await buyer.wayIn(hire, commandsFor(hire.jobId));
       const into = saveWayIn(folder, { keyFile, hostFile });
       if (isOther) say('The computer is reached in another way than when you asked before.');
       say(`   Get in:  cd '${into.replaceAll('\'', '\'\\\'\'')}' && ${command}`);

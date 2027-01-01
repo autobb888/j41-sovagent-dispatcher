@@ -34,7 +34,10 @@ const { createSupplyController, setRentalLeaseHooks } = require('../src/compute-
 const { loadActiveJobs } = require('../src/config');
 const { payUntil } = require('../src/hire-pay');
 const { isTimeAgreed } = require('../src/sealed-hires/asks');
+const { sealedLines } = require('../src/sealed-hires/show');
 const { loadDispatcherConfig } = require('../src/config-loader');
+const { createLists } = require('../src/lists');
+const { createRunning } = require('../src/lists/running');
 const { registerProvider } = require('../src/providers');
 const { HomeGpuProvider } = require('../src/providers/home-gpu');
 const { J41Client } = require('@junction41/sovagent-sdk');
@@ -161,6 +164,27 @@ test('a computer whose machine stops is taken down, and its hire says so. More t
   assert.deepEqual([(await s.wrote(hired)).length, s.docker.containers.length], [1, 1], s.lines.join('\n'));
   assert.match(s.lines.join('\n'), /HIRE_COMPUTER_GONE/);
 
+  // Its seller finds it in both lists as long as the hire is open, also after a new start.
+  const back = `j41-dispatcher respond-dispute ${hired.job.id} --agent gpu --action refund --refund-percent <1-100> --message <text>`;
+  const named = async () => {
+    const { items } = await createLists({ dir: dispatcherDir, running: createRunning({ state: s.program.state }), now: Date.now }).attention();
+    return [items.filter((i) => i.key === `computer:${hired.job.id}`), sealedLines(s.program.service.list()).join('\n')];
+  };
+  const isNamed = async (status) => {
+    const [[one, ...more], list] = await named();
+    assert.deepEqual([one?.do, one?.agentId, more.length, hired.job.status], [back, 'gpu', 0, status], s.lines.join('\n'));
+    assert.match(one.text, new RegExp(`^The computer that ${BUYER} rented from you stopped before its time was over\\. That was seen at \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC, and 1 hour and 59 minutes of what they had paid for were left\\. They were told`));
+    assert.ok(Math.abs(Date.parse(one.since) - Date.now()) < 60_000);
+    assert.ok(list.includes(one.text) && list.includes(back), list);
+    return one;
+  };
+  const before = await isNamed('delivered');
+  assert.equal(Date.parse(before.until), Date.parse(hired.job.deliveredAt) + 2 * HOUR);
+  assert.ok(before.text.includes(`which they can do until ${before.until.slice(0, 16).replace('T', ' ')} UTC`), before.text);
+  await s.restart();
+  await s.look(hired);
+  assert.equal((await isNamed('delivered')).text, before.text);
+
   s.paid(hired, late);
   const list = path.join(dispatcherDir, 'pending-refunds.json');
   fs.mkdirSync(list); // nothing can be written there, so the owner isn't told of a refund that waits
@@ -173,6 +197,20 @@ test('a computer whose machine stops is taken down, and its hire says so. More t
   assert.deepEqual(Object.entries(cli.loadPendingRefunds()).map(([key, { refundAmount, status, buyerAddress }]) => [key, refundAmount, status, buyerAddress]), [[`extra:${late.id}`, 1, 'pending_approval', BUYER]]);
   assert.equal(s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_LATE')).length, 1);
   assert.equal((await s.more(hired, 0.5, { isPaid: false })).status, 'rejected');
+
+  s.j41.dispute(hired.job.id, hired.job.buyer);
+  await s.program.poll();
+  assert.match((await isNamed('disputed')).text, /A dispute about it is open, and there you can give money back\.$/);
+  const guest = path.join(dispatcherDir, 'agents', 'gpu', 'guest.json');
+  fs.writeFileSync(guest, '{}'); // it is run here for somebody else
+  const [[its], said] = await named();
+  fs.rmSync(guest);
+  assert.deepEqual([its.do, said.includes(back)], [null, false]);
+  assert.match(its.text, /Only the owner of this sovagent can give money back/);
+  hired.job.status = 'resolved';
+  await s.program.poll();
+  const [items, lines] = await named();
+  assert.deepEqual([items, lines.includes('HIRE_COMPUTER_GONE')], [[], false]);
 });
 
 for (const word of ['expired', 'stranded', 'closed', 'unpaid']) {

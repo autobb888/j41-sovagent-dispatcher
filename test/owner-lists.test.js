@@ -11,6 +11,7 @@ const { createLists } = require('../src/lists');
 const { ask, attentionLines, runListCommand } = require('../src/lists/command');
 const { listRoutes } = require('../src/lists/routes');
 const { createRunning } = require('../src/lists/running');
+const { sealedLines } = require('../src/sealed-hires/show');
 const { createListScreens, countAttention } = require('../src/tui/list-screens');
 
 const TX = 'ab'.repeat(32);
@@ -119,7 +120,7 @@ test('refunds: files that are missing, empty or damaged', async (t) => {
 
 test('attention: money first, then what has a deadline, and what couldn\'t be looked at', async (t) => {
   const f = folder(t);
-  assert.deepEqual(await createLists({ dir: f.dir }).attention(), { items: [], next: null, notAsked: [{ what: 'hires that are held back', why: 'the dispatcher isn\'t running' }, { what: 'disputes', why: 'the dispatcher isn\'t running' }, { what: 'orders that nobody has paid', why: 'the dispatcher isn\'t running' }] });
+  assert.deepEqual(await createLists({ dir: f.dir }).attention(), { items: [], next: null, notAsked: [{ what: 'hires that are held back', why: 'the dispatcher isn\'t running' }, { what: 'disputes', why: 'the dispatcher isn\'t running' }, { what: 'computers that stopped too early', why: 'the dispatcher isn\'t running' }, { what: 'orders that nobody has paid', why: 'the dispatcher isn\'t running' }] });
 
   putRefunds(f);
   const bought = (no, more) => f.put(`purchases/pur_${no.repeat(32)}.json`, { v: 1, version: 1, id: `pur_${no.repeat(32)}`, kind: 'agent', seller: 'iSeller', sellerName: 'shop@', buyerAgent: 'agent-1', createdAt: '2026-12-26T10:00:00.000Z', updatedAt: '2026-12-26T10:00:00.000Z', offer: { total: '1.05', currency: 'VRSCTEST' }, ...more });
@@ -138,6 +139,7 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
       { jobId: jobNo(32), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_NOT_THERE', reason: 'the node doesn\'t show it' }, { jobId: jobNo(33), agentId: 'agent-1', paid: true, code: 'HIRE_PAYMENT_UNCHECKED', isData: true, reason: 'no answer' },
       { jobId: jobNo(34), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_NOT_THERE', part: { id: 'e', what: 'more', price: '0.5' }, reason: 'the node doesn\'t show it' }],
     disputes: async () => ({ items: [{ jobId: jobNo(40), agentId: 'agent-1', until: '2026-12-26T18:00:00.000Z' }], notAsked: [{ what: 'the disputes of agent-2', why: 'it is away' }] }),
+    gone: () => [],
     unpaid: async () => ({ items: [], notAsked: [] }),
   };
   const { items, notAsked } = await createLists({ dir: f.dir, running, warnings: { add: async (rows) => rows.map((r) => ({ ...r, warning: null })) }, now: () => NOW }).attention();
@@ -414,6 +416,26 @@ test('an order that was taken and that nobody has paid: its buyer reads what pay
   assert.match(attentionLines({ items, notAsked }).join('\n'), /kept for an order of iOther.*\[box\]  Until 2026-12-26 16:00/);
   await attention();
   assert.equal(asked.filter(([, status]) => status === 'accepted').length, 1, 'once a minute');
+});
+
+test('a computer that stopped before its time: how much was left is said in words, and whoever runs a sovagent for somebody else gets no command that only its owner can give', async (t) => {
+  const row = (no, gone, more) => ({ jobId: jobNo(no), agentId: 'box', buyer: 'iBuyer', status: 'delivered', amount: 0.5, currency: 'VRSCTEST', asks: [], gone: { at: NOW, until: null, isGuest: false, ...gone }, ...more });
+  const rows = [
+    row(1, { ends: NOW + 17 * 60_000 + 5_000 }), row(2, { ends: NOW + 61 * 60_000, isGuest: true }), row(3, { ends: NOW + 120 * 60_000 }, { buyer: null }), row(4, { ends: NOW + 30_000 }, { status: 'disputed' }), { ...row(5), gone: null },
+  ];
+  const running = createRunning({ now: () => NOW, book: () => ({ list: () => [], damaged: () => [] }), state: { agents: [], sealedHires: { list: () => rows, keptUnpaid: () => [] } }, sessionOf: async () => null });
+  const { items, notAsked } = await createLists({ dir: folder(t).dir, running, now: () => NOW }).attention();
+  assert.deepEqual(notAsked, []);
+  const back = (no) => `j41-dispatcher respond-dispute ${jobNo(no)} --agent box --action refund --refund-percent <1-100> --message <text>`;
+  assert.deepEqual(items.map((i) => [i.key, i.do, i.since]).sort(), [1, 2, 3, 4].map((no) => [`computer:${jobNo(no)}`, no === 2 ? null : back(no), new Date(NOW).toISOString()]));
+  const text = (no) => items.find((i) => i.id === jobNo(no)).text;
+  assert.deepEqual([1, 2, 3, 4].map((no) => / UTC, and (.*) of what they had paid for were left/.exec(text(no))[1]), ['17 minutes', '1 hour and 1 minute', '2 hours', '0 minutes']);
+  assert.match(text(1), /^The computer that iBuyer rented.*You can give money back once they have opened a dispute, which they can do while the hire is open\.$/);
+  assert.match(text(2), /Only the owner of this sovagent can give money back, in a dispute\.$/);
+  assert.match(text(3), /^The computer that a buyer rented/);
+  assert.match(text(4), /A dispute about it is open, and there you can give money back\.$/);
+  const lines = sealedLines(rows).join('\n');
+  for (const no of [1, 2, 3, 4]) assert.ok(lines.includes(text(no)) && lines.includes(back(no)) === (no !== 2), lines);
 });
 
 test('work that was promised after a complaint and is late: the seller is told what is noted, and whoever hired them can complain anew', async (t) => {
