@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+const { READS } = require('../../src/app-id'); // as cli.js signs in: a session that says something else is made anew
 const cli = require('../../src/cli.js');
 const { createContractStore } = require('../../src/access-contract-store');
 const { buyerWorld, ask } = require('./buyer-world');
@@ -24,7 +25,7 @@ async function wired(t, { data = false, rules = {}, world = {} } = {}) {
   let w = null;
   const server = await junction41(() => w, rules);
   t.after(() => server.close());
-  const client = new J41Client({ apiUrl: server.url, sessionToken: 'test-session', maxRetries: 1, timeout: rules.timeout || 30_000 });
+  const client = new J41Client({ reads: READS, apiUrl: server.url, sessionToken: 'test-session', maxRetries: 1, timeout: rules.timeout || 30_000 });
   const state = { agents: [AGENT], agentSessions: new Map([[AGENT.id, { agent: { client }, authedAt: Date.now() }]]) };
   let serveOpts = {};
   if (data) {

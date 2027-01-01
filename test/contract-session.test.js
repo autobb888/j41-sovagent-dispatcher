@@ -20,6 +20,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+const { READS } = require('../src/app-id'); // as cli.js signs in: a session that says something else is made anew
 const SP = require('../src/spend-policy');
 const { buyerView } = require('../src/harness-owner');
 const { createApprovals } = require('../src/harness-approvals');
@@ -384,7 +385,7 @@ async function listen(t, server) {
   t.after(() => { for (const s of socks) s.destroy(); server.close(); });
   return server.address().port;
 }
-const tls = (port) => new J41Client({ apiUrl: `https://127.0.0.1:${port}`, sessionToken: 'x', maxRetries: 1 });
+const tls = (port) => new J41Client({ reads: READS, apiUrl: `https://127.0.0.1:${port}`, sessionToken: 'x', maxRetries: 1 });
 const OWN = [
   ['signing in fails', async (w) => { w.state.agentSessions.set(AGENT.id, { agent: { get client() { throw Object.assign(new Error('back off'), { code: 'AUTH_BACKOFF' }); } }, authedAt: Date.now() }); }],
   ['nothing listens', async (w) => {
@@ -392,7 +393,7 @@ const OWN = [
     await new Promise((r) => s.listen(0, '127.0.0.1', r));
     const { port } = s.address();
     await new Promise((r) => s.close(r));
-    session(w, new J41Client({ apiUrl: `http://127.0.0.1:${port}`, sessionToken: 'x', maxRetries: 1 }));
+    session(w, new J41Client({ reads: READS, apiUrl: `http://127.0.0.1:${port}`, sessionToken: 'x', maxRetries: 1 }));
   }],
   ['ERR_SSL_WRONG_VERSION_NUMBER: a plain HTTP port spoken to over TLS', async (w, t) => session(w, tls(await listen(t, http.createServer((q, s) => s.end()))))],
   ['the connection is cut during the TLS handshake', async (w, t) => session(w, tls(await listen(t, net.createServer((s) => { s.once('data', () => s.destroy()); }))))],
@@ -414,7 +415,7 @@ test('a plain HTTP port spoken to over TLS has another code in each OpenSSL, and
 
 test('ruling 10: a connection reset after the request was written may have reached the seller: counted', async (t) => {
   const port = await listen(t, net.createServer((s) => { let n = 0; s.on('data', (b) => { n += b.length; if (n > 200) s.resetAndDestroy(); }); }));
-  const { before, after } = await failing(t, true, (w) => session(w, new J41Client({ apiUrl: `http://127.0.0.1:${port}`, sessionToken: 'x', maxRetries: 1 })));
+  const { before, after } = await failing(t, true, (w) => session(w, new J41Client({ reads: READS, apiUrl: `http://127.0.0.1:${port}`, sessionToken: 'x', maxRetries: 1 })));
   assert.equal(after.unreceipted, before.unreceipted + 1);
   assert.equal(after.measure.errors, before.measure.errors + 1);
   assert.equal(after.hour.failed, before.hour.failed + 1);

@@ -20,6 +20,7 @@ os.homedir = () => TEST_HOME;
 fs.mkdirSync(path.join(TEST_HOME, '.j41', 'dispatcher'), { recursive: true });
 
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+const { READS } = require('../src/app-id'); // as cli.js signs in: a session that says something else is made anew
 const SP = require('../src/spend-policy');
 const cli = require('../src/cli.js');
 const { buyerWorld, ask, UPSTREAM_TEXT } = require('./helpers/buyer-world');
@@ -34,7 +35,7 @@ const chat = (content = 'hi there') => ({ path: '/v1/chat/completions', body: JS
 
 /** A dispatcher state whose agent is signed in with a real SDK client of `url`. */
 function signedIn(url) {
-  const client = new J41Client({ apiUrl: url, sessionToken: 'test-session', maxRetries: 1 });
+  const client = new J41Client({ reads: READS, apiUrl: url, sessionToken: 'test-session', maxRetries: 1 });
   return { agents: [AGENT], agentSessions: new Map([[AGENT.id, { agent: { client }, authedAt: Date.now() }]]) };
 }
 
@@ -208,7 +209,7 @@ test('N3: a real server with an expired certificate: the query is not sent', asy
   t.after(() => tls.close());
   const w = await active(t, { data: true });
   await w.engine.queryContract(w.localId, RED);
-  const bad = new J41Client({ apiUrl: `https://localhost:${tls.address().port}`, sessionToken: 'test-session', maxRetries: 1 });
+  const bad = new J41Client({ reads: READS, apiUrl: `https://localhost:${tls.address().port}`, sessionToken: 'test-session', maxRetries: 1 });
   w.state.agentSessions.set(AGENT.id, { agent: { client: bad }, authedAt: Date.now() });
   await assert.rejects(w.engine.queryContract(w.localId, RED), (e) => ['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT'].includes(e.cause && e.cause.code));
   assert.equal(asked, 0);

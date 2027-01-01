@@ -11,6 +11,7 @@ process.env.NODE_ENV = 'test';
 os.homedir = () => home;
 
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
+const { READS } = require('../../src/app-id'); // as cli.js signs in: a session that says something else is made anew
 const cli = require('../../src/cli.js');
 const { createBuyerEngine } = require('../../src/access-contract-buyer');
 const { createContractStore } = require('../../src/access-contract-store');
@@ -19,7 +20,7 @@ const { plainKeystore } = require('./seller-world');
 const AGENT = { id: 'agent-b', iAddress: 'iBuyer', wif: 'unused' };
 const RED = { where: [{ field: 'color', op: 'eq', value: 'red' }], q: '', offset: 0 };
 (async () => {
-  const client = new J41Client({ apiUrl: url, sessionToken: 'test-session', maxRetries: 1 });
+  const client = new J41Client({ reads: READS, apiUrl: url, sessionToken: 'test-session', maxRetries: 1 });
   const state = { agents: [AGENT], agentSessions: new Map([[AGENT.id, { agent: { client }, authedAt: Date.now() }]]) };
   const store = createContractStore(dir, { keystore: plainKeystore });
   store.start(); // its 10-second flush, as in the dispatcher
