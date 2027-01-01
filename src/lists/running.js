@@ -5,7 +5,7 @@
  * and the next one goes on from there.
  */
 const { unwrapDispute } = require('../dispute-sweep');
-const { payUntil, waitsForPay } = require('../hire-pay');
+const { payUntil, paymentSeen, waitsForPay } = require('../hire-pay');
 const { readPages } = require('../job-pages');
 const { isLate, promisedIn } = require('../promised-work');
 const { listHeldHires } = require('../held-hires');
@@ -144,11 +144,11 @@ function createRunning({ state, sessionOf, book = () => null, hiresNow = async (
   const orderOf = ({ id: jobId, ...job }, more) => ({
     jobId, serviceType: job.serviceType ?? null, amount: job.amount, currency: job.currency ?? null, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, since: job.timestamps?.accepted ?? null, until: payUntil(job, now()), ...more,
   });
-  /** What this sovagent ordered, its seller has taken and nobody has paid. What the owner's programs order the local door pays. */
+  /** What this sovagent ordered, its seller has taken and nobody has paid. What the owner's programs order the local door pays. One whose payment is on its way, or fits two orders, isn't paid again: `pay` refuses it too. */
   async function unpaidOf(id) {
     const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
     const { jobs } = await allOf(id, { role: 'buyer', status: 'accepted' });
-    return { found: jobs.filter((job) => waitsForPay(job) && !programs.has(job.id)).map((job) => orderOf(job, { is: 'ordered', agentId: id })), notAsked: [] };
+    return { found: jobs.filter((job) => waitsForPay(job) && !paymentSeen(job, `hire:${job.id}`) && !programs.has(job.id)).map((job) => orderOf(job, { is: 'ordered', agentId: id })), notAsked: [] };
   }
 
   /** Asks for each sovagent, some at a time. One that can't be asked hides no other. */

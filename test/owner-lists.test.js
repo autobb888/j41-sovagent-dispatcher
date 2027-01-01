@@ -470,6 +470,8 @@ test('an order that was taken and that nobody has paid: its buyer reads what pay
     job(1, { payment: { txid: null, verified: false, payBy: LATER } }), job(2, { serviceType: 'agent' }), job(3, { payment: { payBy: OVER }, serviceType: 'api-endpoint' }), job(4, { serviceType: 'dataset', sale: sale('sealed', LATER) }),
     // Nothing waits for its buyer here: a payment is under way, only the fee was paid (`pay` takes no second one), it is free, the seller hasn't made it ready, it is on, or a program of the owner's ordered it and the local door pays.
     job(5, { payment: { txid: TX } }), job(6, { amount: 0 }), job(7, { serviceType: 'dataset', sale: sale('hired', null) }), job(8, { status: 'in_progress' }), job(9), job(10, { payment: { txid: null, platformFeeTxid: TX } }),
+    // And two more: its payment waits for a block, and one that fits two orders counts for none yet.
+    job(11, { paymentsSeen: [{ leg: `hire:${jobNo(11)}`, txid: TX, side: 'labour' }] }), job(12, { paymentAmbiguities: [{ txid: TX, reason: 'ambiguous', legs: [`hire:${jobNo(12)}`, `hire:${jobNo(30)}`] }] }),
   ];
   const asked = [];
   const running = createRunning({
