@@ -206,16 +206,17 @@ test('a place that stays taken and a seller who stays away end in a sentence aft
 
 test('the file for ssh: whole paths, nothing of ssh\'s own in them, and no shared connection where its name would be too long', () => {
   const files = {
-    command: 'ssh -F none -o IdentityFile=j41-12345678.key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=j41-12345678-aa.known_hosts -p 22 renter@192.0.2.1',
+    command: 'ssh -F none -o IdentityFile=j41-12345678.key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=j41-12345678-aa.known_hosts -o ServerAliveInterval=60 -p 22 renter@192.0.2.1',
     keyFile: { name: 'j41-12345678.key' }, hostFile: { name: 'j41-12345678-aa.known_hosts' }, host: '192.0.2.1', port: 22, user: 'renter',
   };
   const direct = sshConfig({ files, folder: '/my 100% files', ask: [], shareIn: '/s' });
   assert.equal(direct.command, 'ssh -F \'/my 100% files/config\' j41-12345678');
   assert.deepEqual(direct.text.split('\n').slice(1, -1), ['Host j41-12345678', '  User renter', '  IdentityFile "/my 100%% files/j41-12345678.key"', '  StrictHostKeyChecking yes',
-    '  UserKnownHostsFile "/my 100%% files/j41-12345678-aa.known_hosts"', '  HostName 192.0.2.1', '  Port 22']);
+    '  UserKnownHostsFile "/my 100%% files/j41-12345678-aa.known_hosts"', '  ServerAliveInterval 60', '  HostName 192.0.2.1', '  Port 22']);
   const relayed = sshConfig({ files, folder: '/f', ask: ['node', 'it\'s 5%', '--connect'], shareIn: '/s' });
-  assert.ok(relayed.text.includes('  ProxyCommand \'node\' \'it\'\\\'\'s 5%%\' \'--connect\'\n  ServerAliveInterval 60\n  ControlMaster auto\n  ControlPath "/s/j41-12345678"\n  ControlPersist no\n'), relayed.text);
+  assert.ok(relayed.text.includes('  ProxyCommand \'node\' \'it\'\\\'\'s 5%%\' \'--connect\'\n  ControlMaster auto\n  ControlPath "/s/j41-12345678"\n  ControlPersist no\n'), relayed.text);
   assert.doesNotMatch(relayed.text, /HostName|Port 22/);
+  assert.equal(relayed.text.match(/ServerAliveInterval 60/g).length, 1, 'the relay closes a line on which nothing goes, and ssh takes the first of two');
   assert.equal(relayed.shareIn, '/s');
   const long = sshConfig({ files, folder: '/f', ask: ['node'], shareIn: `/${'s'.repeat(90)}` });
   assert.deepEqual([long.shareIn, /Control/.test(long.text)], [null, false]);

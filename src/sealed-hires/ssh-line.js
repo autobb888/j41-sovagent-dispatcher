@@ -50,8 +50,6 @@ function sshConfig({ files, folder, ask, shareIn }) {
     `User ${user}`,
     ...[...command.matchAll(/ -o (\w+)=(\S+)/g)].map(([, what, value]) => `${what} ${isHere.has(value) ? `"${forSsh(path.join(folder, value))}"` : value}`),
     ...(ask.length ? [`ProxyCommand ${forSsh(ask.map(shell).join(' '))}`] : [`HostName ${host}`, `Port ${port}`]),
-    // Something that works for long without a word isn't idle: the relay closes a line on which nothing goes for half an hour.
-    ...(ask.length ? ['ServerAliveInterval 60'] : []),
     ...(share ? ['ControlMaster auto', `ControlPath "${forSsh(share)}"`, 'ControlPersist no'] : []),
   ];
   const file = path.join(folder, CONFIG);
