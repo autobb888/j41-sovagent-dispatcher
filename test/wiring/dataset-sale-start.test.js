@@ -603,6 +603,13 @@ for (const [what, { kind, ...service }] of Object.entries(SOLD)) {
       assert.deepEqual([isHeld(dark), dark.calls.includes('acceptJob the job')], [[], false], `${how}, the node doesn't answer`);
       assert.equal(said.filter((line) => /nobody knows just now whether its orders are all sealed/.test(line)).length, 1, 'said once');
 
+      // That Junction41 says that all work is sealed lets work of before go on. Of everything else the mark alone counts.
+      const before = order();
+      const marked = seller([before], true, true);
+      await comes(marked, before);
+      fs.rmSync(path.join(DISPATCHER, 'readable-hires.json'), { force: true });
+      assert.deepEqual([isHeld(marked).length, isTaken(marked, before)], what === 'work' ? [0, true] : [1, false], `${how}, from before`);
+
       // What it has of sealed hires can't be read here, so nobody asks the chain for it either.
       const broken = order();
       const torn = seller([broken], false, false);
