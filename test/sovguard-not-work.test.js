@@ -8,6 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { OFF, OURS, guardOfHire } = require('../src/sealed-hires/sovguard-choice');
 const { createSovguard, listingFor } = require('../src/sealed-hires/sovguard');
+const { says: listingsSay } = require('../src/sealed-hires/published');
 const { sovguardOn } = require('../src/access-contract-terms');
 const { readOnChainServices } = require('../src/onchain-listing');
 const { createSealedCommands } = require('../src/sealed-hires/commands');
@@ -49,6 +50,7 @@ test('data is sold by a seller who has Junction41\'s for their work: it gets no 
     await complains(s, o);
   }
   assert.deepEqual([g.asked, g.bodies], [[], []]);
+  assert.deepEqual((({ sovguard, isListingOther }) => [sovguard, isListingOther])(s.program.service.announced()[0]), ['j41', false], 'and nobody is told that the listing says something else: no work is listed');
 });
 
 test('a listing of data that says yes to SovGuard gives its seller none for their work either', async (t) => {
@@ -61,6 +63,17 @@ test('a listing of data that says yes to SovGuard gives its seller none for thei
     Object.assign(identity.contentmultimap, listingFor({ identity }, kind).additions);
     assert.deepEqual(says(), [[WORK.name, isOn], [LISTING.name, true]], kind);
   }
+  const yes = { ...LISTING, sovguard: true };
+  assert.deepEqual([[], [yes], [WORK, yes], [{ ...WORK, sovguard: true }, LISTING]].map(listingsSay), ['none', 'no', 'no', 'yes'], 'what the setup goes by');
+});
+
+test('whose work asks for Junction41\'s buys data: nobody tells them that nobody checks what the seller sends, because there it can\'t', async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const { asBuyer } = createSovguard({
+    agentId: 'a', network: 'verustest', dir: process.env.HOME, settings: settings(null), said: { bought: () => null }, published: { accountWord: async () => null, sovguard: async () => 'j41' },
+  });
+  const isSaid = async (o) => (await asBuyer(o)).isListedOnly;
+  assert.deepEqual([await isSaid(), await isSaid({ isNeverRead: true })], [true, false]);
 });
 
 test('a seller of data with a SovGuard of their own: it reads what the buyer writes', async (t) => {
