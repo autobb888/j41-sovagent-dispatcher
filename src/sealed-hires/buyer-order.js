@@ -16,13 +16,20 @@ const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
 const { TYPES, createKindsThere } = require('./kinds');
-const { paysPrice, satsOf } = require('./order-check');
+const { asksFor, paysPrice, satsOf } = require('./order-check');
 const { takesNoneOfOurs } = require('./other-side');
 const { computerOrder } = require('./way-in');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
 const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
+/** The price on the chain is another one than this order has: with that price, where there is a clear one. */
+function otherPrice(kind, listing, { amount, currency }) {
+  const asked = asksFor(kind, listing, currency);
+  const sentence = kind === 'computer' ? `On the chain this computer costs ${asked} ${currency} for its time, and exactly that is paid. You offer ${amount}. Nothing was ordered`
+    : `On the chain this listing costs ${asked} ${currency}, and you offer ${amount}. Nothing was ordered`;
+  return new HireError(kind === 'computer' ? 'SELLER_PRICE_TIME' : 'SELLER_PRICE', asked === null ? {} : { sentence });
+}
 
 /**
  * Is this what the buyer signed? Who, how much, the address, the terms. `isToPay`: money follows, so the amount and the fee have to be
@@ -203,10 +210,10 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const listing = await says.listing(wish.service);
     if (guard.kind === 'j41' && takesNoneOfOurs(listing.entry)) throw new HireError('SELLER_TAKES_NO_SOVGUARD');
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
-    if (!paysPrice(its, listing, wish)) throw new HireError(its === 'computer' ? 'SELLER_PRICE_TIME' : 'SELLER_PRICE'); // a dataset's stands in the seller's catalog
+    if (!paysPrice(its, listing, wish)) throw otherPrice(its, listing, wish); // a dataset's stands in the seller's catalog
     const makeIt = () => make(requestId, wish, says, { listing, guard, entered: entered?.kind ?? null, sale });
     return {
-      isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
+      isSealed: true, isAgain: false, listing: { form: listing.form, service: wish.service, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
       isListedOnly,
       isFirstByAccount: guard.kind === 'j41' && !entered && !sealed.list().some((h) => h.role === 'buyer'),

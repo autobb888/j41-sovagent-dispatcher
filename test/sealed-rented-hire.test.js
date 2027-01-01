@@ -140,6 +140,7 @@ test('what it costs: a computer exactly the price of its time and a model at lea
   computer.listing = { ...computer.listing, price: 0.2 };
   const { out } = await hire(computer, ['--pay']);
   assert.equal(out.code, 'SELLER_PRICE_TIME', JSON.stringify(out));
+  assert.match(out.message, /On the chain this computer costs 0\.5 VRSCTEST for its time, and exactly that is paid\. You offer 0\.2\. Nothing was ordered/);
   assert.equal(computer.s.j41.jobs.size, 1);
 
   const model = await world(t, 'model');
