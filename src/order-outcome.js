@@ -85,7 +85,7 @@ function otherOrder(at) {
 
 /** The code and the words for a hire that broke off without a code of its own. */
 function brokeOff(at, why, buyerId) {
-  const reason = untrusted(why, 300).replace(/\.$/, '');
+  const reason = untrusted(why, 500).replace(/\.$/, '');
   if (at.ordered === true) {
     const next = `j41-dispatcher pay ${buyerId} ${at.jobId}`;
     return { code: 'HIRE_NOT_FINISHED', next, message: `Job ${at.jobId} is made, and then it broke off: ${reason}. Don't hire again. This pays it, or finds the payment if there is one: ${next}` };

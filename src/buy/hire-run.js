@@ -15,7 +15,7 @@ const { ownChain, payeeOf, keepSeller, shownIdentity } = require('../seller-addr
 const { createRequests, orderOnce } = require('../hire-requests');
 const { spellAnswers } = require('../job-id');
 const { changeLines, changesOf, factsFor, nameOnChain, offerChanged } = require('../order-facts');
-const { saidOf } = require('../own-fault');
+const { isFormOver, saidOf } = require('../own-fault');
 const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
 const { readBefore, whyOtherTerms } = require('../terms-shown');
@@ -595,9 +595,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     if (e.name === 'HireError' || e.name === 'SealedHireError') {
       fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(e.why ? { why: e.why } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined ? { retryable: true } : {}) });
     }
-    const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(e.message || '');
+    const why = saidOf(e);
+    if (isFormOver(e)) fail(e.code, why);
+    const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(why);
     if (m) fail(m[1], m[2]);
-    const { code, message, ...more } = brokeOff(at, e.message, buyerAgentId);
+    const { code, message, ...more } = brokeOff(at, why, buyerAgentId);
     return fail(code, message, more);
   }
 }
