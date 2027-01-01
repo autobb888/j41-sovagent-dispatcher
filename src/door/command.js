@@ -4,6 +4,7 @@ const { controlCall } = require('../control-client');
 const { untrusted, untrustedLines } = require('../untrusted');
 const { SAME_OWNER, ownerWords } = require('../helpers/errors');
 const { marked } = require('../warning-mark');
+const { workOrUse } = require('./access');
 
 const u = (v, max = 80) => untrusted(v == null ? '-' : String(v), max);
 const WORDS = {
@@ -15,7 +16,7 @@ function lineOf(p) {
   const words = ownerWords(p);
   const why = p.reason ? `, ${u(p.reason)}${p.cause ? ` (${u(p.cause)}${words ? `: ${words}` : ''})` : ''}` : '';
   const is = p.state === 'working' && p.notHereSince ? 'delivered, and not here yet' : WORDS[p.state] ?? u(p.state);
-  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.datasetId ? `${u(p.kind)} ${u(p.datasetId)}` : 'work'} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${is}${why}`, p.warning)}`;
+  return `${p.id}  ${u(p.harness.name || p.harness.id)}  ${p.datasetId ? `${u(p.kind)} ${u(p.datasetId)}` : workOrUse(p.kind)} from ${u(p.sellerName || p.seller)}  ${u(p.total)} ${u(p.currency ?? '')}  ${marked(`${is}${why}`, p.warning)}`;
 }
 
 const REVIEW = { waiting: 'waits for your yes: j41-dispatcher approvals', sending: 'isn\'t with Junction41 yet, and is sent again by itself', sent: 'is with Junction41', refused: 'you said no', not_possible: 'wasn\'t taken, and there can\'t be one any more' };

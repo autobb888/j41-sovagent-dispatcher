@@ -43,6 +43,7 @@ const { DATASET_ID_RE } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
 const { soldModes, modeSold, soldText, notSoldCode, saysNotSold, modeNotSold } = require('./contract-modes');
 const { idOf: reviewIdOf, isReview } = require('./door/reviews');
+const { workOrUse } = require('./door/access');
 const { readersOfPurchase } = require('./door/terms');
 const { doorNumber, doorTime } = require('./junction41-rules');
 const { changeLines } = require('./order-facts');
@@ -943,7 +944,7 @@ const ruleWords = (rule, currency, u = String) => `yes with --add-rule: ${rule.d
 const namedIn = (e) => [e.asked?.seller ?? e.seller?.id ?? e.seller, ...(e.runBy ? [e.runBy.host, e.runBy.owner] : [])];
 /** A purchase of the local door as it is shown now. `noted`: account → its warning, or undefined where Junction41 didn't say. */
 const withWarnings = (e, noted) => ({ ...e, warning: nowOr(e.warning, noted, e.asked.seller), ...(e.runBy && { runBy: runByWith(e.runBy, noted) }) });
-const thingOf = ({ kind, datasetId }, rows, u) => (kind === 'skill' ? `a skill (${u(datasetId)})` : kind === 'data' ? `data (${u(datasetId)}${rows == null ? '' : `, ${u(rows)} rows`})` : 'work');
+const thingOf = ({ kind, datasetId }, rows, u) => (kind === 'skill' ? `a skill (${u(datasetId)})` : kind === 'data' ? `data (${u(datasetId)}${rows == null ? '' : `, ${u(rows)} rows`})` : workOrUse(kind));
 /** One purchase of the local door in the list: what it costs, from whom, who can read it, and what the program wants done. The entry is escaped for a page, and a terminal shows text as it was written. */
 function purchaseLines(e, shown) {
   const u = (v, max) => shown(v == null ? v : unescapeText(v), max);

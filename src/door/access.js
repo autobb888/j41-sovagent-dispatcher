@@ -15,6 +15,8 @@ const sentWith = (jobId) => ({ j41JobId: jobId });
 const notYet = (message, cause, laterMs) => callError('wrong_state', message, { cause, ...(laterMs && { retryAfter: Math.ceil(laterMs / 1000) }) });
 /** The seller hasn't sent the way in yet, or their program isn't at the relay now. */
 const WAITS = ['WAY_IN_NONE', 'WAY_IN_AWAY'];
+/** What is bought, as its owner reads it. */
+const workOrUse = (kind) => ({ compute: 'the use of a computer', model: 'the use of a model' }[kind] ?? 'work');
 
 /**
  * @param {object} o
@@ -36,4 +38,4 @@ async function accessOf({ tools, buyer, hire, me, job }) {
   return { how: 'api', baseUrl: endpointUrl, models, send: sentWith(hire.jobId), ...(expiresAt && { expiresAt }), files: [{ name: 'model.key', text: apiKey }] };
 }
 
-module.exports = { RENTED, accessOf, isRented };
+module.exports = { RENTED, accessOf, isRented, workOrUse };

@@ -106,7 +106,7 @@ function registerBuyerCommands(program, d) {
     }
     process.exit(); // a session or an open question may still hold it
   };
-  const buyer = program.command('buyer').description('A VerusID that only buys, for programs of yours (docs/local-door.md)');
+  const buyer = program.command('buyer').description('A VerusID that only buys, for programs of yours: https://docs.junction41.io/dispatcher/local-door');
   buyer.command('add <name>')
     .description('Make one: a key, a name, an address for pocket money, and a token for a program. It has no profile and sells nothing. Run it again to go on where it stopped, or to name the VerusID that can take it back')
     .option('--owner <VerusID>', 'Your own VerusID, a name or an i-address. It signs with a phone or at a computer, and can then revoke and recover this one')

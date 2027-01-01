@@ -25234,7 +25234,7 @@ program
   .command('harness [action] [args...]')
   .description('Harnesses that buy through this dispatcher — actions: add <name> | list (default) | rotate <id> | revoke <id>. '
     + 'A harness token reaches /v1/harness/* on the control server only. A harness that can read ~/.j41 (your files) is the owner: '
-    + 'run it as another user or in a sandbox without ~/.j41 (docs/local-door.md).')
+    + 'run it as another user or in a sandbox without ~/.j41: https://docs.junction41.io/dispatcher/local-door')
   .option('--callback <url>', 'add: where events are POSTed (loopback, or https off this machine; pinned to the address it resolves to now)')
   .option('--alias <names>', 'add: model alias names this harness uses, comma-separated')
   .option('--as <agent-id>', 'add: the agent this harness buys as (its wallet pays); needed when this dispatcher runs several')

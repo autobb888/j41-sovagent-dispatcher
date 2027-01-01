@@ -68,6 +68,31 @@ test('a computer: what it costs and who can read it, then ordered and paid. Its 
   assert.equal((await access(x, p.id)).code, 'wrong_state');
 });
 
+test('a computer whose seller\'s program was started just now: again in a minute, and with the same key it is bought then', async (t) => {
+  const x = await open(t, createComputerScene, 'compute');
+  const { programs } = x.s.j41;
+  const says = programs.get(SELLER);
+  programs.set(SELLER, ['hire-1']);
+  const early = await x.buy('a');
+  assert.deepEqual([early.status, early.code, early.body.cause, (await x.does('GET /v1/harness/purchases')).length], [503, 'seller_busy', 'SELLER_PROGRAM_TOO_OLD', 0], JSON.stringify(early.body));
+  programs.set(SELLER, says);
+  const made = await x.does('POST /v1/harness/purchases', x.wish('a'));
+  assert.deepEqual([made.state, made.cause], ['placed', null], JSON.stringify(made));
+});
+
+test('the owner reads what is bought: the use of a computer or of a model, and no work', async (t) => {
+  const { runApprovalsCommand } = require('../src/harness-approvals');
+  const { runPurchasesCommand } = require('../src/door/command');
+  for (const [make, kind, words] of [[createComputerScene, 'compute', 'the use of a computer'], [createModelScene, 'model', 'the use of a model']]) {
+    const x = await open(t, make, kind);
+    x.rules([]);
+    const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+    const list = async (command) => { const out = []; await command('list', [], {}, { log: (l) => out.push(l) }, { port: x.at.port, token: x.at.token }); return out.join('\n'); };
+    assert.match(await list(runApprovalsCommand), new RegExp(`wants to buy ${words} from`));
+    assert.match(await list(runPurchasesCommand), new RegExp(`${id} .*  ${words} from`));
+  }
+});
+
 test('a model: paid in advance with as much as the program says, and called at its seller\'s address with a key that stands in its file alone', async (t) => {
   const x = await open(t, createModelScene, 'model');
   const made = await x.does('POST /v1/harness/purchases', x.wish('a', { amount: '1.5', text: 'For my shop.' }));
