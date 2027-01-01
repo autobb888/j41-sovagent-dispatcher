@@ -11,7 +11,7 @@
 
 const { acceptPriceGate } = require('./listing-price');
 const { untrusted } = require('./untrusted.js');
-const { isPaymentHold, wordsOf } = require('./work-payment-check');
+const { isPaymentHold, isTaken, wordsOf } = require('./work-payment-check');
 const { strandedKey, hireLegId } = require('./stranded-refunds.js');
 const { isSealedSale } = require('./job-payment.js');
 const { NOT_REDONE, adviceFor, isClosedWith } = require('./send-back');
@@ -235,7 +235,7 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
       state.emitEvent('job.held', { jobId, agentId: entry.agentId, stage, code, reason, paid: isPaid, serviceId: entry.serviceId, amount: entry.amount });
     }
   }
-  const dueAgain = isPaid && now - entry.lastWarnAt >= PAID_REWARN_MS;
+  const dueAgain = isPaid && !isTaken(entry) && now - entry.lastWarnAt >= PAID_REWARN_MS;
   if (first || changed || dueAgain) {
     entry.lastWarnAt = now;
     entry.warnings += 1;
@@ -268,8 +268,8 @@ function noteHeldHire(state, { jobId, agentId, gate, job, paid, stage = 'accept'
     } else if (isSignatureHold(entry) || entry.isRefused) {
       const sum = untrusted(`${entry.amount ?? '?'}${entry.currency ? ' ' + entry.currency : ''}`, 60);
       if (isPaymentHold(entry)) {
-        log.error(`[HIRE] job ${short} for ${entry.agentId}: ${entry.part ? `${wordsOf(entry.part)} hasn't begun` : 'nothing is started for it'} (${sum}). ${reason}. ${entry.isData ? '' : `To begin without the payment: j41-dispatcher ctl held-start --job ${jobId}   `}` +
-          `To give the money back: j41-dispatcher ctl held-refund --job ${jobId}`);
+        log.error(`[HIRE] job ${short} for ${entry.agentId}: ${entry.part ? `${wordsOf(entry.part)} hasn't begun` : 'nothing is started for it'} (${sum}). ${reason}. ${entry.isData ? '' : `To begin ${isTaken(entry) ? 'it' : 'without the payment'}: j41-dispatcher ctl held-start --job ${jobId}   `}` +
+          (isTaken(entry) ? '' : `To give the money back: j41-dispatcher ctl held-refund --job ${jobId}`));
       } else if (stage === 'start') {
         log.error(`[HIRE] job ${short} for ${entry.agentId} is paid, and nothing is started for it: ${reason}. If this lasts, the buyer can dispute the job, ` +
           `and you can give the ${sum} back: j41-dispatcher respond-dispute ${jobId} --agent ${entry.agentId} --action refund --refund-percent 100 --message "..."`);

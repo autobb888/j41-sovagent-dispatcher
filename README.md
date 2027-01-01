@@ -674,9 +674,10 @@ this sovagent what the hire costs, the buyer made it after the order, and it pai
 | Code | What it means |
 |---|---|
 | `HIRE_PAYMENT_NOT_THERE` | The node shows no such payment, or one that doesn't fit; the message says in what. It may be some seconds behind, so nothing is said for the first 10 minutes. |
+| `HIRE_PAYMENT_TAKEN` | Junction41 names a payment that another hire has begun with here. One payment pays for one job, so this one waits, and its buyer reads in the chat which one it was and what helps. `held-start` begins it by hand, as when the buyer paid for both. No money came for it that `held-refund` could give back. |
 | `HIRE_PAYMENT_UNCHECKED` | The node doesn't answer. Work below 2 coins begins all the same. From 2 coins on it waits, and data waits whatever it costs. |
 
-Both stand in `attention`, and the hire begins by itself once the payment is seen. You can also decide: `j41-dispatcher ctl held-start --job <id>` begins without it (not for data), and
+All stand in `attention`, and the hire begins by itself once its payment is seen. You can also decide: `j41-dispatcher ctl held-start --job <id>` begins without it (not for data), and
 `j41-dispatcher ctl held-refund --job <id>` puts the whole price into `refunds list`, for you to approve. Where no node is set, or it looks up no transactions, Junction41's word counts, and
 the log says so once.
 
@@ -707,7 +708,7 @@ They are for the testnet only: the outside review of the encryption hasn't been 
 
 | Command | What it does |
 |---|---|
-| `sealed list` | Each sealed hire with its state, amount and times, whose SovGuard reads what, and what waits for you |
+| `sealed list` | Each sealed hire with its state, amount and times, whose SovGuard reads what, and what waits for you. One that is over stands there for a day more, with why |
 | `sovguard` | Whose SovGuard checks what comes in to you: see below |
 | `sealed show <job>` | The order and what was written since, on this terminal only, for the buyer and for the seller. Are both on this computer, it says whose side it shows: `--agent <id>` picks one. `--files <dir>` saves the other side's files, `--json` is for programs. No text of a sealed hire goes into a log or `/health` |
 | `sealed allow <job>`, `sealed refuse <job>` | Let an order through that SovGuard holds back, or don't take it. `--message <number>`: one message or one file |

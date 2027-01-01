@@ -13,7 +13,7 @@ const { heldSentence } = require('./look-at');
 const { saveFiles, savedLines } = require('./save-files');
 const { whoReads } = require('../who-can-read');
 const { markOrNotSaid, NOBODY_ASKED, warningFields } = require('../warning-mark');
-const { announcedLines, heldLines, plain, sealedLines } = require('./show');
+const { announcedLines, heldLines, overLines, plain, sealedLines } = require('./show');
 const { entryWords, orderWords } = require('./plain-words');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
@@ -135,7 +135,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
         for (const line of announcedLines(said.announced)) out(line);
         out('');
         const lines = sealedLines(hires);
-        for (const line of lines.length ? lines : ['No sealed hires.']) out(line);
+        for (const line of [...(lines.length ? lines : ['No sealed hires.']), ...overLines(hires)]) out(line);
         showBought();
         return;
       }

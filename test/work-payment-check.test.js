@@ -167,6 +167,22 @@ test('Junction41 doesn\'t say whether another hire has this payment on record: t
   assert.deepEqual(await w.start(), { ok: true });
 });
 
+test('a payment that another hire has begun with here: the owner hears of it at once, and the buyer which one it was, if that is theirs', async () => {
+  const { keepParty } = require('../src/job-parties');
+  for (const [who, named] of [[BUYER, true], [SELLER, false], [null, false]]) {
+    const first = scene({ price: 1 });
+    assert.deepEqual(await first.start(), { ok: true });
+    if (who) keepParty(first.dir, 'taken', first.job.id, { who });
+    first.other = first.job.id;
+    Object.assign(first, { job: { ...first.job, id: `${first.job.id}-next` } });
+    const no = await first.start();
+    assert.deepEqual([no.ok, no.code, no.isQuiet], [false, 'HIRE_PAYMENT_TAKEN', undefined]);
+    assert.ok(no.message.includes(first.other) && no.message.includes(T1), no.message);
+    assert.match(no.toBuyer, new RegExp(`^This hire hasn't begun\\. Junction41 has the payment ${T1} for it, and that one was taken for ${named ? `your hire ${first.other}` : 'another hire'}, which has begun already\\. One payment pays for one hire\\. If you paid for ${named ? 'both' : 'this one'}, write me`));
+    assert.equal(no.toBuyer.includes(first.other), named, 'nobody reads the number of somebody else\'s hire');
+  }
+});
+
 test('a node that said no and is away then: that is no yes', async () => {
   const w = scene({ price: 1, tx: null });
   await w.start();

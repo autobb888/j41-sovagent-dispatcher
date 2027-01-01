@@ -13,6 +13,7 @@
  * Junction41 says how far a job is: paid, delivered, sent back. It can't be proven wrong in all of it, but whatever the buyer signs
  * is only believed with their signature: that the work was sent back, that a rework was agreed to, that more is offered.
  */
+const { createHash } = require('node:crypto');
 const { parseAccept, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { readReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { jobPaymentReady } = require('../job-payment');
@@ -40,7 +41,8 @@ const ASK_AGAIN_MS = 5 * 60_000;
 const ASK_SOON_MS = 2000;
 const waitForAsk = (ages) => { const young = ages.filter((ms) => ms >= 0 && ms < ASK_AGAIN_MS); return young.length ? Math.max(ASK_SOON_MS, ...young) : ASK_AGAIN_MS; };
 const PAY_AGAIN_MS = 30_000;
-const DAY_MS = 24 * 3600 * 1000;
+const HOUR_MS = 3600 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 /** What was signed is so for ever: an order that is refused for one of these can never be taken. */
 const NEVER = new Set(['HIRE_ORDER_PRICE', 'HIRE_ORDER_PAYMENT', 'HIRE_ORDER_FEE', 'HIRE_ORDER_DATA', 'HIRE_ORDER_OLD', 'HIRE_ORDER_DEADLINE', 'HIRE_ORDER_ASK', 'HIRE_ORDER_FORM', 'HIRE_ORDER_REFUSED', 'HIRE_SIGNATURE_WRONG']);
 /** Nor for these, unless what it was held against comes from somebody who is some blocks behind, or was changed by hand just now. So they have to stand for an hour first. */
@@ -120,7 +122,7 @@ function createSeller({
 
   const stateOf = (job) => {
     const key = `${job.jobHash} ${job.id}`; // Junction41 may give one line two numbers: only one of them counts
-    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, laters: 0, said: null, mark: null, viewAt: 0, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], unseen: [], part: null, toldAsks: new Set(), askAt: 0, payAt: 0, job: null, line: null, running: null, isAgain: false });
+    if (!states.has(key)) states.set(key, { ref: job.jobHash, jobId: job.id, code: null, until: 0, since: null, wait: 0, laters: 0, said: null, mark: null, viewAt: 0, missedAt: -Infinity, ends: null, endsAt: null, toldEnd: null, stage: null, asks: [], unseen: [], part: null, toldAsks: new Set(), askAt: 0, payAt: 0, job: null, line: null, running: null, isAgain: false });
     const s = states.get(key);
     s.job = { ...s.job, ...job };
     return s;
@@ -259,10 +261,23 @@ function createSeller({
   /** What the owner has to see of a payment. `part`: it is for that, and the hire itself goes on. */
   const unpaid = ({ code, message, part = null }) => Object.assign(new HireError(code, { sentence: message, laterMs: PAY_AGAIN_MS }), { part });
 
+  /** Where that says something that the buyer has to know (`toBuyer`), it is written into the hire: once, because the same words have the same id. */
+  async function lookAtPayment(s, hire, job, what) {
+    const is = await checkPayment(job, what);
+    if (is.toBuyer) {
+      const id = `payment-${createHash('sha256').update(`${what.part?.id ?? 'hire'} ${is.toBuyer}`).digest('hex').slice(0, 16)}`;
+      try { await hire.say({ id, kind: 'chat', text: is.toBuyer }); } catch (e) {
+        if (s.untold !== id) say(s, `${codeOf(e)}: the buyer couldn't be told what is wrong with the payment.`);
+        s.untold = id;
+      }
+    }
+    return is;
+  }
+
   /** Of the hire, or of the `part` that came on top of it. False: it may be there in a moment, and is looked for again. Once the owner has to see it, it is thrown. */
   async function isPaid(s, hire, job, part = null) {
     const { from, amount, ts } = hire.facts();
-    const is = await checkPayment(job, part ? { buyer: from, part } : { buyer: from, price: amount, orderedAt: ts });
+    const is = await lookAtPayment(s, hire, job, part ? { buyer: from, part } : { buyer: from, price: amount, orderedAt: ts });
     s.payAt = is.ok ? 0 : now() + PAY_AGAIN_MS;
     if (is.ok) return true;
     if (!is.isQuiet) throw unpaid(is);
@@ -398,7 +413,7 @@ function createSeller({
   /** Requests for more money, on both sides. `hear` gets each news of them. */
   async function settleAsks(s, hire, job, isAsked, hear) {
     if (!isAsked && !asks.isOpen(hire)) { s.asks = []; s.unseen = []; s.askAt = 0; return; }
-    const { waits, isLater, news, unseen, unasked } = await asks.settle(hire, (part) => checkPayment(job, { buyer: hire.facts().from, part }));
+    const { waits, isLater, news, unseen, unasked } = await asks.settle(hire, (part) => lookAtPayment(s, hire, job, { buyer: hire.facts().from, part }));
     for (const item of news) { await hear(item); await asks.told(hire, item); }
     s.asks = waits;
     s.unseen = unseen;
@@ -543,6 +558,7 @@ function createSeller({
       if (hire) await goOn(s, hire, job, { isAsked });
       else if (job.status === 'requested') await takeOrder(s, job).catch((e) => decline(s, e));
       else if (!OVER.has(job.status) || job.sealed.accepted) await findKeys(s, job);
+      else if (s.stage !== 'declined') s.stage = 'over'; // it ended before anybody here took it
       s.mark = markOf(handled);
       if (s.laters === laters && s.stage !== 'declined') clear(s); // a worker that ended meanwhile has its own time to be started again
     } catch (e) {
@@ -586,6 +602,12 @@ function createSeller({
     },
     /** Hires that are over here and at Junction41, so in no list of its any more, and where a last step is due again. */
     lastSteps: () => [...states.values()].filter((s) => s.stage === 'over' && s.until > 0 && s.until <= now()).map((s) => s.job),
+    /** Orders that weren't taken yet and that aren't in the list of what is open, `ids`: most are over, and no message may have said so. Each is asked for by itself, once an hour. */
+    missing(ids) {
+      const gone = [...states.values()].filter((s) => s.stage === null && !ids.has(s.jobId) && !s.running && s.missedAt <= now() - HOUR_MS);
+      for (const s of gone) s.missedAt = now();
+      return gone.map((s) => s.job);
+    },
     /** What nothing happens in any more goes from the lists after a day. Its folder stays. */
     forgetOver() {
       for (const [key, s] of states) if (IS_DONE.has(s.stage) && !s.running && !s.ends && s.viewAt < now() - DAY_MS) { states.delete(key); inboxes.delete(s.ref); }

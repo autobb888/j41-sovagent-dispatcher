@@ -104,6 +104,7 @@ below which parent a new name stands, and the program shows the name whole befor
   the hire, and the number of the hire never means it. The buyer reads in `inspect` what becomes of it.
 - **A payment is no longer taken for that of another hire.** Where a buyer had more than one hire at the same price, a paid hire could stay without its work, or a refund `HELD`, with "was made for job …". Only what Junction41 has on record for a hire
   counts now. Where this computer has a note for another one, Junction41 is asked, and notes that are wrong are taken back by themselves. One payment still pays one hire, and goes back once.
+  Where a hire has begun with a payment that Junction41 names for another one later, both sides read that at once: you in `attention`, and the buyer in the chat of the hire.
 
 **Writing on a VerusID**
 
@@ -121,6 +122,7 @@ below which parent a new name stands, and the program shows the name whole befor
 - **What was paid with a phone isn't paid again while it waits for its block:** `pay`, `hire --pay`, `extend`, `pay-rework`, `reactivate` and `pay-shielded` say that there is a payment already, with its transaction, and neither `--yes` nor
   `--pay-again` changes that. The same for a payment that fits two of your orders: `pay`, `inspect` and the list of your orders say what settles it.
 - **`inspect` says what a hire waits for:** the payment that is on its way with its transaction and how deep it has to be, or that nothing is paid yet, and until when the hire is kept.
+- **`sealed list` shows an order that is over as over,** with why: its buyer took it back, or it wasn't paid in time. Before, one that nobody had taken yet stood there as new.
 - **A fault of this program is said in words,** with whether anything was paid, and what it was stands in `~/.j41/dispatcher/last-fault.txt` for a report.
 
 **What an account says of itself**

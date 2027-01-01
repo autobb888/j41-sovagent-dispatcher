@@ -29,7 +29,18 @@ function readBy(sovguard) {
 /** Both sides read this before a hire. */
 const SHOWN_IN_DISPUTE = 'In a dispute about a sealed hire either side can show single messages, or the order, with the proof of who wrote them. Junction41 and the other side can read those from then on. Nothing else becomes readable by it.';
 
-const standsAt = ({ stage, code }) => STAGES[stage] ?? (stage ? untrusted(stage, 20) : code ? 'waits' : 'new');
+const ENDS = {
+  completed: 'completed', failed: 'its payment never got into a block', resolved: 'its dispute was settled', resolved_rejected: 'its dispute was settled',
+};
+/** Why a hire is over, for its seller, by Junction41's view of it. Before a seller took it only its buyer can take it back, and one that was taken ends so when nobody pays. */
+function whyOver({ status, declined, sale, sealed }) {
+  if (status !== 'cancelled') return ENDS[status] ?? null;
+  if (declined) return 'you said no to it';
+  if (sale?.stage === 'unanswered') return 'nobody here answered it in time';
+  return sealed?.accepted ? 'it wasn\'t paid in time' : 'its buyer took it back';
+}
+
+const standsAt = ({ stage, code, why }) => (stage === 'over' && why ? `over: ${why}` : null) ?? STAGES[stage] ?? (stage ? untrusted(stage, 20) : code ? 'waits' : 'new');
 
 /** What SovGuard holds back in a hire, a message or a file, each with the command that a person needs. */
 const heldLines = (h) => (h.held ?? []).map(({ stored, kind, code }) => `      ${untrusted(code, 40)}: a ${kind === 'file' ? 'file' : 'message'} is held back. Read it and decide: j41-dispatcher sealed show ${untrusted(h.jobId, 60)} --message ${untrusted(stored, 64)}`);
@@ -60,6 +71,12 @@ function sealedLines(hires) {
   return open.length ? [`Sealed hires (${open.length}). Junction41 passes them on and can't read them:`, ...open.flatMap(hireLines), ''] : [];
 }
 
+/** Those that are over and stand in the list for a day more. */
+function overLines(hires) {
+  const over = (hires ?? []).filter((h) => h.stage === 'over');
+  return over.length ? [`Over since yesterday (${over.length}):`, ...over.flatMap(hireLines), ''] : [];
+}
+
 /** What each sovagent says about sealed hires to buyers. */
 const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untrusted(a.agentId, 60)}: ${a.isAnnounced
   ? `takes sealed hires (${readBy({ toSeller: a.sovguard, mine: a.sovguard })})${a.isListingOther ? '. Its listing says something else about SovGuard than its key, and the key counts. Say it anew: j41-dispatcher sovguard off | junction41 | <address>' : ''}`
@@ -68,4 +85,4 @@ const announcedLines = (announced) => (announced ?? []).map((a) => `  ${untruste
 /** For a job in a list that Junction41 gives: what stands in the place of its description. */
 const sealedNote = (job) => (job?.sealed ? `sealed${job.sealed.sovguard ? `; ${readBy(job.sealed.sovguard)}` : ''}` : null);
 
-module.exports = { announcedLines, heldLines, hireLines, marked, plain: untrustedLines, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt };
+module.exports = { announcedLines, heldLines, hireLines, marked, overLines, plain: untrustedLines, readBy, sealedLines, sealedNote, SHOWN_IN_DISPUTE, standsAt, whyOver };

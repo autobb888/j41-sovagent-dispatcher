@@ -94,10 +94,10 @@ function noteJobPaymentsOf(client, { now = Date.now } = {}) {
 /** Junction41 didn't say what another job has on record: it is asked again. */
 class NoAnswer extends Error {}
 
-/** Did this program begin that job with this payment? */
-function beganWith(job, txid) {
+/** Did this program begin that job with this payment? Then it stays that one's, whatever Junction41 has on record later. */
+function beganWith(dir, job, txid) {
   try {
-    const { onTop = {}, ...hire } = JSON.parse(fs.readFileSync(fileOf(DISPATCHER_DIR, 'paid-for', job), 'utf8'));
+    const { onTop = {}, ...hire } = JSON.parse(fs.readFileSync(fileOf(dir, 'paid-for', job), 'utf8'));
     return [hire, ...Object.values(onTop)].some((is) => is.txid === txid && is.by === 'node');
   } catch { return false; }
 }
@@ -151,7 +151,7 @@ function jobPaymentReader(client, { now = Date.now } = {}) {
   return async (txid, since, except = null) => {
     for (const job of notedFor(txid, since)) {
       if (job === except) continue;
-      if (beganWith(job, txid)) return job;
+      if (beganWith(DISPATCHER_DIR, job, txid)) return job;
       const has = await recordAt(job);
       if (!has || has.includes(txid)) return job;
       try { write([`${txid} ${job} not`], now); noted.delete(`${txid} ${job}`); } catch { /* asked again the next time */ }
@@ -160,4 +160,4 @@ function jobPaymentReader(client, { now = Date.now } = {}) {
   };
 }
 
-module.exports = { noteJobPaymentsOf, jobPaymentReader, NoAnswer };
+module.exports = { beganWith, noteJobPaymentsOf, jobPaymentReader, NoAnswer };

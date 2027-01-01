@@ -23,7 +23,7 @@ const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { NOT_REDONE, adviceFor } = require('../send-back');
 const { complainWith, dayOf } = require('../promised-work');
 const { untrusted } = require('../untrusted');
-const { isPaymentHold, wordsOf } = require('../work-payment-check');
+const { isPaymentHold, isTaken, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
 const { readNote } = require('../node/settings');
 const { rootOf } = require('../node');
@@ -199,7 +199,7 @@ function heldHires(list) {
   const redo = (h) => { const { text, do: next } = adviceFor({ ...h, reason: said(h.reason, 500) }); return { text, do: next }; };
   const picking = (h) => { const { text, yes } = choiceOf(h); return { text, do: yes }; };
   const payment = (h) => ({
-    text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
+    text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}.${isTaken(h) ? '' : ` To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`}`,
     do: h.isData ? `j41-dispatcher ctl held-refund --job ${h.jobId}` : `j41-dispatcher ctl held-start --job ${h.jobId}`,
   });
   const refused = (h) => ({ // off the list it would be back with the next yes

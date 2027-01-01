@@ -812,6 +812,22 @@ test('paid by Junction41\'s word, and the payment can\'t be seen yet: nothing be
   assert.deepEqual([s.worker.starts.length, asked.length], [2, last], 'work that began goes on without it');
 });
 
+test('its payment was taken for another hire: the buyer reads that in the hire, once, also after a restart, and the log says it once', async (t) => {
+  let is = { ok: false, code: 'HIRE_PAYMENT_TAKEN', message: 'it was taken for job A', toBuyer: 'This hire hasn\'t begun.' };
+  const s = await createSellerScene(t, { checkPayment: async () => is });
+  const h = await s.hired();
+  const again = async () => { s.pass(31_000); await s.program.poll(); };
+  await again();
+  await again();
+  await s.restart();
+  await again();
+  assert.deepEqual([s.worker.starts.length, stateOf(s, h.job).code, stateOf(s, h.job).sentence], [0, 'HIRE_PAYMENT_TAKEN', 'it was taken for job A.']);
+  assert.deepEqual((await read(h)).messages.filter((m) => m.kind === 'chat').map((m) => m.text), ['This hire hasn\'t begun.']);
+  is = { ok: true };
+  await again();
+  assert.equal(s.worker.starts.length, 1);
+});
+
 /** The look at payments, by hand: what is paid on top of a hire can be seen once `is.ok`, and the hire itself always. */
 function lookByHand() {
   const look = { asked: [], ok: false, isQuiet: false };

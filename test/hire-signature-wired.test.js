@@ -676,8 +676,17 @@ test('a payment that a hire began with here pays no other one, whatever Junction
   assert.equal(first.started().length, 1, first.said.join('\n'));
   const w = notedFor(t, { other: first.id });
   w.there = { payment: { txid: null } };
-  assert.equal((await w.poll(0))[0], 0);
-  assert.deepEqual(await w.poll(11), [0, 'HIRE_PAYMENT_NOT_THERE'], w.said.join('\n'));
+  // Nothing in this passes by itself, so the owner hears of it at once, and once.
+  assert.deepEqual(await w.poll(0), [0, 'HIRE_PAYMENT_TAKEN'], w.said.join('\n'));
+  await w.poll(11);
+  const [line, ...more] = w.lines(/\[HIRE\]/);
+  assert.deepEqual(more, []);
+  assert.match(line, new RegExp(`the payment ${w.txid} was taken for job ${first.id}, which has begun already\\. .*begin this by hand if it was\\. To begin it: j41-dispatcher ctl held-start --job ${w.id}`));
+  assert.doesNotMatch(line, /held-refund/);
+  const no = await w.word('held-refund');
+  assert.match(no.error, new RegExp(`^No money came for this that could go back: .*${first.id}.*held-start --job ${w.id}$`));
+  assert.equal((await w.word('held-start')).ok, true);
+  assert.deepEqual(await w.poll(12), [1, undefined], w.said.join('\n'));
 });
 
 test('the node doesn\'t answer: a hire below 2 begins, one from 2 on is held at once', async (t) => {

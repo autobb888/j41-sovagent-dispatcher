@@ -60,7 +60,7 @@ const { markOf, marked: withMark, markOrNotSaid, runnerLines, warningFields, war
 const { ofJob, sayWhoReads, sendsToHire } = require('./who-can-read');
 const { createNotices } = require('./seller-notices');
 const { createHireChecks } = require('./hire-signature');
-const { createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
+const { createPaymentLook, isPaymentHold, isTaken, partOf, refundKeyOf, wordsOf } = require('./work-payment-check');
 
 async function deliverDatasetNotice(state, agent, agentInfo, job) {
   const full = await agent.client.getJob(job.id);
@@ -18215,6 +18215,7 @@ async function settleHeldPayment(state, jobId, way) {
     clearHeldHire(state, jobId);
     return { ok: true, jobId, way };
   }
+  if (isTaken(held)) return { error: `No money came for this that could go back: ${untrusted(held.reason ?? held.sentence, 500)}: j41-dispatcher ctl held-start --job ${jobId}` };
   const agentInfo = state.agents.find((a) => a.id === held.agentId);
   let paid = held === readable ? null : state.sealedHires.paidFor(jobId);
   if (!paid) {
@@ -18720,7 +18721,7 @@ async function pollForJobs(state) {
       state.sellerNotices.heard(agentInfo, meta);
       for (const trouble of troubles) console.error(`[Poll] ${agentInfo.id}: ${trouble}`);
       sayMarkedBuyers(state, agentInfo, listed).catch(() => {});
-      sealedHiresOf(state).poll(agentInfo, listed);
+      sealedHiresOf(state).poll(agentInfo, listed, { isAll: true });
       const allJobs = listed.filter((j) => !sealedHiresOf(state).isSealed(agentInfo, j.id, j));
       const jobs = allJobs.filter(j =>
         j.status === 'requested' || j.status === 'accepted' || j.status === 'in_progress'
