@@ -164,7 +164,7 @@ test('once another computer is there its way in counts, and while it is started 
   // Who sends it back and pays nothing for that gets no other one. Paid for, one is on its way.
   assert.deepEqual([is('delivered'), is('disputed'), is('rework', 0), is('rework'), is('rework', 0.5), is('in_progress')], [true, true, true, true, false, false]);
   const NOW = Date.parse('2027-01-01T08:00:00Z');
-  const asked = (job) => createWayIn({ orders: { view: async () => job }, reading: { catchUp: async () => null }, client: () => null, now: () => NOW })(hire).catch((e) => [e.code, e.laterMs > 0, e.message]);
+  const asked = (job) => createWayIn({ orders: { view: async () => job }, reading: { catchUp: async () => null }, client: () => null, now: () => NOW }).wayIn(hire).catch((e) => [e.code, e.laterMs > 0, e.message]);
   assert.deepEqual((await asked({ status: 'rework', reworkCost: 0.5 })).slice(0, 2), ['WAY_IN_NONE', true], 'the old way in opens nothing any more');
   // Junction41 ends the hire some time after its end: until then there is still somebody to write to, and no dispute any more.
   for (const [at, can] of [['2027-01-01T08:01:00Z', ', or open a dispute until 2027-01-01 08:01 UTC.'], ['2027-01-01T07:59:00Z', '.']]) {
