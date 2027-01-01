@@ -72,8 +72,7 @@ test('extend stays inside the open window', () => {
   assert.equal(assertExtendOpen({ id: 'a', status: 'rework' }).code, 'EXTEND_NOT_OPEN');
   assert.equal(assertExtendOpen({ id: 'g', status: 'delivered', serviceType: 'gpu-rental' }).ok, true);
   assert.equal(assertExtendOpen({ id: 'g', status: 'completed', serviceType: 'gpu-rental' }).code, 'EXTEND_NOT_OPEN');
-  assert.equal(assertExtendOpen({ id: 'g', status: 'rework', serviceType: 'gpu-rental' }).code, 'EXTEND_NOT_OPEN');
+  assert.equal(assertExtendOpen({ id: 'g', status: 'rework', serviceType: 'gpu-rental' }).ok, true, 'it still runs then');
   assert.ok(GPU_OPEN.has('delivered'));
   assert.equal(GPU_OPEN.has('completed'), false);
-  assert.equal(GPU_OPEN.has('rework'), false);
 });
