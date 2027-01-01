@@ -40,7 +40,7 @@ function scene({ price = 5, tx = payment(), job = {}, source = {}, seller = {}, 
     describe: () => ({ state: 'configured' }), getHeight: async () => 5000, getIdentityAt: async (who) => identity(who), getIdentityNow: async (who) => ({ iAddress: who, state: identity(who) }),
     getTransaction: async () => { w.asked += 1; if (w.tx instanceof Error) throw w.tx; return w.tx; }, ...source,
   };
-  const records = () => ({ jobPaying: () => w.other, contractPaying: () => w.contract });
+  const records = () => ({ jobPaying: () => { if (w.other instanceof Error) throw w.other; return w.other; }, contractPaying: () => w.contract });
   w.look = () => lookAtPayment({ job: w.job, seller: w.seller, source: w.source, ...records(), ...w.hire });
   w.dir = path.join(HOME, w.job.id);
   w.again = () => { w.gate = createPaymentLook({ dir: w.dir, chain: () => w.source, records, refundOf: (key) => { w.askedFor = key; return w.refund; }, log: (line) => w.lines.push(line), now: () => w.at }); };
@@ -78,7 +78,7 @@ test('one that doesn\'t fit says what is wrong with it', async () => {
   }
   const used = scene();
   used.other = 'job-of-before';
-  assert.match((await used.look()).why, /was made for job job-of-before/);
+  assert.match((await used.look()).why, new RegExp(`stands at two jobs, job-of-before and ${used.job.id}, and it can only be for one`));
   used.other = used.job.id;
   assert.equal((await used.look()).is, 'fits', 'noted for this very job');
   used.contract = 'contract-1';
@@ -150,6 +150,21 @@ test('no answer: work below 2 coins begins, from 2 on it waits, and data waits w
     w.pass(1);
     assert.deepEqual(await w.start(), { ok: true });
   }
+});
+
+test('Junction41 doesn\'t say whether another hire has this payment on record: this hire waits, a small one too, and the node is asked about the next one all the same', async () => {
+  const { NoAnswer } = require('../src/job-payment-notes');
+  const w = scene({ price: 1.99 });
+  const { hire, job } = w;
+  w.other = new NoAnswer('Junction41 did not say it');
+  const held = await w.start();
+  assert.deepEqual([held.ok, held.code], [false, 'HIRE_PAYMENT_UNCHECKED']);
+  assert.match(held.message, /Junction41 did not say it/);
+  w.other = null;
+  Object.assign(w, { job: { ...job, id: `${job.id}-next` }, hire: { ...hire, price: 5 } });
+  assert.deepEqual(await w.start(), { ok: true });
+  Object.assign(w, { job, hire });
+  assert.deepEqual(await w.start(), { ok: true });
 });
 
 test('a node that said no and is away then: that is no yes', async () => {

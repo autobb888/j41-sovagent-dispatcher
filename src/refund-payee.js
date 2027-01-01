@@ -124,7 +124,7 @@ const paymentsOf = (job, extensions) => [...new Set([job.payment?.txid, ...exten
  * @param {string} o.key - the refund's key in pending-refunds.json
  * @param {object} o.entry - the refund, as it stands there
  * @param {string[]} o.own - the seller's own addresses
- * @param {(txid: string, since: number) => string|null} o.jobPaying - job-payment-notes.js
+ * @param {(txid: string, since: number, except: string) => Promise<string|null>} o.jobPaying - job-payment-notes.js
  * @param {(txid: string) => string|null} o.contractPaying - the access contract that a transaction paid for
  * @param {object} [o.run] - kept by the caller over many: that the node is away
  * @param {object} [o.seen] - gets the job and the payments that this refund returns, for notePaidBack, and `to`: the address that it goes to,
@@ -188,7 +188,7 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     const sats = amountSats(entry.refundAmount);
     if (sats === null) hold('its amount can\'t be read');
     if (!txids.length) hold('Junction41 names no payment for this job');
-    for (const txid of txids) notForAnother(txid);
+    for (const txid of txids) await notForAnother(txid);
     let got = 0n;
     for (const txid of txids) {
       const sum = await receivedWith(txid, buyer, noted);
@@ -204,7 +204,7 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     // The refund of the whole job stands at this payment too. So both are held against all that was paid for the job.
     seen.all = [...new Set([...txids, ...(await wholeJob()).paidWith])];
     for (const txid of seen.all.slice(txids.length)) {
-      try { notForAnother(txid); seen.got += await receivedWith(txid, buyer, noted) ?? 0n; } catch (e) {
+      try { await notForAnother(txid); seen.got += await receivedWith(txid, buyer, noted) ?? 0n; } catch (e) {
         if (!(e instanceof Held) || run.down) throw e; // one that doesn't fit counts for nothing
       }
     }
@@ -219,9 +219,9 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     return { job, paidWith: paymentsOf(job, Array.isArray(answered) ? answered : []) };
   }
 
-  function notForAnother(txid) {
-    const other = jobPaying(txid, 0);
-    if (other && other !== '?' && other !== jobId) hold(`the payment ${txid} was made for job ${other}, not for this one`);
+  async function notForAnother(txid) {
+    const other = await jobPaying(txid, 0, jobId);
+    if (other && other !== jobId) hold(`the payment ${txid} stands at two jobs, ${other} and ${jobId}, and it can only be for one of them`);
     const contract = contractPaying(txid);
     if (contract) hold(`the payment ${txid} was made for the access contract ${contract}, not for this job`);
   }

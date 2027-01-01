@@ -196,10 +196,12 @@ test('a yes from beforehand is enough only where the owner\'s own node shows tha
 
 test('a payment that was made for a hire of this computer\'s own shows nothing for another one, and what is no transaction isn\'t looked up or said', async (t) => {
   const { refundShown } = require('../src/hosting/refund-shown');
+  const { NoAnswer } = require('../src/job-payment-notes');
   const s = scene(t);
   s.chain = payment(T1, BUYERS_KEY, { [ME]: 2 });
   const look = (jobPaying, paidWith = [T1]) => refundShown(refund({ view: view(), paidWith }), { source: s.source, dir: s.dir, me: ME, name: 'x', sats: 125000000, jobPaying });
-  for (const [noted, isRight] of [[null, true], ['?', true], [JOB, true], ['1111111a-2222-4333-8444-000000000099', false]]) assert.equal((await look(() => noted)).why === null, isRight, noted);
+  for (const [noted, isRight] of [[null, true], [JOB, true], ['1111111a-2222-4333-8444-000000000099', false]]) assert.equal((await look(() => noted)).why === null, isRight, noted);
+  assert.equal((await look(async () => { throw new NoAnswer('Junction41 did not say it'); })).why, 'Junction41 did not say it', 'and not that the node is away');
   assert.equal((await look(() => null, [T1, 'pay \u001b[2J'])).why, 'Junction41 doesn\'t say with which payment this hire was paid');
 });
 

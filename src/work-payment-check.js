@@ -6,7 +6,8 @@
  *  - that node shows the payment that Junction41 names, as deep as Junction41 waits for one of its size. A small one counts at once;
  *  - it pays this sovagent what the hire costs;
  *  - the buyer made it. One from a private address doesn't say who made it: the buyer signed that for Junction41, and the rest is looked at here too;
- *  - it was made after the order, for no other job and for no access contract.
+ *  - it was made after the order, for no other job and for no access contract. What Junction41 has on record for this hire counts, and a note of another
+ *    one only where Junction41 has the payment on record there too (job-payment-notes.js). Until it says so the hire waits, however small it is.
  *
  * It fits: the hire may begin, and this payment isn't asked about again (`paid-for/`, one file per hire).
  * It doesn't: that node may be some seconds behind, so it is asked again for 10 minutes. After that the hire is held (held-hires.js), and
@@ -31,6 +32,7 @@ const { coins, paidFrom } = require('./contract-refund-check');
 const { satsTo, looksUpNothing } = require('./contract-tx-check');
 const { ifThere, makeFolder, ownTmp, replace } = require('./disk-files');
 const { fileOf } = require('./job-parties');
+const { NoAnswer: Unsaid } = require('./job-payment-notes');
 const { paymentRules } = require('./junction41-rules');
 const { payableAddresses } = require('./seller-address');
 const { amountSats } = require('./stranded-refunds');
@@ -94,11 +96,12 @@ function blocksFor(price, { isData }) {
  * @param {boolean} [o.isData]
  * @param {number} [o.least] - so many confirmations at least, also where Junction41 waits for fewer
  * @param {object} o.source - the chain source (access-contract-keycheck.js)
- * @param {(txid: string, since: number) => string|null} [o.jobPaying] - the job that a transaction paid for (job-payment-notes.js)
+ * @param {(txid: string, since: number, except: string) => Promise<string|null>} [o.jobPaying] - the other job that a transaction paid for (job-payment-notes.js)
  * @param {(txid: string) => string|null} [o.contractPaying] - the access contract that it paid for
  * @param {object} [o.part] - something that is paid on top of that hire (partOf): then `price` and `orderedAt` are its own
  * @param {(txid: string) => string|null} [o.usedFor] - what else of this hire that transaction paid for, in words
- * @returns {Promise<{is: 'fits'|'doesnt'|'no_answer', why?: string, isJunction41?: true}>} `isJunction41`: no node says anything about payments here
+ * @returns {Promise<{is: 'fits'|'doesnt'|'no_answer', why?: string, isJunction41?: true, isUnsaid?: true}>} `isJunction41`: no node says anything about payments here.
+ *   `isUnsaid`: Junction41 doesn't say whether another job has it on record, too
  */
 async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isData = false, least = 0, source, jobPaying = () => null, contractPaying = () => null, part = null, usedFor = () => null }) {
   const ask = async (fn) => {
@@ -116,8 +119,8 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
     if (cost === null) doesnt(`what ${it} costs can't be read`);
     const txid = part ? part.txid : txidOf(job);
     if (!txid) doesnt('Junction41 names no payment for it');
-    const other = jobPaying(txid, orderedAt ?? 0);
-    if (other && other !== '?' && other !== job.id) doesnt(`the payment ${txid} was made for job ${untrusted(other, 80)}`);
+    const other = await jobPaying(txid, orderedAt ?? 0, job.id);
+    if (other && other !== job.id) doesnt(`the payment ${txid} stands at two jobs, ${untrusted(other, 80)} and ${job.id}, and it can only be for one of them`);
     const twice = usedFor(txid);
     if (twice) doesnt(`the payment ${txid} was made for ${twice}`);
     const contract = contractPaying(txid);
@@ -160,6 +163,7 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
   try { await decide(); return { is: 'fits' }; } catch (e) {
     if (e instanceof NoLookup) return { is: 'fits', isJunction41: true };
     if (e instanceof Doesnt) return { is: 'doesnt', why: e.message };
+    if (e instanceof Unsaid) return { is: 'no_answer', why: untrusted(e.message, 300), isUnsaid: true };
     return { is: 'no_answer', why: e instanceof NoAnswer ? e.message : `it couldn't be checked (${untrusted(e?.message || e, 160)})` };
   }
 }
@@ -233,8 +237,8 @@ function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null
     }
     const isNo = look.is === 'doesnt';
     const [it, named] = part ? [wordsOf(part), `${wordsOf(part)} of ${job.id}`] : ['it', job.id];
-    if (!isNo && away.until <= now()) away = { until: now() + AWAY_MS, why: look.why };
-    if (!isNo && !hire.isData && !was?.isNo && Number(hire.price) < paymentRules.atOnceBelow) {
+    if (!isNo && !look.isUnsaid && away.until <= now()) away = { until: now() + AWAY_MS, why: look.why };
+    if (!isNo && !look.isUnsaid && !hire.isData && !was?.isNo && Number(hire.price) < paymentRules.atOnceBelow) {
       tell(key, `${named}: ${look.why}. It costs less than ${paymentRules.atOnceBelow}, so it begins on Junction41's word.`);
       return { ok: true };
     }

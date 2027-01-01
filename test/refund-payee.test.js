@@ -139,7 +139,8 @@ test('the node has to show the money: from this buyer, to this seller, deep enou
   // A payment from a shielded note names nobody. That this buyer's order was taken here says nothing of who paid for it.
   const shielded = paid(T1, '', 5e8, { vin: [] });
   for (const noted of [BUYER, null]) assert.equal(await of(shielded, { noted }), `${NODE} doesn't say who made the payment ${T1}. It may have come from a private address`);
-  assert.equal(await scene({ jobPaying: () => 'job-other' }).why(), `the payment ${T1} was made for job job-other, not for this one`);
+  const twice = scene({ jobPaying: async () => 'job-other' });
+  assert.equal(await twice.why(), `the payment ${T1} stands at two jobs, job-other and ${twice.id}, and it can only be for one of them`);
   assert.equal(await scene({ contractPaying: () => 'c-1' }).why(), `the payment ${T1} was made for the access contract c-1, not for this job`);
   assert.equal(await scene({ jobPaying: () => { throw new Error('torn'); } }).why(), 'it couldn\'t be checked (torn)');
 });

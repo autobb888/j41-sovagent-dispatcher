@@ -15862,9 +15862,9 @@ async function contractRefundHolds(state, agentId, entries, ledgerPath, run = {}
   let books;
   try {
     run.records = run.records || contractRecordsOf(state, agentId);
-    run.jobPaying = run.jobPaying || jobPaymentReader();
-    const returning = (txid) => wentBack(DISPATCHER_DIR, [txid])[0]?.key || null;
     const a = state.agents.find(x => x.id === agentId) || {};
+    run.jobPaying = run.jobPaying || jobsPaidOf(state, a);
+    const returning = (txid) => wentBack(DISPATCHER_DIR, [txid])[0]?.key || null;
     const asked = Object.fromEntries(entries.map(e => [strandedKey(e.legId), e]));
     books = refundBooks({ records: run.records, entries: { ...loadPendingRefunds(ledgerPath), ...asked }, paid: loadRefundedJobs(), own: [a.address, a.iAddress].filter(Boolean), jobPaying: run.jobPaying, returning, run });
   } catch (e) {
@@ -15876,9 +15876,12 @@ async function contractRefundHolds(state, agentId, entries, ledgerPath, run = {}
   return out;
 }
 
+/** Whether another job has a payment on record: job-payment-notes.js. */
+const jobsPaidOf = (state, agentInfo) => jobPaymentReader(async () => (await getAgentSession(state, agentInfo)).client);
+
 /** What this computer itself has noted of what a transaction paid for: a job, or an access contract of this sovagent. `run`: kept over many questions. */
 function paidRecordsOf(state, agentInfo, ledgerPath = PENDING_REFUNDS_PATH, run = {}) {
-  run.jobPaying = run.jobPaying || jobPaymentReader();
+  run.jobPaying = run.jobPaying || jobsPaidOf(state, agentInfo);
   const contractPaying = (txid) => {
     run.records = run.records || contractRecordsOf(state, agentInfo.id);
     const paid = run.records.find((r) => ((r.ledger && r.ledger.creditedTxids) || []).some((t) => String(t).toLowerCase() === txid));
@@ -18275,7 +18278,7 @@ function packOrdersOf(state) {
       return await preflightAllowsAccept(state, state.agents.find((a) => a.id === id), loadAgentConfig(id), loadDispatcherConfig()) ? null : 'its model doesn\'t answer';
     },
     whyNotNow: () => state.nodeGate?.whyNotNow() ?? null,
-    jobPaying: jobPaymentReader, areSold: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'orders.v1'),
+    jobPaying: (agentInfo) => jobsPaidOf(state, agentInfo), areSold: () => require('@junction41/sovagent-sdk/dist/backend-features.js').hasFeature(J41_API_URL, 'orders.v1'),
     log: (line) => console.log(line), emit: (type, data) => state.emitEvent?.(type, data),
   });
   return state.packOrders;

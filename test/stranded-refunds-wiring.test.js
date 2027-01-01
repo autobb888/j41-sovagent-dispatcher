@@ -1125,6 +1125,68 @@ test('W39b: an order that was paid twice: each payment is filed, approved and re
   assert.deepEqual([yes.out.recorded, other.legs.get(legs[1].legId).refundTxid], [true, TX('d')]);
 });
 
+const SECOND = { legId: `hire:job-hhhh:again:${TX('b')}`, kind: 'hire', why: 'paid_twice', jobId: 'job-hhhh', payAddress: PAYER_R, amount: 4, txid: TX('b') };
+const KEY_2 = `stranded:${SECOND.legId}`;
+
+/** The notes of payments as a process that has just started has them (job-payment-notes.js). */
+function freshNotes() {
+  const at = require.resolve('../src/job-payment-notes.js');
+  const was = require.cache[at];
+  delete require.cache[at];
+  try { return require(at); } finally { require.cache[at] = was; }
+}
+/** Every order of these. */
+const ordersOf = (list) => (list.length < 2 ? [list] : list.flatMap((x, i) => ordersOf([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest])));
+
+test('W39i: six paid hires at one price and one payment more: whichever hire is read first, and whatever an older version noted, the refund goes once', async () => {
+  const IDS = [1, 2, 3, 4, 5, 6].map((n) => `job-six${n}`);
+  const notes = path.join(dispDir, 'job-payments');
+  const leg = { ...SECOND, legId: `hire:${IDS[1]}:again:${TX('b')}`, jobId: IDS[1], payAddress: BUYER_I };
+  const unplaced = [{ txid: TX('b'), legs: IDS.map((id) => `hire:${id}`), reason: 'extra' }];
+  const jobs = Object.fromEntries(IDS.map((id, i) => [id, { id, status: 'completed', amount: 4, currency: NATIVE_COIN, buyerVerusId: BUYER_I, sellerVerusId: SELF_I, payment: { verified: true, txid: TX(String(i + 3)) }, paymentAmbiguities: unplaced }]));
+  const refundOnce = async (said) => {
+    fs.rmSync(path.join(dispDir, 'spend-ledger.jsonl'), { force: true });
+    reset();
+    const j = fakeJ41([leg]); const sends = []; const state = makeState(j, sends);
+    j.jobs = jobs;
+    await quiet(() => sweepStrandedRefunds(state));
+    const key = `stranded:${leg.legId}`;
+    assert.deepEqual([ledger()[key]?.status, ledger()[key]?.held ?? null], ['pending_approval', null], said);
+    const { text } = await quiet(() => refundsApprove(state, key, { yes: true }));
+    _resetDispatcherRateLimit(false);
+    await quiet(() => refundsApprove(state, key, { yes: true }).catch(() => {}));
+    await quiet(() => sweepStrandedRefunds(state));
+    assert.deepEqual([sends, j.legs.get(leg.legId).refundTxid], [[{ addr: BUYER_I, amt: 4 }], TX('1')], `${said}: ${text}`);
+  };
+  try {
+    const written = new Map(); // what the notes say, and one order of reading that says it
+    for (const order of ordersOf(IDS)) {
+      fs.rmSync(notes, { recursive: true, force: true });
+      const client = { getJob: async (id) => jobs[id] };
+      freshNotes().noteJobPaymentsOf(client);
+      for (const id of order) await client.getJob(id);
+      const is = fs.readdirSync(notes).flatMap((f) => fs.readFileSync(path.join(notes, f), 'utf8').split('\n').filter(Boolean)).sort().join('\n');
+      if (!written.has(is)) { written.set(is, order); await refundOnce(`read as ${order}`); }
+    }
+    for (const id of IDS) { // what an older version wrote: for one that it fits, or that it was seen for before it was in a block
+      fs.rmSync(notes, { recursive: true, force: true });
+      fs.mkdirSync(notes);
+      fs.writeFileSync(path.join(notes, '2026-11.txt'), `\n${TX('b')} ${id}`);
+      jobs[id].paymentsSeen = [{ txid: TX('b'), leg: `hire:${id}`, side: 'labour', confirmations: 7, required: 1 }];
+      await refundOnce(`noted for ${id}`);
+    }
+    // Another hire has it on record as its own payment: then it doesn't go back, by whatever name.
+    jobs[IDS[4]].payment.txid = TX('b');
+    fs.writeFileSync(path.join(notes, '2026-11.txt'), `\n${TX('b')} ${IDS[4]}`);
+    reset();
+    const j = fakeJ41([leg]); const sends = []; const state = makeState(j, sends);
+    j.jobs = jobs;
+    await quiet(() => sweepStrandedRefunds(state));
+    await quiet(() => refundsApprove(state, `stranded:${leg.legId}`, { yes: true }));
+    assert.deepEqual([sends, ledger()[`stranded:${leg.legId}`].held.reason], [[], `the payment ${TX('b')} stands at two jobs, ${IDS[4]} and ${IDS[1]}, and it can only be for one of them`]);
+  } finally { fs.rmSync(notes, { recursive: true, force: true }); }
+});
+
 test('W39d: a sale that was paid twice and that its buyer complained about: nobody\'s address is allowed before the owner approves, and then each goes out', async () => {
   reset();
   const BUYER_R = 'ROTHERPAYER0000000000000000000000000';

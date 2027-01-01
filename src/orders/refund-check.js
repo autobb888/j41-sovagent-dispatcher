@@ -36,7 +36,7 @@ const hold = (why) => { throw new Held(why); };
  * @param {{id: string, iAddress: string}} o.agent
  * @param {string} o.key         the refund's key in pending-refunds.json
  * @param {object} o.entry       the refund, as it stands there
- * @param {(txid: string, since: number) => string|null} o.jobPaying       the hire that a transaction paid for
+ * @param {(txid: string, since: number) => Promise<string|null>} o.jobPaying       the hire that a transaction paid for
  * @param {(txid: string) => string|null} o.contractPaying                 the access contract that it paid for
  * @param {object} [o.run]       kept by the caller over many: that the node is away
  * @param {object} [o.seen]      gets the payment that goes back, for `notePaidBack`
@@ -86,7 +86,7 @@ async function orderRefundHold({ dir, source, orders, agent, key, entry, jobPayi
     if (!outputsTo(paid, agent.iAddress).includes(its.part)) hold(`by ${NODE}, ${txid} didn't pay you ${coins(its.part)}`);
     if (!(tx.blocktime * 1000 >= its.signedAt - CLOCKS_MS)) hold(`by ${NODE}, ${txid} was made before the order was signed`);
 
-    const other = jobPaying(txid, 0) ?? contractPaying(txid);
+    const other = await jobPaying(txid, 0) ?? contractPaying(txid);
     if (other) hold(`the payment ${txid} was made for something else (${other})`);
     const whose = orders.store.whosePayment(txid, Number(its.part));
     if (whose && whose !== leg.code) hold(`the payment ${txid} was made for the order ${whose}`);

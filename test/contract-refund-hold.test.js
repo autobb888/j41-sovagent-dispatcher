@@ -67,6 +67,10 @@ const sold = (over = {}) => ({
 const ENDED = { why: 'owner', at: AT + 900, tries: 1, done: true, state: 'ended' };
 const used = (price) => ({ checkpoint: { seq: 1, units: 1, price, final: true } });
 
+/** The jobs that this dispatcher has read, and that Junction41 is asked for again before a contract's money goes back: by id, and their extensions. */
+const jobsThere = new Map();
+const extensionsThere = [];
+
 function world({ legs = [leg()], records = [sold()], txs = [tx(PAID, 1)], node = null } = {}) {
   for (const f of [LEDGER, path.join(dispDir, 'refunded-jobs.json'), STRANDED_REPORTS_PATH, DISPATCHER_INSTANCE_PATH]) fs.rmSync(f, { force: true });
   fs.rmSync(path.join(dispDir, 'refund-locks'), { recursive: true, force: true });
@@ -77,7 +81,7 @@ function world({ legs = [leg()], records = [sold()], txs = [tx(PAID, 1)], node =
   const j = new Map(legs.map((l) => [l.legId, { ...l }]));
   const w = { node: node || fakeNode(txs), sends: [], events: [], said: '', reported: [] };
   const err = (statusCode, code) => Object.assign(new Error(code), { statusCode, code });
-  const client = { getChainInfo: async () => ({ blockHeight: 5000 }), getTxStatus: async (txid) => ({ txid, confirmations: 1 }), request: async (method, p, body) => {
+  const client = { getJob: async (id) => jobsThere.get(id) ?? { id }, getExtensions: async (id) => extensionsThere.filter((e) => e.jobId === id), getChainInfo: async () => ({ blockHeight: 5000 }), getTxStatus: async (txid) => ({ txid, confirmations: 1 }), request: async (method, p, body) => {
     if (method === 'GET') return { data: [...j.values()].filter((l) => l.status === 'owed'), meta: { nextCursor: null } };
     const l = j.get(body.legId);
     if (!l) throw err(404, 'NOT_FOUND');
@@ -237,6 +241,8 @@ function freshNotes() {
 
 /** What the dispatcher reads of its jobs, through the session it really opens (getAgentSession), with Junction41 faked. */
 async function readsOf(jobs, extensions = []) {
+  for (const job of jobs) jobsThere.set(job.id, job);
+  extensionsThere.push(...extensions);
   const load = Module._load;
   const client = {
     getIdentityRaw: async () => ({ data: { identity: {} } }),
@@ -274,10 +280,8 @@ test('a payment that the same buyer made for a job: never returned as late money
   const reads = [
     async (t) => (await readsOf([{ id: JOB, payment: { txid: t.toUpperCase(), verified: true } }])).getJob(JOB),
     async (t) => (await readsOf([{ id: 'job-1', payment: null }, { id: JOB, payment: { txid: T('9'), platformFeeTxid: t } }])).getMyJobs({ role: 'seller' }),
-    async (t) => (await readsOf([{ id: JOB, paymentsSeen: [{ txid: t, side: 'labour' }] }])).getMyJobs({ role: 'seller' }),
     async (t) => (await readsOf([{ id: JOB, strandedReactivationPayments: [{ agentTxid: t, feeTxid: null }] }])).getJob(JOB),
     async (t) => (await readsOf([{ id: JOB, strandedExtensionPayments: [{ agentTxid: null, feeTxid: t }] }])).getJob(JOB),
-    async (t) => (await readsOf([{ id: JOB, paymentAmbiguities: [{ txid: t, legs: ['hire-agent', 'ext:1'], reason: 'ambiguous' }] }])).getJob(JOB),
     async (t) => (await readsOf([], [{ id: 'ext-1', jobId: JOB, agentTxid: t, feeTxid: T('8') }])).getExtensions(JOB),
   ];
   for (const [i, read] of reads.entries()) {
@@ -286,16 +290,19 @@ test('a payment that the same buyer made for a job: never returned as late money
     await neverSent(late(txid), new RegExp(`the payment ${txid} was made for job job-77`));
   }
   const first = T('c0');
+  await reads[0](first);
   await neverSent({ records: [sold({ ledger: { creditedTxids: [first] } })], legs: [leg({ txid: first })], txs: [tx(first, 1)] }, /was made for job job-77/);
   const [file] = fs.readdirSync(notes);
   const lines = () => fs.readFileSync(path.join(notes, file), 'utf8').split('\n').filter(Boolean);
   const before = lines().length;
+  await reads[0](first);
   await reads[0](first);
   assert.equal(lines().length, before, 'noted once, however often the job is read');
   // A torn line (a crash while it was written) spoils nothing after it.
   fs.appendFileSync(path.join(notes, file), `\n${T('d').slice(0, 40)}`);
   await reads[0](T('d1'));
   await neverSent(late(T('d1')), /was made for job job-77/);
+  await reads[0](first);
   // Noted from the month before the contract on: read (the request, and a clock that is off, can be in the month before).
   // Earlier, it cannot be a payment of this contract.
   const month = (s) => `${new Date(s * 1000).toISOString().slice(0, 7)}.txt`;
@@ -385,6 +392,7 @@ test('fix 3: with no node to say when a payment was made, one made for a job is 
   const old = T('f7');
   for (const month of ['2024-02', '2026-05']) {
     fs.writeFileSync(path.join(notes, `${month}.txt`), `\n${old} job-80`);
+    jobsThere.set('job-80', { id: 'job-80', payment: { txid: old } });
     for (const node of NO_LOOKUP) {
       await neverSent({ legs: [lateLeg(old)], node }, /f7.* was made for job job-80/);
       await neverSent({ legs: [leg({ txid: old })], records: [sold({ ledger: { creditedTxids: [old] } })], node }, /f7.* was made for job job-80/);
@@ -596,6 +604,6 @@ test('a job read that cannot be noted is still a job read; contract refunds are 
     }
   }
   // Another process (the dispatcher after a restart, or one command) reads its jobs again.
-  const r = freshNotes().jobPaymentReader();
-  assert.deepEqual([r(T('7'), AT), r(LATE, AT)], ['job-78', null]);
+  const r = freshNotes().jobPaymentReader(() => ({ getJob: async () => job }));
+  assert.deepEqual([await r(T('7'), AT), await r(LATE, AT)], ['job-78', null]);
 });

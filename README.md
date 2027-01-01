@@ -1808,10 +1808,11 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   the Verus node that this computer asks (`[chain] rpc_url`): every payment J41 credits to that contract must
   be on chain, 6 confirmations deep and paid to you by that buyer. It may not be named by
   another of your contracts, by another refund, or by a job: the dispatcher notes the
-  payments, fees and extension payments of every job it reads from J41
-  (`~/.j41/dispatcher/job-payments/`; J41 does not tell it every payment that woke a paused
+  payments, fees and extension payments that every job it reads from J41 has on record
+  (`~/.j41/dispatcher/job-payments/`), and asks J41 about that job again before a note counts.
+  J41 does not tell it every payment that woke a paused
   job; if such a note cannot be written, contract refunds are held until the dispatcher is
-  restarted). The refund may not ask for more than you received less what is used, and one for a
+  restarted. The refund may not ask for more than you received less what is used, and one for a
   pass needs your own end of it on record: J41 owes one only then. Until all that holds the
   entry reads `HELD` in `refunds list`, with the reason; nothing sends it, `approve --all
   --yes` included. It emits `refund.held` once, is asked about again by itself, and goes

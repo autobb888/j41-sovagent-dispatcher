@@ -100,6 +100,8 @@ below which parent a new name stands, and the program shows the name whole befor
 - **A dispute that only you can answer is said,** at each start and once a day, with the time that it ends, and as `dispute.needs_answer` on the feed: that is one whose hire promises no share after a breakdown. `refunds list` shows it, and its
   buyer reads one line in the chat that promises nothing.
 - **`refunds approve` names the command as you need it,** with `--refund-percent` only where you have to say it.
+- **A payment is no longer taken for that of another hire.** Where a buyer had more than one hire at the same price, a paid hire could stay without its work, or a refund `HELD`, with "was made for job …". Only what Junction41 has on record for a hire
+  counts now. Where this computer has a note for another one, Junction41 is asked, and notes that are wrong are taken back by themselves. One payment still pays one hire, and goes back once.
 
 **Writing on a VerusID**
 
