@@ -23379,6 +23379,7 @@ program
       const sealed = sealedForCommand(agentId);
       const isSealed = sealed.service.isSealed(sealed.agentInfo, jobId, job);
       if (isSealed && !job?.jobHash) throw new Error('Junction41 doesn\'t show this sealed hire now, so nothing was answered. Try again in a moment');
+      const noRedo = whyNotAgain(job);
       const terms = termsOfHire({ dir: DISPATCHER_DIR, jobId, job });
       const open = action === 'rework' ? null : await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/dispute`).catch(() => null); // without it Junction41 refuses it too
       const least = leastForOwn(open, { seller: keys.iAddress, buyer: job.buyerVerusId });
@@ -23390,7 +23391,6 @@ program
       if (share.no) {
         console.error(`❌ ${share.no}. Nothing was answered.`);
         process.exit(1);
-      const noRedo = whyNotAgain(job);
       }
       const refundPercent = share.percent;
 
