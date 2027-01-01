@@ -107,7 +107,7 @@ function createSdkStub(scenario = {}) {
   };
 
   /** Client bound to one agent (or to no agent at all, for the version probe). */
-  function makeClient(agentRec) {
+  function makeClient(agentRec, reads) {
     const agentId = agentRec ? agentRec.id : '(no-agent)';
 
     const explicit = {
@@ -129,6 +129,7 @@ function createSdkStub(scenario = {}) {
     const handler = {
       get(_t, prop) {
         if (typeof prop === 'symbol' || prop === 'then' || prop === 'inspect') return undefined;
+        if (prop === 'reads') return reads;
         return async (...args) => {
           const fault = applyFault(nextFault(agentId, prop));
           if (fault.kind === 'throw') {
@@ -153,7 +154,7 @@ function createSdkStub(scenario = {}) {
             tag = `unstubbed:client.${prop}`;
             result = null;
           }
-          record({ agent: agentId, call: tag, args, ok: true, result });
+          record({ agent: agentId, call: tag, args, ok: true, result, ...(reads && { reads }) });
           return result;
         };
       },
@@ -172,7 +173,7 @@ function createSdkStub(scenario = {}) {
       this.iAddress = cfg.iAddress;
       this._rec = chain.get(cfg.iAddress || cfg.identityName);
       this._agentId = this._rec ? this._rec.id : (cfg.identityName || 'unknown');
-      this.client = makeClient(this._rec);
+      this.client = makeClient(this._rec, cfg.reads);
       this._client = this.client;
     }
 

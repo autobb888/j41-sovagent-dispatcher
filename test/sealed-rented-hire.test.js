@@ -74,6 +74,16 @@ test('a computer that may be rented out: before the wait a buyer reads that the 
   }
 });
 
+test('`hire --pay` that waits no longer: it says that nothing is paid, that the order stands, and what pays it once the seller has taken it', async (t) => {
+  const x = await world(t, 'computer');
+  const { out } = await x.order(['--pay'], { env: { J41_ACCEPT_WAIT_MS: '1' } });
+  const [job] = [...x.s.j41.jobs.values()];
+  assert.deepEqual([out.code, out.retryable, out.jobId, job.status, x.broadcasts.length], ['ACCEPT_PENDING', true, job.id, 'requested', 0], JSON.stringify(out));
+  for (const words of ['so nothing is paid. The order stands: don\'t order again.', `pay for it with: j41-dispatcher pay one ${job.id}   While your dispatcher runs, j41-dispatcher attention names it then.`, `j41-dispatcher cancel one ${job.id}`]) assert.ok(out.message.includes(words), out.message);
+  await x.s.program.poll();
+  assert.equal((await x.run(['pay', 'one', job.id])).out.code, 'PAID', 'and that command does it');
+});
+
 test('who orders a computer without a word sends its seller none: only the key', async (t) => {
   const x = await world(t, 'computer');
   const { out } = await x.order();

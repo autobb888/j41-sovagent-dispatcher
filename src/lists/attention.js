@@ -1,7 +1,7 @@
 'use strict';
 /**
  * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
- * data that is paid and not opened, wallets that are empty, VerusIDs that buy and that nobody can take back, and the Verus node. Complaints whose time to
+ * orders that nobody has paid, data that is paid and not opened, wallets that are empty, VerusIDs that buy and that nobody can take back, and the Verus node. Complaints whose time to
  * answer is over come first (`isOverdue`), then money that waits, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
@@ -257,6 +257,18 @@ const disputes = ({ items, notAsked }, agentsDir) => ({
   notAsked,
 });
 
+const ORDERED = { 'gpu-rental': 'a computer', 'api-endpoint': 'the use of a model', dataset: 'data' };
+/** Orders that were taken and that nobody has paid: one of a sovagent here, or one that a computer here is kept for. */
+const unpaid = ({ items, notAsked }) => ({
+  items: items.map(({ is, jobId, agentId, serviceType, buyer, seller, since, until, amount, currency }) => item('order', jobId, {
+    key: `order:${jobId}:${is === 'kept' ? 'seller' : 'buyer'}`, agentId, since, until, amount: amount == null ? null : String(amount), currency,
+    ...(is === 'kept'
+      ? { who: buyer, text: `Your computer is kept for an order of ${said(buyer ?? 'a buyer', 60)}, and it isn't paid yet. Nobody else gets the computer meanwhile. To let go of it, say no to the order.`, do: `j41-dispatcher decline ${agentId} ${jobId}` }
+      : { who: seller, text: `The seller${seller ? ` ${said(seller, 60)}` : ''} has taken your order of ${ORDERED[serviceType] ?? 'work'}, and it isn't paid yet. Nothing is begun before that.`, do: `j41-dispatcher pay ${agentId} ${jobId}` }),
+  })),
+  notAsked,
+});
+
 const byDate = (a, b) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
 const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMoney - a.isMoney) || byDate(a.until, b.until) || byDate(a.since, b.since) || (a.key < b.key ? -1 : 1);
 
@@ -264,7 +276,7 @@ const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMo
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder
  * @param {string} [o.agentsDir]
- * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
+ * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>, unpaid: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
  * @param {string} [o.whyNot] - why `running` is null
  * @param {(rows: object[], whoOf: (row: object) => string|null) => Promise<object[]>} o.addWarnings - what is noted about the other side of each (warning-mark.js)
  * @returns {Promise<{items: object[], next: null, notAsked: {what: string, why: string}[]}>}
@@ -276,6 +288,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
   const sources = [
     ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)], ['the Verus node', () => verusNode(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
+    ['orders that nobody has paid', async () => (running ? unpaid(await running.unpaid()) : null)],
   ];
   for (const [what, look] of sources) {
     try {

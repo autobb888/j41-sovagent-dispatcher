@@ -137,6 +137,8 @@ function createSeller({
     const isNew = s.code !== code || s.part?.id !== part?.id;
     Object.assign(s, { code, sentence: sentenceOf(e), isForNode, part, wait, until: now() + wait, since: isNew ? now() : s.since, laters: s.laters + 1 });
     if (code === 'HIRE_KEYS_LOST_HERE') s.stage = 'lost';
+    // The buyer's own message often comes a moment after Junction41's. So that it isn't here is said at the next look, and not at the first.
+    if (code === 'HIRE_REJECTION_UNPROVEN' && now() - s.since < wait) return;
     tell(s, part ? `${code} ${part.id}` : code, `${code}: ${sentenceOf(e)}`);
     if (isNew || (!part && !isForNode)) emit('job.held', { jobId: s.jobId, agentId: me.id, code, reason: s.sentence, sealed: true });
   }

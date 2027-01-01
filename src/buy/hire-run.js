@@ -409,7 +409,9 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       say('   Waiting for the seller to take it, two minutes at most …');
       try { job = await sealedBuyer.buyer.payable(sealedHire, { waitMs: acceptWaitMs }); } catch (e) {
         if (e.code !== 'ACCEPT_PENDING' && e.code !== 'ACCEPT_UNCHECKED') throw e;
-        fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}${ifRentedOut ? `. ${ifRentedOut}` : ''}`, { ...at, retryable: true });
+        const payIt = `j41-dispatcher pay ${buyerAgentId} ${job.id}`;
+        if (e.code === 'ACCEPT_UNCHECKED') fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: ${payIt}`, { ...at, retryable: true });
+        fail(e.code, `The seller hasn't taken this order yet, so nothing is paid. The order stands: don't order again. Once they have taken it, pay for it with: ${payIt}   While your dispatcher runs, j41-dispatcher attention names it then.${ifRentedOut ? ` ${ifRentedOut}` : ''}`, { ...at, retryable: true });
       }
     }
     let before = null;
@@ -423,7 +425,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       say('   Waiting for the seller to take it, two minutes at most …');
       try { job = await takenByNow({ job, read: () => client.getJob(job.id), waitMs: acceptWaitMs, now, sleep }); } catch (e) {
         if (e.code !== 'ACCEPT_PENDING') throw e;
-        fail(e.code, `${e.message} ${job.id} is ordered: don't hire again. Once the seller has taken it, pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { ...at, retryable: true });
+        fail(e.code, `${e.message} ${job.id} is ordered: don't hire again. Once the seller has taken it, pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}   While your dispatcher runs, j41-dispatcher attention names it then.`, { ...at, retryable: true });
       }
       const no = whyNotPayable(job);
       if (no) fail(no.code, no.message, { ...at, status: job.status });

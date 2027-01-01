@@ -67,8 +67,19 @@ test('handleWebhookEvent has no preamble that refuses a locally absent job', () 
   const preamble = CLI.slice(start, sw);
   assert.doesNotMatch(preamble, /ownsActive|ownsQueued|assignedAgent/,
     'ownership bind must not live in the preamble — job.requested/job.started have no local job yet');
-  assert.doesNotMatch(preamble, /state\.active\.(get|has)\(jobId\)/,
+  // A rented computer is looked up there for a payment of a sealed hire, by whoever may speak for it (the test after this one). A job that isn't here is refused by nobody.
+  assert.doesNotMatch(preamble, /!\s*\(?\s*state\.active\.(get|has)\(jobId\)|state\.active\.(get|has)\(jobId\)\s*(===?|==)/,
     'preamble must not refuse a locally absent job');
+});
+
+test('a payment of a sealed hire holds its rented computer only at the word of the sovagent that rents it out', async () => {
+  for (const [who, isHeld] of [['agent-2', false], ['agent-1', true]]) {
+    const { state, gpuJob } = bindState();
+    gpuJob.isSealed = true;
+    state.sealedHires = { heard: async () => true };
+    await handleWebhookEvent(state, who, { event: 'job.payment.conflicted', data: { jobId: 'gpu-job-1' } });
+    assert.equal(Boolean(gpuJob.paymentHoldAt), isHeld, who);
+  }
 });
 
 test('job.cancelled bind lives inside the case, not as a preamble', () => {

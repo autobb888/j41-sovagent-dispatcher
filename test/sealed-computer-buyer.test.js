@@ -1,6 +1,7 @@
 'use strict';
 /** A computer that somebody rents in a sealed hire, with the buyer's own commands: the way in, more time, and the end (helpers/sealed-way-cli.js). */
 process.env.NODE_ENV = 'test';
+require('./helpers/own-home');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

@@ -4,6 +4,7 @@
  * command reads a plain sentence, that nothing was ordered, and nothing of those words; and no money moves. A new command that orders belongs in here.
  */
 process.env.NODE_ENV = 'test';
+require('./helpers/own-home');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createBuyerScene, SELLER: WINNER, BUYER, LISTING } = require('./helpers/sealed-buyer-scene');

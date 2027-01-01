@@ -67,7 +67,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
         return;
       }
       inStatus(job, 'requested');
-      Object.assign(job, { accept: { ...parts, signature: b.signature, form: 'signmessage' }, accepted: true, status: 'accepted' });
+      Object.assign(job, { accept: { ...parts, signature: b.signature, form: 'signmessage' }, accepted: true, status: 'accepted', payBy: new Date(now() + 4 * 3_600_000).toISOString() });
     },
     async deliver(job, who, b) {
       only(who, job.seller);

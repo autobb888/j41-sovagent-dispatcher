@@ -250,6 +250,20 @@ test('stopRentalJob releases the lease, returns the agent, and never touches con
   assert.equal(state.available[0] && state.available[0].id, 'gpu-1');
 });
 
+test('a sealed hire hears at once that its computer was taken down, unless it asked for that itself: nobody else tells its buyer', async () => {
+  const agentInfo = { id: 'gpu-1' };
+  const heard = [];
+  const state = {
+    active: new Map(), available: [], retries: new Map(), emitEvent() {}, computeSupply: { getLeases: () => [], releaseLease: async () => {} },
+    sealedHires: { of: (who) => who === agentInfo && { seller: { heard: (jobId) => heard.push(jobId) } } },
+  };
+  for (const [jobId, isSealed, more] of [['job-1', true], ['job-2', true, { isAsked: true }], ['job-3', false]]) {
+    state.active.set(jobId, { kind: 'gpu-rental', leaseId: `home:${jobId}`, agentId: 'gpu-1', agentInfo, isSealed });
+    await stopRentalJob(state, jobId, more);
+  }
+  assert.deepEqual(heard, ['job-1']);
+});
+
 test('shouldTeardownRental releases on completed or cancel, and keeps a delivered lease until expiry', () => {
   const lease = { id: 'home:1', jobId: 'job-1', state: 'ready', expiresAt: 5000 };
   const state = {

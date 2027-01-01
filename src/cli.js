@@ -8512,12 +8512,6 @@ program
     console.log(door.state().line);
     for (const line of require('./signer/move').whoCant({ door, agentsDir: AGENTS_DIR, network: J41_NETWORK })) console.log(`⚠️  ${line}`);
     console.log(`Agents: ${formatIdentitySummary(classifyIdentities(AGENTS_DIR))}`);
-    for (const id of agents) {
-      const saved = (() => { try { return loadSavedProfile(id); } catch { return null; } })();
-      if (!saved || !saved.profile) continue;
-      const n = Array.isArray(saved.services) ? saved.services.length : 0;
-      if (n === 0 && !sellsCatalog(kindSold(id))) console.log(`${id} has a profile but no service — buyers cannot hire it.`); // data and skills are in their catalog, and whether somebody can order from it is said below
-    }
     console.log(`Max concurrent: ${MAX_AGENTS}${MAX_AGENTS_AUTO ? ' (auto)' : ' (owner override)'}`);
     if (MAX_AGENTS_AUTO) {
       console.log(capacityLine({
@@ -9609,6 +9603,7 @@ program
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
       }, proxyContext, { contractLookup, publicUrl: options.webhookUrl, site });
+      await sayWhatTheyTake(state, readyAgents); // the door is open, so a model can be called from here on
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
@@ -9714,6 +9709,7 @@ program
       console.log(`Mode: POLL (60s interval)\n`);
       noteContractsInPollMode(state);
 
+      await sayWhatTheyTake(state, readyAgents);
       await openAgentChats(state, readyAgents);
       state.hearFrom = (agentInfo) => openAgentChats(state, [agentInfo]);
       if (state.chats.size > 0) {
@@ -10080,6 +10076,8 @@ program
       }
       if (live.length > 10) console.log(`  … and ${live.length - 10} more`);
       console.log('');
+      // By its listings at Junction41, because this computer has no copy of each. Data and skills are in their catalog, and whether somebody can order those is said below.
+      for (const { id } of live.filter((a) => sellsNothing(a) && !sellsCatalog(kindSold(a.id)))) console.log(`  ${id} has no listing, so nobody can hire it.`);
       // Whether a sovagent takes sealed hires is known once its key is at Junction41, or can't get there now.
       const selling = live.filter((a) => !sellsNothing(a));
       announcing.then(async () => {
@@ -18171,6 +18169,19 @@ async function settleHeldPayment(state, jobId, way) {
   if (error) return { error };
   clearHeldHire(state, jobId);
   return { ok: true, jobId, way };
+}
+
+/**
+ * Says to Junction41 which orders these sovagents take now, before anything else of a start asks for their work. It notes what a program reads (X-J41-Reads) with that question, and another
+ * answer only a minute later. Until it has heard it, it sends buyers of a computer or a model away, as from a program that is too old: signing in alone makes a sovagent online.
+ */
+async function sayWhatTheyTake(state, agents) {
+  for (const agentInfo of sellersOf(agents)) {
+    try {
+      await canTakeOf(state).freshen(agentInfo);
+      await (await getAgentSession(state, agentInfo)).client.getMyJobs({ role: 'seller', limit: 1 });
+    } catch (e) { console.log(`[Reads] ${agentInfo.id}: what it takes wasn't said to Junction41 yet (${untrusted(e.message, 200)}). The next look for its work says it.`); }
+  }
 }
 
 /**

@@ -32,6 +32,7 @@ const test = require('node:test');
 const cli = require('../src/cli.js');
 const { createSupplyController, setRentalLeaseHooks } = require('../src/compute-supply');
 const { loadActiveJobs } = require('../src/config');
+const { payUntil } = require('../src/hire-pay');
 const { isTimeAgreed } = require('../src/sealed-hires/asks');
 const { loadDispatcherConfig } = require('../src/config-loader');
 const { registerProvider } = require('../src/providers');
@@ -114,6 +115,21 @@ test('from the order to the end: the poll takes it and starts it, the payment ho
   await s.program.poll();
   assert.equal(s.box().isRemoved, true);
   assert.deepEqual([s.program.state.active.size, s.program.state.available.length], [0, 1]);
+});
+
+test('a computer that is kept for an order which nobody has paid is known to its seller, and a paid one or one that was let go isn\'t', async (t) => {
+  const s = await world(t);
+  const kept = () => s.program.service.keptUnpaid().map(({ jobId, agentId, job }) => [jobId, agentId, job.buyerVerusId, payUntil(job)]);
+  s.j41.saysPayBy = true;
+  const one = await s.taken();
+  await s.program.poll(); // it reads there that its yes is known
+  assert.deepEqual(kept(), [[one.job.id, 'gpu', BUYER, one.job.payBy]], s.lines.join('\n'));
+  assert.ok(Date.parse(one.job.payBy) > Date.now());
+  await s.program.client.declineJob(one.job.id, { reason: 'other' });
+  await s.look(one);
+  assert.deepEqual(kept(), []);
+  await s.hired();
+  assert.deepEqual(kept(), []);
 });
 
 test('a dispute about it starts no worker, and after a crash nobody files a refund: the hire goes on', async (t) => {
