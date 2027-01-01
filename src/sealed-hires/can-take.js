@@ -27,11 +27,13 @@ const WHY = {
   DATA_ADDRESS_HERE: ['Its address stands only on this computer yet, and not in its listing', 'Publish it: j41-dispatcher data-setup <sovagent>, without --no-register'],
   JOB_IMAGE_OLD: ['What its jobs run in was built by an older version', 'Build it again: j41-dispatcher build-image'],
 };
-/** Why nobody can order this kind from a sovagent at this moment, and what to do: one line for a person. */
-function notNow(id, kind, code) {
-  const [why, todo] = WHY[code] ?? [`This computer can't give it now (${code})`, 'See what is missing: j41-dispatcher doctor'];
-  return `Nobody can order ${WHAT[kind]} from ${id} now. ${why}. ${todo.replaceAll('<sovagent>', id)}`;
+/** Why nobody can order this kind from a sovagent at this moment, and what to do: { code, why, todo, text }, of which `text` is one line for a person. */
+function whyNotNow(id, kind, code) {
+  const [why, how] = WHY[code] ?? [`This computer can't give it now (${code})`, 'See what is missing: j41-dispatcher doctor'];
+  const todo = how.replaceAll('<sovagent>', id);
+  return { code, why, todo, text: `Nobody can order ${WHAT[kind]} from ${id} now. ${why}. ${todo}` };
 }
+const notNow = (id, kind, code) => whyNotNow(id, kind, code).text;
 
 /**
  * @param {object} o
@@ -58,11 +60,13 @@ function createCanTake({ sells, trouble, isThere = async () => true, log = () =>
       if (!code && was[kind]) log(`[Sealed hire] ${WHAT[kind][0].toUpperCase()}${WHAT[kind].slice(1)} can be ordered from ${id} again`);
     }
   }
+  const stopped = (id) => Object.entries(inTheWay.get(id) ?? {}).filter(([, code]) => code).map(([kind, code]) => whyNotNow(id, kind, code));
   return {
     /** By the last look. None before the first one. */
     words: (id) => last.get(id) ?? [],
-    /** What it sells and can't give now, by the last look: a line for each. */
-    notNow: (id) => Object.entries(inTheWay.get(id) ?? {}).filter(([, code]) => code).map(([kind, code]) => notNow(id, kind, code)),
+    /** What it sells and can't give now, by the last look: a line for each, or with why and what to do apart. */
+    notNow: (id) => stopped(id).map(({ text }) => text),
+    whyNotNow: stopped,
     /** Looks again. Only the first look is waited for: later the one before is good enough until this one is done. */
     async freshen(agentInfo) {
       const its = look(agentInfo).catch(() => { last.set(agentInfo.id, []); });

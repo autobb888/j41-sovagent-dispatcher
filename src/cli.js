@@ -1662,35 +1662,44 @@ async function guidedSources() {
 }
 
 /**
- * For `doctor` and `start`: can each sovagent here be hired now, for work, data or a skill? Asked as a buyer asks, with no key and no sign-in. `webhookUrl`: what this
- * dispatcher was started with, '' for nothing. Left out where another one may run with an address that isn't known here.
+ * For `doctor`, `start` and `attention`: can what each sovagent here sells be ordered now? Asked as a buyer asks, with no key and no sign-in. `webhookUrl`: what this
+ * dispatcher was started with, '' for nothing. Left out where another one may run with an address that isn't known here: that one is asked what it can't give now.
+ * `isJustStarted`: as for hiredNow. `runs`: what that one says of itself, where it asks this.
  */
-async function hiresNow(wanted = listRegisteredAgents(), { webhookUrl } = {}) {
+async function hiresNow(wanted = listRegisteredAgents(), { webhookUrl, isJustStarted = false, runs = null } = {}) {
   const { hiredNow } = require('./sealed-hires/can-be-hired');
   const { sellingTrouble } = require('./sealed-hires/sovguard-command');
   const { createIntakeStore } = require('./access-contract-intake');
   const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
   const [partsOf, client, network] = [sovguardPartsOf(), new J41Client({ app: APP, apiUrl: J41_API_URL }), IS_MAINNET ? 'verus' : J41_NETWORK];
   const isRunning = await require('./lock-leftovers').dispatcherRuns(DISPATCHER_DIR);
+  if (isRunning && webhookUrl === undefined) runs ??= await whatRuns();
   const one = async (id) => {
     const { iAddress } = loadAgentKeys(id) ?? {};
     const kind = kindSold(id);
     if (!iAddress || (kind !== 'agent' && !await isKindSealed(kind))) return [];
     const { said, published } = partsOf(id);
+    let rows = [];
+    const listed = async () => { rows = (await client.getAgentServices(iAddress).catch((e) => { if (e?.statusCode === 404) return null; throw e; }))?.data ?? []; return rows; };
     const is = await hiredNow({
-      id, kind, iAddress, published, client: () => client, epochs: createIntakeStore(path.join(AGENTS_DIR, id), { keystore }).epochs, isRunning, isOn: sealedAreOn(),
+      id, kind, iAddress, published, listed, isJustStarted, runs: runs && { version: runs.version ?? null, notNow: runs.agents.find((a) => a.id === id)?.notNow ?? [] }, client: () => client, epochs: createIntakeStore(path.join(AGENTS_DIR, id), { keystore }).epochs, isRunning, isOn: sealedAreOn(),
       sovguardTrouble: () => sellingTrouble({ network, agentId: id, said, published }), doorTrouble: () => {
         const { dataEndpointRefusal, webhookAllowHosts } = require('./data-setup');
         if (dataEndpointRefusal(loadAgentConfig(id), { allowHosts: webhookAllowHosts(loadDispatcherConfig(), webhookUrl) })) return 'NO_ADDRESS';
         return webhookUrl === '' ? 'NO_DOOR' : null;
       },
     });
-    // One that only buys has no listing, here or on the chain, and needs no line.
-    return listedServices(id).length || (is.canBe !== null && is.code !== 'NOTHING_FOR_SALE') ? [is] : [];
+    // One that only buys has no listing, here, on the chain or at Junction41, and needs no line.
+    return kind !== 'agent' || listedServices(id).length || rows.some((row) => row.status === 'active') || (is.canBe !== null && is.code !== 'NOTHING_FOR_SALE') ? [is] : [];
   };
   const [ids, all] = [[...wanted], []];
   while (ids.length) all.push(...await Promise.all(ids.splice(0, 5).map(one)));
   return all.flat();
+}
+
+/** What the dispatcher that runs on this computer says of its sovagents: { agents, version }, or null where it can't be asked. One from before this names no version there. */
+async function whatRuns() {
+  try { return await require('./control-client').controlCall('GET', '/v1/agents', null, { port: loadDispatcherConfig().runtime.control_api_port }); } catch { return null; }
 }
 
 async function doctorLiveInputs() {
@@ -3820,11 +3829,11 @@ const isReadableStill = async (kind) => ['compute', 'model'].includes(kind) && !
 
 /**
  * For `start`: why nobody can order from a sovagent at this moment and what to do, and who can read the orders. What this computer itself can't give is said of all of them, the rest of
- * the first ten. `taken`: whose reads them, by the sovagents whose key Junction41 has. Of data and skills more than the key belongs to it. `webhookUrl`: as for hiresNow.
+ * the first ten, also of who has a key at Junction41: a listing of theirs may still stand there alone. `taken`: whose reads them, by the sovagents whose key it has. `webhookUrl`: as for hiresNow.
  */
 async function sellersLines(state, sellers, taken, webhookUrl) {
   const shown = sellers.slice(0, 10).map(({ id }) => id);
-  const looked = await hiresNow(shown.filter((id) => !taken.has(id) || sellsCatalog(kindSold(id))), { webhookUrl }).catch(() => []);
+  const looked = await hiresNow(shown, { webhookUrl, isJustStarted: true }).catch(() => []);
   const stopped = new Map(looked.filter((is) => is.canBe === false).map((is) => [is.id, is.text]));
   const lines = [];
   for (const { id, ...more } of sellers) {
@@ -11933,9 +11942,10 @@ async function runHireabilityDoctor(agentId, options) {
         },
       };
     }
-    const diagnosis = diagnoseAgent(snapshotOrErr);
+    const diagnosis = diagnoseAgent({ ...snapshotOrErr, agentId: t.id });
     const is = sealed.get(t.id);
     if (is?.canBe === false) {
+      diagnosis.blockers = diagnosis.blockers.filter(({ code }) => !['no_active_service', 'stale_onchain_service'].includes(code)); // it knows better why, and what helps
       diagnosis.hireable = false;
       diagnosis.blockers.push({ code: is.code.toLowerCase(), problem: is.why, fix: is.todo });
     } else if (is?.canBe === null) diagnosis.warnings.push(is.text);
@@ -19607,7 +19617,8 @@ function agentContractWallet(state, agentInfo) {
 function listRoutesOf(state, frontDoor) {
   const { createLists } = require('./lists');
   const { listRoutes } = require('./lists/routes');
-  const running = require('./lists/running').createRunning({ state, sessionOf: (agentInfo) => getAgentSession(state, agentInfo), book: () => frontDoor.door?.book ?? null });
+  const running = require('./lists/running').createRunning({ state, sessionOf: (agentInfo) => getAgentSession(state, agentInfo), book: () => frontDoor.door?.book ?? null,
+    hiresNow: (ids) => hiresNow(ids, { runs: { version: require('../package.json').version, agents: ids.map((id) => ({ id, notNow: canTakeOf(state).whyNotNow(id) })) } }) });
   return listRoutes(createLists({ dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, running, warnings: accountWarnings() }), accountWarnings());
 }
 
@@ -26257,7 +26268,7 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    loadAgentKeys, pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
+    loadAgentKeys, pollForJobs, listRoutesOf, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
     };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.

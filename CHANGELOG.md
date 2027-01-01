@@ -51,6 +51,9 @@ below which parent a new name stands, and the program shows the name whole befor
   dispute about the same order needs the proof.
 - **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
   name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
+- **`doctor`, `start` and `attention` say when nobody can order from you, why, and the one command that helps.** `doctor` asks Junction41 what it lists of each sovagent and whether it takes orders for that, so there is no ✅ beside something that nobody can
+  order: data that is still offered by colour, kind or taste (`datasets publish`), a model or a computer whose listing stands only at Junction41 (`keys move`), or an older dispatcher that still runs (stop it, and start it again). `attention` has it
+  while the dispatcher runs. Who has just updated isn't told to update once more.
 
 **Computers and models are sealed**
 

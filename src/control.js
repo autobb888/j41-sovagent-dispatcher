@@ -410,9 +410,11 @@ function buildAgents(state) {
       reason: isHeld ? (gone.code || 'model_gone').toLowerCase() : ((diag && diag.blockers[0]) ? diag.blockers[0].code : null),
       reasonText: gone ? require('./model-check.js').modelGoneText(gone) : state.modelEnding?.get(a.id) ?? null,
       activeServices: svcs.filter(s => s && s.status === 'active').length,
+      // What it sells and can't give at this moment, with why and what to do. `doctor` says it too.
+      notNow: state.canTake?.whyNotNow(a.id) ?? [],
     };
   });
-  return { agents };
+  return { agents, version: require('../package.json').version };
 }
 
 const EARNINGS_TTL_MS = 60000;

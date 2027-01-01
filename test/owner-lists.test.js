@@ -119,7 +119,7 @@ test('refunds: files that are missing, empty or damaged', async (t) => {
 
 test('attention: money first, then what has a deadline, and what couldn\'t be looked at', async (t) => {
   const f = folder(t);
-  assert.deepEqual(await createLists({ dir: f.dir }).attention(), { items: [], next: null, notAsked: [{ what: 'hires that are held back', why: 'the dispatcher isn\'t running' }, { what: 'disputes', why: 'the dispatcher isn\'t running' }] });
+  assert.deepEqual(await createLists({ dir: f.dir }).attention(), { items: [], next: null, notAsked: [{ what: 'hires that are held back', why: 'the dispatcher isn\'t running' }, { what: 'disputes', why: 'the dispatcher isn\'t running' }, { what: 'what nobody can order', why: 'the dispatcher isn\'t running' }] });
 
   putRefunds(f);
   const bought = (no, more) => f.put(`purchases/pur_${no.repeat(32)}.json`, { v: 1, version: 1, id: `pur_${no.repeat(32)}`, kind: 'agent', seller: 'iSeller', sellerName: 'shop@', buyerAgent: 'agent-1', createdAt: '2026-12-26T10:00:00.000Z', updatedAt: '2026-12-26T10:00:00.000Z', offer: { total: '1.05', currency: 'VRSCTEST' }, ...more });
@@ -186,6 +186,52 @@ function shop(count) {
     jobsOf: async (id, { limit, offset }) => { asked.push([id, limit, offset]); return jobs.filter((j) => j.agent === id).slice(offset, offset + limit); },
   };
 }
+
+test('attention: what nobody can order from a sovagent, in the same words as `doctor`, and only those are looked at of whom something says so', async (t) => {
+  const f = folder(t);
+  const SINCE = Date.parse('2026-12-26T11:00:00Z');
+  const asked = [];
+  const said = { text: 'Nobody can order from data-1 now. What it sells is offered in the way from before. Publish it: j41-dispatcher datasets publish data-1', todo: 'Publish it: j41-dispatcher datasets publish data-1' };
+  const answers = {
+    'data-1': { id: 'data-1', canBe: false, ...said }, 'agent-2': { id: 'agent-2', canBe: true }, 'agent-3': { id: 'agent-3', canBe: null, text: 'agent-3: it isn\'t known now whether it can be hired.' },
+    'model-1': { id: 'model-1', canBe: false, text: 'Its text', todo: 'Look whether its program runs' },
+  };
+  const state = {
+    agents: ['data-1', 'agent-2', 'agent-3', 'model-1', 'agent-4'].map((id) => ({ id })),
+    sellerNotices: { ordersSince: (id) => (['data-1', 'agent-2', 'agent-3'].includes(id) ? SINCE : null) }, canTake: { notNow: (id) => (id === 'model-1' ? ['a line'] : []) },
+  };
+  let at = NOW;
+  const make = (more) => createRunning({ state, sessionOf: async () => ({ client: { getMyJobs: async () => ({ data: [] }) } }), now: () => at, hiresNow: async (ids) => { asked.push(ids); return ids.flatMap((id) => answers[id] ?? []); }, ...more });
+  const look = async (running) => {
+    const is = await createLists({ dir: f.dir, running, now: () => at }).attention();
+    return { items: is.items.filter((i) => i.about === 'orders'), notAsked: is.notAsked };
+  };
+  const running = make();
+  const { items, notAsked } = await look(running);
+  assert.deepEqual(items.map(({ key, agentId, since, text, do: next }) => [key, agentId, since, text, next]), [
+    ['orders:data-1', 'data-1', new Date(SINCE).toISOString(), said.text, 'j41-dispatcher datasets publish data-1'], ['orders:model-1', 'model-1', null, 'Its text', null],
+  ]);
+  assert.deepEqual(notAsked, [{ what: 'whether agent-3 can be ordered from', why: 'agent-3: it isn\'t known now whether it can be hired.' }]);
+  at += 59_000;
+  await look(running);
+  assert.deepEqual(asked.splice(0), [['data-1', 'agent-2', 'agent-3', 'model-1']], 'kept for a minute');
+  at += 2000;
+  state.sellerNotices = undefined; // nothing was heard yet
+  state.canTake = undefined;
+  assert.deepEqual(await look(running), { items: [], notAsked: [] });
+  assert.deepEqual(asked, [], 'nobody is looked at without a reason');
+
+  // Many of them: some at a time, and it is said.
+  state.agents = Array.from({ length: 30 }, (_, i) => ({ id: `s${String(i).padStart(2, '0')}` }));
+  state.sellerNotices = { ordersSince: () => SINCE };
+  for (const { id } of state.agents) answers[id] = { id, canBe: false, text: `${id} stands still`, todo: 'x' };
+  const many = await look(make());
+  assert.deepEqual([asked.splice(0).map((ids) => ids.length), many.items.length, many.notAsked], [[20], 20, [{ what: 'whether 10 more can be ordered from', why: 'all of them: j41-dispatcher doctor' }]]);
+  const broken = await look(make({ hiresNow: async () => { throw new Error('no folder'); } }));
+  assert.deepEqual([broken.items, broken.notAsked], [[], [{ what: 'what nobody can order', why: 'no folder' }]]);
+  const { stdout } = cli(f.home, ['attention']);
+  assert.match(stdout, /Not looked at: .*what nobody can order.*\(the dispatcher isn't running\)/);
+});
 
 test('sales: 5,000 of them a page at a time, each once and in order, and what was paid back', async (t) => {
   const f = folder(t);

@@ -84,12 +84,12 @@ function diagnoseAgent(input) {
     isApiEndpoint,
     refresh,
     funding,
+    agentId = '<agent-id>',
   } = input || {};
 
   const blockers = [];
   const warnings = [];
   const netCur = networkCurrency(network);
-  const agentId = '<agent-id>';
 
   // ── status-derived blockers / warnings ──
   if (platformStatus == null) {
@@ -101,7 +101,7 @@ function diagnoseAgent(input) {
       // Must be a REAL on-chain activate. --platform-only sets only J41's live availability (platform_status, which
       // the indexer never writes); an on-chain status that reads inactive keeps blocking hires (Task 4 fix round 1).
       fix:
-        `node src/cli.js activate ${agentId} — this must be a real on-chain activate ` +
+        `j41-dispatcher activate ${agentId} — this must be a real on-chain activate ` +
         `(without --platform-only, which sets only J41's live availability and leaves an inactive on-chain status blocking hires)`,
     });
   } else if (platformStatus === 'revoked') {
@@ -115,7 +115,7 @@ function diagnoseAgent(input) {
     blockers.push({
       code: 'agent_pending',
       problem: 'agent onboarding is still pending and is not yet live',
-      fix: `finalize onboarding: node src/cli.js finalize ${agentId}`,
+      fix: `finalize onboarding: j41-dispatcher finalize ${agentId}`,
     });
   } else if (platformStatus !== 'active') {
     // Catch-all: any present status that is neither 'active' nor a specifically
@@ -123,7 +123,7 @@ function diagnoseAgent(input) {
     blockers.push({
       code: 'agent_not_active',
       problem: `agent status is '${platformStatus}' (not active) — buyers cannot hire it`,
-      fix: 'investigate the on-chain status; run: node src/cli.js doctor <agent-id> --refresh',
+      fix: 'investigate the on-chain status; run: j41-dispatcher doctor ' + agentId + ' --refresh',
     });
   }
 
@@ -136,19 +136,17 @@ function diagnoseAgent(input) {
     blockers.push({
       code: 'no_active_service',
       problem: 'agent has no active service offering, so it cannot be hired',
-      fix: `add and activate at least one service: node src/cli.js dashboard (Configure Services), or node src/cli.js finalize ${agentId}`,
+      fix: `add and activate at least one service: j41-dispatcher dashboard (Configure Services), or j41-dispatcher finalize ${agentId}`,
     });
   }
 
-  // Stale on-chain service listing — the indexer's view of services is behind
-  // chain and must be republished.
-  // NOTE: `finalize` is used here as the republish command; confirm the exact
-  // republish subcommand against the live CLI before relying on it.
+  // Junction41 read the identity just now, and no listing stands on it. What puts one there depends on what is sold: of a seller `doctor` says it
+  // (sealed-hires/can-be-hired.js), in the place of this.
   if (refresh && refresh.services === false) {
     blockers.push({
       code: 'stale_onchain_service',
-      problem: 'on-chain service listing is stale / out of sync with the indexer',
-      fix: `republish the on-chain service listing: node src/cli.js finalize ${agentId}`,
+      problem: 'Junction41 reads no listing on its VerusID',
+      fix: `look at what stands there: j41-dispatcher inspect ${agentId}`,
     });
   }
 

@@ -174,6 +174,8 @@ function createPublished({ me, network, node, client, now = Date.now, takes = TA
     }),
     /** Does the chain have a listing with that name at all, on or off? By the newest that can be had: nothing is kept long for a no. */
     isNamed: async (name) => agreed(await read(AGAIN_MS), (i) => allOf(i).some((entry) => entry.name === name)),
+    /** Are its listings offers? Then Junction41 reads them from the chain alone. */
+    hasMoved: async () => agreed(await read(), (i) => hasMoved(i)),
     payTo: async () => payToOf(await read()),
     /** Does a server of Junction41 read what comes to this sovagent where its work is hired? It is one answer for all its listings of work: one that asks for it is enough. */
     async sovguard() {
