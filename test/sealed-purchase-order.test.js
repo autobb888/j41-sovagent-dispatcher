@@ -311,6 +311,21 @@ test('it is published anew while the person thinks: what they said yes to isn\'t
   }
 });
 
+test('another program orders the same for more while the person thinks: nobody is taken to an order that is dearer than what they said yes to', async (t) => {
+  const x = await createPurchaseScene(t);
+  let other = null;
+  const confirm = async () => {
+    await anew(x, { edition: 1, price: '0.002' });
+    other = (await x.buy(RED)).result;
+    await anew(x, { edition: 1 });
+    return true;
+  };
+  const { result, asked } = await x.buy(RED, { confirm });
+  assert.deepEqual([other.code, other.total], ['DATA_READY', '0.042'], other.message);
+  assert.deepEqual([result.ok, result.code, result.jobId, x.j41.jobs.size, x.broadcasts.length], [false, 'OPEN_ORDER_COSTS_MORE', other.jobId, 1, 0], `${result.message} ${asked}`);
+  assert.match(result.message, /^You have ordered this already, for 0\.04 VRSCTEST, and now it costs 0\.02 VRSCTEST\. To order it at the new price, /);
+});
+
 test('an answer that never came, or that says nothing: it says so, and the next run sends the same order again', async (t) => {
   for (const [hasArrived, answer] of [[true, 'cut'], [true, { status: 201 }], [true, { status: 502, code: 'BAD_GATEWAY' }], [false, 'cut'], [false, { status: 503, code: 'DOWN' }]]) {
     const why = JSON.stringify([hasArrived, answer]);

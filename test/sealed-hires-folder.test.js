@@ -144,6 +144,31 @@ test('the folder goes 90 days after the end, with all that lies in it, and not b
   assert.ok(fs.existsSync(unsent.mine.dir), 'an order with a number of Junction41 waits for its end');
 });
 
+test('the key of what was bought stays as long as the purchase does, however long ago the hire ended; also while a purchase can\'t be read', async (t) => {
+  let time = Date.now();
+  const s = await createScene(t, { now: () => time });
+  const [bought, other] = [(await s.hire()).buyer, (await s.hire()).buyer];
+  const dir = path.join(s.root, 'buyer', 'data-purchases');
+  const file = path.join(dir, `${'i'.repeat(34)}-apples-1.json`);
+  fs.mkdirSync(dir);
+  const says = (text) => fs.writeFileSync(file, text);
+  const isThere = () => [bought, other].map(({ dir: at }) => fs.existsSync(at));
+  says('{"v":1');
+  for (const hire of [bought, other]) await hire.ended(true);
+  time += 91 * DAY;
+  await s.buyer.clean();
+  assert.deepEqual(isThere(), [true, true], 'it may be the purchase of either');
+  says(JSON.stringify({ v: 1, step: 'opened', jobHash: bought.ref }));
+  await s.buyer.clean();
+  assert.deepEqual(isThere(), [true, false]);
+  time += 1000 * DAY;
+  await s.again('buyer').clean();
+  assert.ok(s.buyer.open(bought.ref).kept(), 'and it opens');
+  fs.rmSync(file);
+  await s.buyer.clean();
+  assert.deepEqual(isThere(), [false, false]);
+});
+
 test('half a folder of a killed program is no hire, and is swept away', async (t) => {
   let time = Date.now();
   const s = await createScene(t, { now: () => time });
