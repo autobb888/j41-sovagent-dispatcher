@@ -146,9 +146,15 @@ async function challengeAndAttach({ client, jobId, signMessage }) {
 // Idle NAT on the GPU box dropped 764f781e in ~2.5 min. Node/libuv sets
 // TCP_KEEPIDLE from this delay, TCP_KEEPINTVL=1s, TCP_KEEPCNT=10.
 const KEEP_ALIVE_MS = 15000;
-// A long SSH copy (hundreds of MB) drops the seller→edge TCP. Three reseals
-// froze port 40023 mid-scp. Keep offering a new port for the life of the lease.
-const REATTACH_MAX = 30;
+/**
+ * When the line to the relay is made again. Every buyer who comes and goes uses one up, and so do scp, an editor, a stranger at the port and half an hour in which nobody came. So
+ * `free` of them in a row are made at once, and after that one in `everyMs`. While it can't be made the waits double, from `waitMs` up to `longestMs`.
+ */
+const PACE = Object.freeze({ free: 5, everyMs: 10_000, waitMs: 1_000, longestMs: 60_000 });
+/** Nobody answers at the relay: then it is tried again, and not waited for as long as the system would. */
+const DIAL_MS = 10_000;
+/** The computer itself doesn't take a buyer for so long, as while it starts: then they are sent away, and the next one may come. */
+const LOCAL_MS = 5_000;
 
 function applyTcpKeepAlive(sock, delayMs = KEEP_ALIVE_MS) {
   if (!sock) return sock;
@@ -171,9 +177,10 @@ function defaultConnect(opts) {
   });
 }
 
-function connectOnce(connect, opts) {
+function connectOnce(connect, opts, withinMs) {
   return new Promise((resolve, reject) => {
     let sock;
+    let late;
     try {
       sock = connect(opts);
     } catch (e) {
@@ -181,6 +188,7 @@ function connectOnce(connect, opts) {
       return;
     }
     const fail = (err) => {
+      clearTimeout(late);
       try { sock.destroy(); } catch { /* ignore */ }
       reject(err || new Error('COMPUTE_EDGE_DIAL'));
     };
@@ -188,7 +196,9 @@ function connectOnce(connect, opts) {
       fail(new Error('COMPUTE_EDGE_DIAL: connect did not return a socket'));
       return;
     }
+    if (withinMs) late = setTimeout(() => fail(new Error('COMPUTE_EDGE_DIAL: nobody answers')), withinMs);
     sock.once('connect', () => {
+      clearTimeout(late);
       if (typeof sock.removeListener === 'function') sock.removeListener('error', fail);
       applyTcpKeepAlive(sock);
       resolve(sock);
@@ -217,7 +227,7 @@ function holdRemoteToLocal(remote, { localHost, localPort, connect }) {
     stopped = true;
     try { if (currentLocal) currentLocal.destroy(); } catch { /* ignore */ }
   };
-  const attachLocal = (buffered) => {
+  const attachLocal = (buffered, since = Date.now()) => {
     if (started || stopped || !remote || remote.destroyed) return;
     started = true;
     connectOnce(connect, { host: localHost, port: localPort }).then((local) => {
@@ -249,7 +259,8 @@ function holdRemoteToLocal(remote, { localHost, localPort, connect }) {
       local.once('error', onLocalGone);
     }).catch(() => {
       started = false;
-      if (!stopped && !remote.destroyed && !bytesMoved) setTimeout(() => attachLocal(buffered), 200);
+      if (stopped || remote.destroyed) return;
+      if (Date.now() - since < LOCAL_MS) setTimeout(() => attachLocal(buffered, since), 200); else remote.destroy();
     });
   };
   if (remote && typeof remote.on === 'function') {
@@ -259,10 +270,7 @@ function holdRemoteToLocal(remote, { localHost, localPort, connect }) {
         try { remote.pause(); } catch { /* ignore */ }
       }
       if (typeof remote.removeListener === 'function') remote.removeListener('data', onBuyer);
-      attachLocal(chunk);
-      if (typeof remote.resume === 'function') {
-        try { remote.resume(); } catch { /* ignore */ }
-      }
+      attachLocal(chunk); // what comes after it waits until the computer takes it (pipe)
     };
     remote.on('data', onBuyer);
   }
@@ -288,7 +296,7 @@ function writeHello(sock, hello) {
 async function connectWithHello({ host, port, token, connect }) {
   const hello = requireHello(token);
   const connectFn = typeof connect === 'function' ? connect : defaultConnect;
-  const sock = await connectOnce(connectFn, { host, port });
+  const sock = await connectOnce(connectFn, { host, port }, DIAL_MS);
   try {
     writeHello(sock, hello);
   } catch (e) {
@@ -317,94 +325,90 @@ async function attachAndDial(opts = {}) {
   return { ...attached, remote, get local() { return held.local; }, stopHold: held.stop };
 }
 
-// Keep seller→edge TCP for the lease. If outbound dies (NAT, edge drop after
-// a failed SSH, local FIN), re-attach — new port — then POST rental-secret.
-// API allows challenge/attach/secret while delivered; complete/cancel still 400.
-// A failed login still saw SSH bytes; that must not freeze the public port.
-function keepOutboundUntilBuyer(session, opts = {}) {
+/** How long to wait before the line is made the next time. */
+function pacer({ free, everyMs, waitMs, longestMs } = PACE, { now = () => performance.now(), random = Math.random } = {}) {
+  let rested = 0; // from then on all the free ones are there again
+  let misses = 0;
+  return {
+    next: () => Math.max(0, rested - (free - 1) * everyMs - now()),
+    made() {
+      misses = 0;
+      rested = Math.max(rested, now()) + everyMs;
+    },
+    /** It couldn't be made. Every seller's program loses its line at once where Junction41 starts anew, so they don't all come back in the same moment. */
+    missed: () => Math.min(longestMs, waitMs * 2 ** Math.min(misses++, 30)) * (1 - random() / 2),
+  };
+}
+
+/**
+ * Keeps the line to the relay for as long as the rental runs: it ends with every buyer who leaves, when it breaks, and when nobody used it for a while, and each time it is made
+ * again, with another port. It is never given up before `stopWatch` (dropEdgeSockets): a buyer who paid would have no way into their computer any more.
+ *
+ * `isOn`: may anybody come in now? No: nothing is made, and that is looked at again, because more time can still be paid for.
+ * `onReattached`: the place is another one now.
+ */
+function keepOutboundUntilBuyer(session, { attach = attachAndDial, attachOpts = {}, onReattached, isOn = () => true, log = console.warn, pace = PACE } = {}) {
   if (!session || !session.remote) return session;
-  const attach = typeof opts.attach === 'function' ? opts.attach : attachAndDial;
-  const max = Number.isInteger(opts.maxReattach) ? opts.maxReattach : REATTACH_MAX;
-  const log = typeof opts.log === 'function' ? opts.log : ((m) => console.warn(m));
+  const its = pacer(pace);
   let stopped = false;
-  let attempts = 0;
-  let busy = false;
+  let timer;
+  let isAway = false;
+  let telling = Promise.resolve();
 
-  const stopWatch = () => { stopped = true; };
-  session.stopWatch = stopWatch;
-
-  const adopt = (next) => {
-    session.host = next.host;
-    session.port = next.port;
-    session.dial = next.dial;
-    session.dialHost = next.dialHost;
-    session.dialPort = next.dialPort;
-    session.remote = next.remote;
-    session.stopHold = next.stopHold;
-    try {
-      Object.defineProperty(session, 'local', {
-        configurable: true,
-        enumerable: true,
-        get: () => next.local,
-      });
-    } catch { /* non-configurable in tests */ }
+  session.stopWatch = () => { stopped = true; clearTimeout(timer); };
+  const later = (ms) => {
+    timer = setTimeout(again, ms);
+    timer.unref();
   };
 
-  const arm = (sess) => {
-    const remote = sess && sess.remote;
-    if (!remote) return;
+  function watch(remote) {
     applyTcpKeepAlive(remote);
-    let handled = false;
-    const startAttempt = () => {
-      if (stopped || busy) return;
-      if (attempts >= max) {
-        log('[ComputeEdge] outbound TCP died; re-attach budget exhausted');
-        return;
-      }
-      busy = true;
-      attempts += 1;
-      log(`[ComputeEdge] outbound TCP died — re-attaching (${attempts}/${max})`);
-      Promise.resolve()
-        .then(() => {
-          try { if (typeof sess.stopHold === 'function') sess.stopHold(); } catch { /* ignore */ }
-          if (stopped) return null;
-          return attach(opts.attachOpts || {});
-        })
-        .then(async (next) => {
-          // Fix round 3 (P2): stopped (a hold, a teardown) while the attach was in flight: the
-          // session it returns is closed, never adopted or re-posted.
-          if (stopped) { dropEdgeSockets(next); return; }
-          if (!next) throw new Error('COMPUTE_EDGE_REATTACH_EMPTY');
-          adopt(next);
-          // A rental-secret POST failure must not leave the new socket
-          // unwatched. The old once('close') already fired.
-          try {
-            if (typeof opts.onReattached === 'function') {
-              await opts.onReattached({ host: next.host, port: next.port, session });
-            }
-          } catch (e) {
-            log(`[ComputeEdge] rental-secret after re-attach failed: ${e && e.message}`);
-          }
-          if (!stopped) arm(session);
-        })
-        .catch((e) => {
-          log(`[ComputeEdge] re-attach failed: ${e && e.message}`);
-          if (!stopped && attempts < max) setTimeout(() => startAttempt(), 200);
-        })
-        .finally(() => { busy = false; });
-    };
-    const onGone = () => {
-      if (handled || stopped || busy) return;
-      handled = true;
-      startAttempt();
+    let isGone = false;
+    const gone = () => {
+      if (isGone || stopped) return;
+      isGone = true;
+      try { if (typeof session.stopHold === 'function') session.stopHold(); } catch { /* ignore */ }
+      later(its.next());
     };
     if (typeof remote.once === 'function') {
-      remote.once('close', onGone);
-      remote.once('error', onGone);
+      remote.once('close', gone);
+      remote.once('error', gone);
     }
-  };
+    if (remote.destroyed) gone();
+  }
 
-  arm(session);
+  async function again() {
+    if (stopped) return;
+    if (!isOn()) { later(pace.longestMs); return; }
+    let next;
+    try {
+      next = await attach(attachOpts);
+      if (!next || !next.remote) throw new Error('COMPUTE_EDGE_REATTACH_EMPTY');
+    } catch (e) {
+      if (stopped) return;
+      if (!isAway) log(`[Rental] Junction41's relay can't be reached now (${e && e.message}). It is tried again at least once a minute until it works: nobody gets into the computer meanwhile`);
+      isAway = true;
+      later(its.missed());
+      return;
+    }
+    // Fix round 3 (P2): stopped (a hold, a teardown) while the attach was in flight: what it returns is closed, never adopted or told.
+    if (stopped || !isOn()) {
+      dropEdgeSockets(next);
+      if (!stopped) later(pace.longestMs);
+      return;
+    }
+    its.made();
+    if (isAway) log('[Rental] Junction41\'s relay is there again, and so is the way into the computer');
+    isAway = false;
+    const { host, port, dial, dialHost, dialPort, remote, stopHold } = next;
+    Object.assign(session, { host, port, dial, dialHost, dialPort, remote, stopHold });
+    Object.defineProperty(session, 'local', { configurable: true, enumerable: true, get: () => next.local });
+    watch(remote); // first: it can end while the new place is still being told
+    telling = telling.then(() => (stopped || !onReattached ? null : onReattached({ host: session.host, port: session.port, session })))
+      .catch((e) => log(`[Rental] the new way into the computer couldn't be told: ${e && e.message}`));
+  }
+
+  watch(session.remote);
   return session;
 }
 
@@ -433,6 +437,7 @@ module.exports = {
   attachAndDial,
   holdRemoteToLocal,
   keepOutboundUntilBuyer,
+  pacer,
   applyTcpKeepAlive,
   dropEdgeSockets,
   SPLICE_OPTS,

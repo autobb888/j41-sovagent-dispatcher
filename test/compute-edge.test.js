@@ -211,6 +211,17 @@ test('connectWithHello writes the same hello prefix', async () => {
   assert.equal(prefixOf(writes), `${HELLO}\n`);
 });
 
+test('a relay that doesn\'t answer is given up after ten seconds, so that it is tried again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sock = Object.assign(new (require('node:events'))(), { destroy() { sock.isGone = true; } });
+  const dialled = connectWithHello({ host: 'edge.example.com', port: 40001, token: 'ab'.repeat(32), connect: () => sock });
+  t.mock.timers.tick(9_999);
+  assert.ok(!sock.isGone);
+  t.mock.timers.tick(1);
+  await assert.rejects(dialled, /COMPUTE_EDGE_DIAL: nobody answers/);
+  assert.ok(sock.isGone);
+});
+
 test('attachAndDial enables TCP keepalive on the outbound socket', async () => {
   const mkSock = (name) => {
     const sock = {
@@ -370,7 +381,6 @@ test('keepOutboundUntilBuyer re-attaches a new port if outbound dies before firs
   const reseal = [];
   let attaches = 0;
   keepOutboundUntilBuyer(session, {
-    maxReattach: 3,
     log() {},
     attach: async () => {
       attaches += 1;
@@ -393,7 +403,7 @@ test('keepOutboundUntilBuyer retries a failed re-attach and still arms after a s
   const session = { host: 'sovcompute.junction41.io', port: 1, remote: first, stopHold() {} };
   let attaches = 0;
   keepOutboundUntilBuyer(session, {
-    maxReattach: 3,
+    pace: { free: 5, everyMs: 10, waitMs: 20, longestMs: 20 },
     log() {},
     attach: async () => {
       attaches += 1;
@@ -405,7 +415,7 @@ test('keepOutboundUntilBuyer retries a failed re-attach and still arms after a s
   });
   first.emit('close');
   await new Promise((r) => setTimeout(r, 450));
-  assert.equal(attaches, 2, 'a thrown attach is retried inside the budget');
+  assert.equal(attaches, 2, 'a thrown attach is tried again');
   assert.equal(session.remote, second, 'the new socket is installed even when rental-secret throws');
   second.emit('close');
   await new Promise((r) => setTimeout(r, 50));
