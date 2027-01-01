@@ -83,6 +83,16 @@ test('a paid skill, from the folder of its seller to that of an AI, and a list t
   assert.equal(allSkills(shop.dir).skills[0].added[0].folder, path.join(ai, 'get-weather'));
 });
 
+test('hire on a seller of skills says how a skill is bought, with its name where one was given, and orders nothing', async (t) => {
+  const { x, seller } = await sealedSkillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
+  const bought = (id) => `This seller sells skills, and a skill isn't hired. Get one: j41-dispatcher skill get ${seller} ${id}. What there is: j41-dispatcher listings --kind skill. Nothing was ordered.`;
+  for (const [args, id] of [[[], '<skill>'], [['--service', 'svc-data'], '<skill>'], [['--dataset', 'get-weather', '--whole'], 'get-weather']]) {
+    const { out, status, stderr } = await x.run(['hire', 'one', seller, '--amount', '0.5', '--currency', 'VRSCTEST', '--description', 'The weather, please.', ...args]);
+    assert.deepEqual([status, out?.code, out?.message], [1, 'DATA_NOT_HIREABLE', bought(id)], `${args}: ${stderr}`);
+  }
+  assert.deepEqual([x.j41.jobs?.size ?? 0, x.payments().length], [0, 0]);
+});
+
 test('show, updates, trust and result', async (t) => {
   const shop = await sealedSkillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
   const page = await shop.run(['show', `${shop.seller}/get-weather`]);

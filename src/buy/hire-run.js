@@ -121,6 +121,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       service = await agent.client.getService(options.service);
     }
     const sellerKind = listing.kind || listing.listingKind || null;
+    if (sellerKind === 'skill' && !options.skill) fail('DATA_NOT_HIREABLE', require('../hire.js').skillInstead(untrusted(seller, 80), options.dataset ? untrusted(options.dataset, 60) : undefined));
     let serviceType = service && (service.serviceType || service.service_type);
     const { normalizeDatasetTerms, hasDatasetFilter } = require('../dataset-terms');
     const legacyTerms = normalizeDatasetTerms({

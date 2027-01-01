@@ -166,9 +166,12 @@ function diagnoseAgent(input) {
       )
     );
   };
+  // Data and skills have their prices in the seller's catalog, and a model for each token: 0 is what their listing has to say.
+  const isPricedElsewhere = (s) => ['dataset', 'api-endpoint'].includes(s.serviceType);
+  const isInCurrency = (s) => [s, ...(Array.isArray(s.acceptedCurrencies) ? s.acceptedCurrencies : [])].some((a) => currencyMatches(a?.currency, netCur) === true);
   const determinable = activeServices.filter(currencyDeterminable);
   if (netCur !== null && determinable.length > 0) {
-    const payable = activeServices.filter((s) => servicePayable(s, netCur));
+    const payable = activeServices.filter((s) => servicePayable(s, netCur) || (isPricedElsewhere(s) && isInCurrency(s)));
     if (payable.length === 0) {
       // Is the only reason a price-of-0, or a genuine currency mismatch?
       // Distinguish so we can emit the more specific "0-priced" warning.

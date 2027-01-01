@@ -8483,7 +8483,7 @@ program
       const saved = (() => { try { return loadSavedProfile(id); } catch { return null; } })();
       if (!saved || !saved.profile) continue;
       const n = Array.isArray(saved.services) ? saved.services.length : 0;
-      if (n === 0) console.log(`${id} has a profile but no service — buyers cannot hire it.`);
+      if (n === 0 && !sellsCatalog(kindSold(id))) console.log(`${id} has a profile but no service — buyers cannot hire it.`); // data and skills are in their catalog, and whether somebody can order from it is said below
     }
     console.log(`Max concurrent: ${MAX_AGENTS}${MAX_AGENTS_AUTO ? ' (auto)' : ' (owner override)'}`);
     if (MAX_AGENTS_AUTO) {

@@ -51,6 +51,7 @@ below which parent a new name stands, and the program shows the name whole befor
   dispute about the same order needs the proof.
 - **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
   name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
+- **`hire` on a seller of skills names `skill get`,** and `start` and `doctor` don't say any more that nobody can order from a seller whose prices stand in the catalog.
 
 **Computers and models are sealed**
 
