@@ -24,6 +24,20 @@ function sealedOnstart({ renterKey, host, existing }) {
   return existing ? `${own}; ${existing}` : own;
 }
 
+/**
+ * Why Vast refused, for the log: what its answer names as the reason, where that is short and repeats nothing of what has to stay secret in what was `sent`: the
+ * script, which has the private host key of a sealed hire and can have a token of the seller's own, and the key of the account. Otherwise only the status is said.
+ */
+const REASON_MAX = 200;
+const SAME = 8; // so many letters in a row are no chance any more
+function reasonOf(answer, sent) {
+  let is;
+  try { is = JSON.parse(answer); } catch { return ''; }
+  const said = [is?.error, is?.msg ?? is?.message].filter((x) => typeof x === 'string' && x).join(': ');
+  const isRepeated = Array.from({ length: Math.max(0, said.length - SAME + 1) }, (_, i) => said.slice(i, i + SAME)).some((part) => sent.includes(part));
+  return said && said.length <= REASON_MAX && !isRepeated && !/\p{C}/u.test(said) ? `: ${said}` : '';
+}
+
 function authorizedKeysOnstart(publicKey, existing) {
   const line = String(publicKey).replace(/[\r\n']/g, '').trim();
   const inject = `mkdir -p /root/.ssh && echo '${line}' >> /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys`;
@@ -126,7 +140,7 @@ class VastProvider extends ComputeProvider {
     const res = await this._req('PUT', `/asks/${askId}/`, body);
     if (res.status === 410) throw new Error('VAST_OFFER_GONE');
     if (res.status === 429) throw new Error('VAST_RATE_LIMITED');
-    if (res.status === 400) throw new Error(`VAST_CONFIG_ERROR ${await res.text()}`);
+    if (res.status === 400) throw new Error(`VAST_CONFIG_ERROR status=400${reasonOf(await res.text(), `${body.onstart ?? ''} ${this.cfg.api_key}`)}`);
     if (!res.ok) throw new Error(`VAST_ACQUIRE_FAILED status=${res.status}`);
     const data = await res.json();
     const instanceId = data.new_contract || data.instance_id;
