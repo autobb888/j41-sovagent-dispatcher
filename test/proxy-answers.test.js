@@ -75,7 +75,7 @@ async function scene(t, { answer = () => ({}), config = {} } = {}) {
       }, (res) => {
         let said = '';
         res.on('data', (d) => { said += d; });
-        res.on('end', () => resolve({ code: res.statusCode, left: res.headers['x-j41-session-remaining'], text: /answer \d+/.exec(said)?.[0] ?? null, said }));
+        res.on('end', () => resolve({ code: res.statusCode, left: res.headers['x-j41-session-remaining'], again: res.headers['retry-after'], text: /answer \d+/.exec(said)?.[0] ?? null, said }));
         res.on('error', (e) => (leaves ? resolve(null) : reject(e)));
       });
       r.on('error', (e) => (leaves ? resolve(null) : reject(e)));
@@ -267,4 +267,8 @@ test('sealed: without what its seller\'s program wrote down, the door opens noth
   s.at.job = { id: JOB, status: 'in_progress', amount: 100, sellerVerusId: SELLER, buyerVerusId: BUYER, payment: { verified: true }, sealed: { v: 1 } };
   const its = await (await s.door())('call-1');
   assert.deepEqual([its.code, JSON.parse(its.said).code, early, fs.existsSync(s.file)], [409, 'SESSION_NOT_OPEN', [JOB], false]);
+  assert.deepEqual([its.again, /Send the same call again in a moment/.test(JSON.parse(its.said).message)], ['2', true]);
+  s.at.job.status = 'completed';
+  const over = await (await s.door())('call-2');
+  assert.deepEqual([over.code, over.again, JSON.parse(over.said).message], [409, undefined, 'This job is not an open session.']);
 });
