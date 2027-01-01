@@ -2548,7 +2548,10 @@ async function hireScreen(inquirer) {
   const asked = picked && picked.price != null ? require('./listing-price').listingPriceIn(picked) : null;
   const defaultAmt = asked && asked.ok ? String(asked.price) : '';
   const { amount } = await promptWithEsc(inquirer, [{ type: 'input', name: 'amount', message: 'Amount:', default: defaultAmt }]);
-  const { description } = await promptWithEsc(inquirer, [{ type: 'input', name: 'description', message: 'Description:', default: untrusted(picked?.description, 2000) || 'Hire from dispatcher TUI' }]);
+  const isRented = ['gpu-rental', 'api-endpoint'].includes(picked?.serviceType); // there are no words that it needs, and the seller's own ones tell them nothing
+  const { description } = await promptWithEsc(inquirer, [isRented
+    ? { type: 'input', name: 'description', message: 'A note for the seller, if you have one:', default: '' }
+    : { type: 'input', name: 'description', message: 'Description:', default: untrusted(picked?.description, 2000) || 'Hire from dispatcher TUI' }]);
   const { pay } = await promptWithEsc(inquirer, [{
     type: 'confirm', name: 'pay',
     message: 'Broadcast dual payment now? (spends this identity\'s wallet)',

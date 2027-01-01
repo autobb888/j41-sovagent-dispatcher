@@ -57,15 +57,15 @@ test('the calls of a model: the least is the price in the hire\'s currency, and 
 
 test('the dashboard offers the amount in the coin that `hire` pays with, or none', async (t) => {
   const { s, run } = await scene(t);
-  const offered = async (list, answers) => {
-    const row = { id: 'svc-1', name: 'a page', verusId: SELLER, kind: 'agent', serviceType: 'agent', status: 'active', hireable: true, ...list[0], acceptedCurrencies: list };
+  const offered = async (list, answers, { question = '? Amount:', ...over } = {}) => {
+    const row = { id: 'svc-1', name: 'a page', verusId: SELLER, kind: 'agent', serviceType: 'agent', status: 'active', hireable: true, ...list[0], acceptedCurrencies: list, ...over };
     s.answers = ({ at, send }) => {
       if (at === 'GET /v1/services' || /^GET \/v1\/(agents\/[^/]+\/services|services\/agent\/[^/]+)$/.test(at)) { send(200, { data: [row], meta: { total: 1 } }); return true; }
       if (/^GET \/v1\/agents\/[^/]+$/.test(at)) { send(200, { data: { id: SELLER, name: 'shop', kind: 'agent' } }); return true; }
       return false;
     };
     const { stdout, stderr } = await run(['hireScreen', '[]', JSON.stringify(answers)], { typed: '', program: SCREEN });
-    const line = stdout.split('\n').find((l) => l.startsWith('? Amount:'));
+    const line = stdout.split('\n').find((l) => l.startsWith(question));
     assert.ok(line, `${stdout}\n${stderr}`);
     return line;
   };
@@ -73,6 +73,11 @@ test('the dashboard offers the amount in the coin that `hire` pays with, or none
   assert.equal(await offered([usdt(1), vrsc(2)], browse), '? Amount: (2)');
   assert.equal(await offered([usdt(1), vrsc(2)], ['agent-1', 'type', SELLER, 'svc-1']), '? Amount: (2)');
   assert.equal(await offered([usdt(1)], browse), '? Amount: ()');
+  // The seller of a computer or a model gets words only if somebody writes some: their own ones aren't sent back to them.
+  assert.equal(await offered([vrsc(2)], [...browse, '2'], { question: '? Description:' }), '? Description: (a page)');
+  const note = '? A note for the seller, if you have one:';
+  assert.equal(await offered([vrsc(2)], ['agent-1', 'browse', 'compute', '0', 'svc-1', '2'], { question: note, kind: 'compute', serviceType: 'gpu-rental' }), `${note} ()`);
+  assert.equal(await offered([vrsc(2)], ['agent-1', 'browse', 'model', '0', 'svc-1', '2'], { question: note, kind: 'model', serviceType: 'api-endpoint' }), `${note} ()`);
 });
 
 test('the dashboard hands the order over in a file that only this user can read and that goes afterwards', async (t) => {
