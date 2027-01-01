@@ -39,7 +39,7 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
     kind: 'computer', type: 'gpu-rental', listing, id: 'gpu', service: o.service, program: o.program,
     parts(_, p) {
       p.state = { agents: [p.sovagent], active: new Map(), available: [p.sovagent], seen: new Map(), outboundSshV1: isOnRelay.isOn, emitEvent: p.emit };
-      p.state.computeSupply = createSupplyController({ cfg, agentConfigs: new Map() });
+      p.state.computeSupply = createSupplyController({ cfg, agentConfigs: new Map(), now: () => Date.now() });
       p.rentals = createRentals({ state: p.state, settings: () => cfg, clientOf: () => p.client, edge });
       return { mayExtend: (_, hire, { amount }) => (o.isStrict ? p.rentals.mayExtend(hire.jobId, amount, Boolean(hire.kept().computer?.isDone)) : 'yes'), ways: { computer: createComputerWay({ ...p.rentals, ...o.rentals }) } };
     },
@@ -69,10 +69,17 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
     await s.look(hired); // it knows its end, as from any look while it ran
     await takenDown(hired);
   };
-  /** Its machine stops, as when the host starts anew. The program sees it at its next look at the machines, and takes it down. */
+  /** The program looks at its machines, and again a minute later: one that is gone at both looks is given up. */
+  s.looksTwice = async () => {
+    const { now } = Date;
+    await s.program.state.computeSupply.reconcileTick();
+    Date.now = () => now.call(Date) + 61_000;
+    try { await s.program.state.computeSupply.reconcileTick(); } finally { Date.now = now; }
+  };
+  /** Its machine stops, as when the host starts anew. The program sees it at its next looks at the machines, and takes it down. */
   s.breaks = async (hired) => {
     s.box().isStarted = false;
-    await s.program.state.computeSupply.reconcileTick();
+    await s.looksTwice();
     const { shouldTeardownRental } = require('../../src/rental-worker');
     assert.equal(shouldTeardownRental({ state: s.program.state, jobId: hired.job.id, active: s.program.state.active.get(hired.job.id), job: hired.job }), true);
     await takenDown(hired);

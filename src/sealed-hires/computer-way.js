@@ -7,7 +7,7 @@
  * changes, after a restart, one more such message goes out, and the last one counts.
  *
  * More time that is paid for is kept in the hire before the end of the rental moves. So a crash between the two costs the buyer nothing, and adds nothing twice.
- * A computer whose time is over isn't taken back while Junction41 still calls more time approved that was agreed to. Where it is gone all the same, no other one is started, and both sides hear it once.
+ * How long a computer stays after its time while more was agreed to: ../rental-end.js. Where it is gone all the same and that is paid, no other one is started, and both sides hear it once.
  *
  * A computer can be gone before its time: its machine stopped, or this program doesn't find it any more after a new start. No other one is started by itself either, and
  * both sides hear it once.
@@ -15,6 +15,7 @@
 const { accessText, readOrderText } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createHash } = require('node:crypto');
 const { periodMinFromTurnaround } = require('../rental-period');
+const { givesTime } = require('../rental-end');
 const { HireError, codeOf, sentenceOf } = require('./errors');
 const { codeIn } = require('./rentals');
 const { OVER } = require('./steps');
@@ -207,7 +208,7 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
       if (isOn) {
         await noteEnd(hire);
         if (round || isAccessNew(job.id)) await tell(hire, round);
-        late = await addTime(hire);
+        late = givesTime(job.status) ? await addTime(hire) : null;
         await noteEnd(hire);
         stage(job.id, 'working');
       } else if (!round) stage(job.id, job.status);

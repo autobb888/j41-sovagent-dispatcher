@@ -23,6 +23,8 @@ process.env.HOME = TEST_HOME;
 os.homedir = () => TEST_HOME;
 const config = require('../src/config');
 const supply = require('../src/compute-supply');
+const { NO_ANSWER_WAIT_MS } = require('../src/rental-end');
+const { saidPaid } = require('./helpers/said-paid');
 
 // A stand-in home-gpu provider (this test process only): no Docker; releases, pauses and unpauses
 // are recorded, and `paused` is what its probe reports (`unhealthy` ones probe as not running).
@@ -76,7 +78,7 @@ const paidOnce = (leaseId, extensionId = 'ext-1', ms = 2 * HOUR) => async (l) =>
 test('R2-1: expired-and-paid L1, then an unknown provider (L2), then live L3 — both files byte-identical (the reviewer\'s case)', async () => {
   resetBox();
   const before = lay({ 'home:l1': expired('home:l1'), 'old:l2': lease('old:l2', { provider: 'bogus' }), 'home:l3': lease('home:l3') });
-  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(paidOnce('home:l1')) });
   const { lines } = await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
   await config.flushLeasePrev();
   assert.deepEqual(files(), before, 'leases.json and .prev unchanged, byte for byte');
@@ -89,7 +91,7 @@ test('R2-1 control: the same boot without the bad lease saves L1\'s paid extensi
   resetBox();
   const l1 = expired('home:l1');
   lay({ 'home:l1': l1, 'home:l3': lease('home:l3') });
-  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(paidOnce('home:l1')) });
   await quietly(() => ctrl.releaseOrphansOnBoot());
   await config.flushLeasePrev();
   const disk = onDisk();
@@ -110,11 +112,11 @@ test('R2-1: a healthy boot writes nothing while it waits on a later lease\'s que
   const l2AskedP = new Promise((resolve) => { l2Asked = resolve; });
   const ctrl = supply.createSupplyController({
     cfg: CFG, agentConfigs: new Map(),
-    paidExtensionsOf: async (l) => {
+    lookAtEnd: saidPaid(async (l) => {
       if (l.id === 'home:l1') return [{ extensionId: 'ext-1', ms: 2 * HOUR }];
       l2Asked();
       return asked;
-    },
+    }),
   });
   const pass = quietly(() => ctrl.releaseOrphansOnBoot());
   await l2AskedP;
@@ -132,7 +134,7 @@ test('R2-1: a healthy boot writes nothing while it waits on a later lease\'s que
 test('R2-1: a paid extension found by the boot pass raises no "NOT ON DISK" alarm (it is written at the end of the pass)', async () => {
   resetBox();
   lay({ 'home:l1': expired('home:l1') });
-  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(paidOnce('home:l1')) });
   const { lines } = await quietly(() => ctrl.releaseOrphansOnBoot());
   assert.ok(!lines.some((l) => /NOT ON DISK/.test(l)), lines.join('\n'));
   // after the pass, writes go through again
@@ -145,7 +147,7 @@ test('R2-1: a paid extension found by the boot pass raises no "NOT ON DISK" alar
 function refusedWith(extraLeases, paidExtensionsOf) {
   // the bad lease comes FIRST, so every rental after it was never processed by the pass
   const before = lay({ 'old:bad': lease('old:bad', { provider: 'bogus' }), ...extraLeases });
-  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(paidExtensionsOf) });
   return { before, ctrl };
 }
 
@@ -192,7 +194,7 @@ test('R2-3: refused — the unreadable-file mode\'s reversible step runs too: a 
 test('R2-3: refused on a torn active-jobs.json — the rentals of the readable lease file still get the reversible step', async () => {
   resetBox();
   const before = lay({ 'home:exp': expired('home:exp') }, '{"torn"');
-  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: async () => [] });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(async () => []) });
   await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot(), /active-jobs\.json/));
   await quietly(() => ctrl.reconcileTick());
   assert.deepEqual(box.freeze, ['home:exp']);
@@ -205,7 +207,7 @@ test('R2-3: refused — a rental the pass already released is not loaded back fo
   resetBox();
   // gone:x is expired and unpaid: the pass releases it, THEN the bad lease throws
   const before = lay({ 'home:gone': expired('home:gone'), 'old:bad': lease('old:bad', { provider: 'bogus' }) });
-  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: async () => [] });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(async () => []) });
   await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
   assert.deepEqual(box.release, ['home:gone']);
   await quietly(() => ctrl.reconcileTick());
@@ -222,7 +224,7 @@ function refusedAt(extraLeases, paidExtensionsOf, { budgetMs } = {}) {
   const clock = { t: Date.now() };
   const before = lay({ 'old:bad': lease('old:bad', { provider: 'bogus' }), ...extraLeases });
   const ctrl = supply.createSupplyController({
-    cfg: CFG, agentConfigs: new Map(), paidExtensionsOf, now: () => clock.t,
+    cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(paidExtensionsOf), now: () => clock.t,
     ...(budgetMs ? { expiryPassBudgetMs: budgetMs } : {}),
   });
   return { before, ctrl, clock };
@@ -234,7 +236,7 @@ test('B-I5 (R3-1): refused — no answer about paid time: not paused inside the 
   await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
   await quietly(() => ctrl.reconcileTick());
   assert.deepEqual(box.freeze, [], 'an unanswered ask never pauses at once (a platform blip must not pause a paid renter)');
-  clock.t += supply.EXPIRY_VERIFY_GRACE_MS - 60_000;
+  clock.t += NO_ANSWER_WAIT_MS - 120_000; // it ended a minute ago
   await quietly(() => ctrl.reconcileTick());
   assert.deepEqual(box.freeze, [], 'still inside the grace');
   clock.t += 60_000;
@@ -322,7 +324,7 @@ test('B-M4 (R3-3): the boot pass\'s final lease write fails — NOT ON DISK is r
   fs.mkdirSync(blocker); // the write's temp file cannot be created
   let ctrl;
   try {
-    ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), paidExtensionsOf: paidOnce('home:l1') });
+    ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(paidOnce('home:l1')) });
     const { lines } = await quietly(() => ctrl.releaseOrphansOnBoot());
     assert.equal(ctrl.bootInputProblem(), null, 'the pass itself finished (not a refusal)');
     assert.ok(lines.some((l) => /NOT ON DISK/.test(l)), lines.join('\n'));

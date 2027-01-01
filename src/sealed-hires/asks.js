@@ -28,8 +28,10 @@ function readLine(signed) {
   try { return readMoreV1(signed.text); } catch { return {}; }
 }
 
-/** Did this side agree to more time that it hasn't heard was paid? By the hire's own file, so also while Junction41 doesn't answer. */
-const isTimeAgreed = ({ asks }) => Object.values(asks ?? {}).some(({ what, said, isSettled }) => what === 'extension' && said === 'yes' && !isSettled);
+/** In these, or where Junction41 hasn't said anything yet, a request that was agreed to can still be paid, or is paid and its payment wasn't seen here. */
+const CAN_COME = new Set([undefined, 'approved', 'paid']);
+/** Did this side agree to more time that can still be paid, or that it hasn't heard was paid? By the hire's own file, so also while Junction41 doesn't answer. */
+const isTimeAgreed = ({ asks }) => Object.values(asks ?? {}).some(({ what, said, isSettled, last }) => what === 'extension' && said === 'yes' && !isSettled && CAN_COME.has(last));
 
 /** @param {{client: () => object, sign: (text: string) => Promise<string>, checkSigned: (o: object) => Promise<boolean|null>, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no'}} o */
 function createAsks({ client, sign, checkSigned, mayExtend, now }) {
@@ -117,6 +119,7 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
         if (ask) named.add(ask.commit);
         const about = { rowId: row.id, what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
         if (ask?.said === 'yes' && row.status !== 'pending') {
+          if (ask.last !== row.status) await hire.change((kept) => { kept.asks[ask.commit].last = row.status; });
           const step = { by: 'buyer', amount: ask.amount, currency: ask.currency, tokens: null }; // the worker counts what the amount buys, not what the buyer wrote
           if (!ask.isSettled && row.status === 'paid' && await isSeen(row, ask.amount)) news.push({ key: `more-${row.id}`, ask: ask.commit, step: { what: 'more', ...step } });
           if (!ask.isSettled && !ask.isAgreed && row.status === 'approved') news.push({ key: `agreed-${row.id}`, ask: ask.commit, isAgreed: true, step: { what: 'agreed', ...step } });

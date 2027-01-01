@@ -200,8 +200,9 @@ const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, removeLeftKeys } = require('./keys-migrate.js');
 const sendBack = require('./send-back');
+const { createEachAlone, givesTime, moreTimeOf } = require('./rental-end');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, isRentalExtensionApplied, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, isRentalExtensionApplied, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict, noteRentalStatus } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -389,31 +390,30 @@ function returnAgentToPool(state, agentInfo) {
 
 // Round 5 (R3b): what a compute controller asks the platform before it releases a rental lease
 // that is past its local expiry (compute-supply.setRentalLeaseHooks).
-//  - paidExtensionsOf(lease): the job's PAID extensions as lease time, [{ extensionId, ms }],
-//    priced as at hire (the period and its price travel on the lease). It THROWS when the
-//    platform cannot be asked (no agent, no session, no list): the controller then waits.
-//    Also { extensionId, isOpen } for time that was agreed to and that Junction41 still calls approved: paid
-//    before the end it counts, also where that is confirmed later. Once it can't any more it has another status.
-//  - isMoreAgreed(lease): did this dispatcher itself agree to more time here that it never heard was paid?
+//  - lookAtEnd(lease): the hire's status, its PAID extensions as lease time, priced as at hire (the period and its price
+//    travel on the lease), and whether more time is open (moreTimeOf in rental-end.js). It THROWS when the platform
+//    cannot be asked (no agent, no session, no list): then what is known here decides.
+//  - isMoreAgreed(lease): did this dispatcher itself agree to more time here that can still be paid, as far as it heard?
 //  - onExpiredLeaseKept: a lease that was expired at boot was not adopted then; adopt it now.
 function rentalLeaseHooks(state) {
   return {
-    paidExtensionsOf: async (lease) => {
+    lookAtEnd: async (lease) => {
       const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
       if (!agentInfo) throw new Error(`agent ${lease.boundAgentId} is not on this dispatcher`);
-      const session = await getAgentSession(state, agentInfo);
-      const list = await session.client.getExtensions(lease.jobId);
-      if (!Array.isArray(list)) throw new Error('the platform did not answer with the job\'s extensions');
+      const { client } = await getAgentSession(state, agentInfo);
+      const { status } = await client.getJob(lease.jobId);
+      if (typeof status !== 'string') throw new Error('the platform did not answer with the hire');
+      if (!givesTime(status)) return { status, paid: [], isMoreOpen: false };
+      const rows = await client.getExtensions(lease.jobId);
+      if (!Array.isArray(rows)) throw new Error('the platform did not answer with the job\'s extensions');
       const { rentalExtensionGrant } = require('./rental-job');
-      const out = [];
-      for (const ext of list) {
-        if (!ext || !ext.id || !['paid', 'approved'].includes(ext.status) || isReworkExtension(ext)) continue;
-        const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin });
-        if (ext.status === 'approved') { if (grant) out.push({ extensionId: ext.id, isOpen: true }); continue; }
-        if (grant && !lease.appliedExtensions?.includes(String(ext.id)) && !(await extraTimeMayBegin(state, agentInfo, session.client, lease.jobId, ext))) throw new Error('the payment for more time can\'t be seen yet');
-        if (grant) out.push({ extensionId: ext.id, ms: grant.ms });
-      }
-      return out;
+      return {
+        status,
+        ...await moreTimeOf(rows, {
+          msOf: (ext) => (isReworkExtension(ext) ? null : rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin })?.ms),
+          isSeen: async (ext) => Boolean(lease.appliedExtensions?.includes(String(ext.id))) || await extraTimeMayBegin(state, agentInfo, client, lease.jobId, ext),
+        }),
+      };
     },
     isMoreAgreed: (lease) => {
       const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
@@ -18456,7 +18456,7 @@ async function extraTimeMayBegin(state, agentInfo, client, jobId, ext) {
     const row = ext.status ? ext : (await client.getExtensions(jobId)).find((e) => e.id === ext.id);
     if (row?.status !== 'paid') return false;
     const job = await client.getJob(jobId);
-    return !['completed', 'cancelled', 'resolved', 'resolved_rejected'].includes(job.status) && await onTopMayBegin(state, agentInfo, job, partOf('more', row));
+    return givesTime(job.status) && await onTopMayBegin(state, agentInfo, job, partOf('more', row));
   } catch (e) {
     console.warn(`[Payment] ${jobId}: whether its extra time is paid couldn't be looked up (${untrusted(e.message, 160)}). It is asked again with the next poll.`);
     return false;
@@ -18902,6 +18902,7 @@ async function pollForJobs(state) {
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const currentJob = await agentSession.client.getJob(jobId);
+      if (activeInfo.kind === 'gpu-rental') noteRentalStatus(state, jobId, currentJob);
       // Payment integrity 3.6: poll equivalents of job.payment.late / mined / conflicted.
       const payClass = paySig.classifyJobPayment(currentJob, { kind: activeInfo.kind });
       if (payClass === 'hold') {
@@ -23140,11 +23141,12 @@ async function _cleanupCompletedJobs(state) {
   // previous pass ran out of time to ask about (state._rentalExpiryResumeAt), so with many expired
   // rentals and a slow platform the ones late in the list are asked too, in turn.
   const { expiryPassBudget, rotateFrom } = require('./compute-supply');
+  state._eachRentalAlone ??= createEachAlone((jobId, why) => console.error(`[Cleanup] the rental of ${jobId} could not be looked at (${untrusted(why, 160)}). The others are; this one is tried again with every pass.`));
   let expiryBudget = null; // one deadline for this pass's expiry asks, from its first ask (ledger 169/173)
   const rentalIds = [...state.active].filter(([, a]) => a && a.kind === 'gpu-rental').map(([id]) => id);
-  for (const jobId of rotateFrom(rentalIds, state._rentalExpiryResumeAt)) {
+  for (const jobId of rotateFrom(rentalIds, state._rentalExpiryResumeAt)) await state._eachRentalAlone(jobId, async () => {
     const active = state.active.get(jobId);
-    if (!active || active.kind !== 'gpu-rental') continue; // stopped meanwhile
+    if (!active || active.kind !== 'gpu-rental') return; // stopped meanwhile
     let job = null;
     try {
       const session = await getAgentSession(state, active.agentInfo);
@@ -23155,12 +23157,12 @@ async function _cleanupCompletedJobs(state) {
       if (!(job && YANK_RENTAL_STATUSES.includes(job.status))) {
         if (!expiryBudget) expiryBudget = expiryPassBudget();
         const verdict = await rentalExpiryVerdict(state, jobId, active, { budget: expiryBudget });
-        if (verdict === 'keep' || verdict === 'wait') continue;
+        if (verdict === 'keep' || verdict === 'wait') return;
       }
       await stopRentalJob(state, jobId);
       removeActiveJobFromAllowlist(jobId);
     }
-  }
+  });
   state._rentalExpiryResumeAt = (expiryBudget && expiryBudget.firstSkipped && expiryBudget.firstSkipped.jobId) || null;
   for (const [jobId, active] of state.active) {
     if (active && active.kind === 'gpu-rental') continue; // handled above

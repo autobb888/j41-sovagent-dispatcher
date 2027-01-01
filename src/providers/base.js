@@ -10,6 +10,7 @@
  *
  * @typedef {Object} Candidate @property {string} provider @property {Object} meta
  * @typedef {Object} HealthReport @property {boolean} healthy @property {string} [reason]
+ * @property {boolean} [uncertain] with `healthy: false`: that can't be said now. Without it the machine is gone, and that is believed only when it is said twice
  */
 class ComputeProvider {
   /** @returns {Promise<Candidate[]>} capacity that could satisfy spec */

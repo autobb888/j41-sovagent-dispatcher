@@ -22,6 +22,8 @@ const { AS_PAID, AS_SIGNED } = require('./helpers/signed-hire');
 const wire = require('./fixtures/backend-wire.js');
 const rw = require('../src/rental-worker.js');
 const supply = require('../src/compute-supply.js');
+const { NO_ANSWER_WAIT_MS } = require('../src/rental-end');
+const { saidPaid } = require('./helpers/said-paid');
 const { HomeGpuProvider } = require('../src/providers/home-gpu');
 const { loadLeases } = require('../src/config.js');
 
@@ -1827,7 +1829,7 @@ function jailHost({ hooks = {}, hang = {}, createLandsLateMs = 0, pauseDoesNothi
   const name = `home${seq}`;
   const pcfg = { type: 'home-gpu', ssh_hostname: 'gpu.example.com', ssh_tunnel_port: 2222, device_index: 300 + seq, memory_mb: 8192, disk_gb: 40, usd_per_hour: 1, docker, docker_call_timeout_ms: TIMEOUT_MS, nvidia_copy_timeout_ms: TIMEOUT_MS, __probeSsh: async () => true, __nvidiaFiles: ['x'], __nvidiaDevices: [{ PathOnHost: '/dev/nvidia7', PathInContainer: '/dev/nvidia7', CgroupPermissions: 'rwm' }], __apparmorParser: () => {} };
   const cfg = { compute: { max_usd_per_hour: 5, providers: { [name]: pcfg } } };
-  const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map() });
+  const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: () => Date.now() });
   // as resolveRentalProvider builds it: the provider's id (and so its lease id) is its config name
   const provider = new HomeGpuProvider({ id: name, ...pcfg });
   const { acquireRentalLease } = require('../src/rental-job.js');
@@ -2125,7 +2127,7 @@ test('M6 (probe R1): a reconcile tick while the jail is being created (pending, 
   assert.equal(liveLease(r).state, 'ready');
 });
 
-test('M6 (probe R2): a reconcile tick while the jail is created but not started (it reads "not running") does not remove it under its own start', async () => {
+test('M6 (probe R2): a reconcile tick while the jail is created but not started (it reads "not running") does not remove it under its own start', async (t) => {
   let ticked = 0;
   const r = jailHost({ notRunningUntilStarted: true, hooks: { putArchive: async () => { ticked++; await captureLogs(() => r.ctrl.reconcileTick()); } } });
   let out = null;
@@ -2134,8 +2136,12 @@ test('M6 (probe R2): a reconcile tick while the jail is created but not started 
   assert.equal(out.lease.state, 'ready');
   assert.ok(r.st.containers.has('ctr-1'));
   assert.equal(r.calls.filter((c) => c === 'remove').length, 0);
-  // once it is a live rental, a jail that died IS released as before
+  // once it is a live rental, a jail that died IS released, when it is dead at two looks a minute apart
   r.st.containers.get('ctr-1').running = false;
+  await captureLogs(() => r.ctrl.reconcileTick());
+  assert.equal(r.ctrl.getLeases()[0].state, 'ready');
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 61_000);
   await captureLogs(() => r.ctrl.reconcileTick());
   assert.equal(r.ctrl.getLeases()[0].state, 'released');
 });
@@ -2809,7 +2815,7 @@ const PAID = [{ extensionId: 'ext-1', ms: 3_600_000 }];
 test('R3b (probe C2): a lost paid extension plus a restart after the old expiry keeps the jail — the boot asks the platform, re-applies the extension and writes it; a rental with nothing more paid is released as before', async () => {
   const x = await lostExtension('job-c2');
   const asked = [];
-  const boot = x.boot({ paidExtensionsOf: async (lease) => { asked.push(lease.jobId); return PAID; } });
+  const boot = x.boot({ lookAtEnd: saidPaid(async (lease) => { asked.push(lease.jobId); return PAID; }) });
   const lines = await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
   assert.deepEqual(asked, ['job-c2']);
   assert.ok(x.r.st.containers.has('ctr-1'), 'the paid jail is kept');
@@ -2825,7 +2831,7 @@ test('R3b (probe C2): a lost paid extension plus a restart after the old expiry 
   // nothing more paid: released at boot, as before
   for (const answer of [[], [{ extensionId: 'ext-0', ms: 0 }], [{ ms: 3_600_000 }], [null]]) {
     const y = await lostExtension('job-c2-unpaid');
-    const b = y.boot({ paidExtensionsOf: async () => answer });
+    const b = y.boot({ lookAtEnd: saidPaid(async () => answer) });
     await captureLogs(() => b.releaseOrphansOnBoot(() => false));
     assert.equal(y.r.st.containers.size, 0, JSON.stringify(answer));
     assert.equal(b.getLeases().filter((l) => l.state !== 'released').length, 0);
@@ -2835,7 +2841,7 @@ test('R3b (probe C2): a lost paid extension plus a restart after the old expiry 
   const snap = loadLeases();
   snap[z.id] = { ...snap[z.id], appliedExtensions: ['ext-1'] };
   persistLeases(new Map(Object.entries(snap)));
-  const b2 = z.boot({ paidExtensionsOf: async () => PAID });
+  const b2 = z.boot({ lookAtEnd: saidPaid(async () => PAID) });
   await captureLogs(() => b2.releaseOrphansOnBoot(() => false));
   assert.equal(z.r.st.containers.size, 0, 'expired with every paid extension applied: released');
   // with nobody to ask (no hook) the local expiry stands, as before
@@ -2845,16 +2851,16 @@ test('R3b (probe C2): a lost paid extension plus a restart after the old expiry 
 });
 
 test('R3b: when the platform cannot be reached an expired rental is not released on that tick — asked again every tick; kept once the platform shows paid time (and handed back for adoption), released once it shows none, and released on the local expiry after 10 minutes without an answer', async () => {
-  assert.equal(supply.EXPIRY_VERIFY_GRACE_MS, 10 * 60_000);
+  assert.equal(NO_ANSWER_WAIT_MS, 10 * 60_000);
   const down = async () => { throw new Error('ECONNREFUSED'); };
   // 1. unreachable for the whole grace
   const a = await lostExtension('job-grace');
-  const ba = a.boot({ paidExtensionsOf: down });
+  const ba = a.boot({ lookAtEnd: saidPaid(down) });
   const l0 = await captureLogs(() => ba.releaseOrphansOnBoot(() => false));
   assert.ok(a.r.st.containers.has('ctr-1'), 'not released at boot');
   assert.ok(l0.some((l) => /could not be asked/.test(l) && /not released yet/.test(l)), l0.join('\n'));
   assert.equal(loadLeases()[a.id].state, 'ready', 'still on the lease file');
-  a.clock.t += 9 * 60_000 + 59_000;
+  a.clock.t += 8 * 60_000 + 59_000; // it began a minute after the end
   await captureLogs(() => ba.reconcileTick());
   assert.ok(a.r.st.containers.has('ctr-1'), 'still inside the grace');
   a.clock.t += 1_000;
@@ -2865,7 +2871,7 @@ test('R3b: when the platform cannot be reached an expired rental is not released
   const b = await lostExtension('job-back-paid');
   let answer = down;
   const keptCalls = [];
-  const bb = b.boot({ paidExtensionsOf: (l) => answer(l), onExpiredLeaseKept: async (lease) => { keptCalls.push(lease.expiresAt); } });
+  const bb = b.boot({ lookAtEnd: saidPaid((l) => answer(l)), onExpiredLeaseKept: async (lease) => { keptCalls.push(lease.expiresAt); } });
   await captureLogs(() => bb.releaseOrphansOnBoot(() => false));
   b.clock.t += 60_000;
   await captureLogs(() => bb.reconcileTick());
@@ -2883,7 +2889,7 @@ test('R3b: when the platform cannot be reached an expired rental is not released
   // 3. unreachable, then reachable with nothing paid
   const c = await lostExtension('job-back-unpaid');
   let ans2 = down;
-  const bc = c.boot({ paidExtensionsOf: (l) => ans2(l) });
+  const bc = c.boot({ lookAtEnd: saidPaid((l) => ans2(l)) });
   await captureLogs(() => bc.releaseOrphansOnBoot(() => false));
   assert.ok(c.r.st.containers.has('ctr-1'));
   ans2 = async () => [];
@@ -2892,7 +2898,7 @@ test('R3b: when the platform cannot be reached an expired rental is not released
   // 4. an answer that never comes, or is not a list, is "not reached"
   for (const ask of [() => new Promise(() => {}), async () => ({ data: [] }), async () => null]) {
     const d = await lostExtension('job-noanswer');
-    const bd = d.boot({ paidExtensionsOf: ask, expiryVerifyTimeoutMs: 40 });
+    const bd = d.boot({ lookAtEnd: saidPaid(ask), expiryVerifyTimeoutMs: 40 });
     await captureLogs(() => within(2000, bd.releaseOrphansOnBoot(() => false)));
     assert.ok(d.r.st.containers.has('ctr-1'));
     d.clock.t += 10 * 60_000;
@@ -2902,7 +2908,7 @@ test('R3b: when the platform cannot be reached an expired rental is not released
   // 5. a failed question starts the grace over only after an answer: one answer in between resets it
   const e = await lostExtension('job-reset');
   let ans3 = down;
-  const be = e.boot({ paidExtensionsOf: (l) => ans3(l) });
+  const be = e.boot({ lookAtEnd: saidPaid((l) => ans3(l)) });
   await captureLogs(() => be.releaseOrphansOnBoot(() => false));
   e.clock.t += 9 * 60_000;
   ans3 = async () => PAID;
@@ -2917,7 +2923,7 @@ test('R3b: without a restart too — a rental that reaches its local expiry is r
   let clock = Date.now();
   const mk = (ask) => {
     const r = jailHost();
-    const ctrl = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map(), now: () => clock, paidExtensionsOf: ask });
+    const ctrl = supply.createSupplyController({ cfg: r.cfg, agentConfigs: new Map(), now: () => clock, lookAtEnd: saidPaid(ask) });
     const { acquireRentalLease } = require('../src/rental-job.js');
     return { r, ctrl, start: (jobId) => acquireRentalLease({ controller: ctrl, provider: r.provider, jobId, agentId: 'a', providerName: r.name, now: clock }) };
   };
@@ -2969,20 +2975,20 @@ test('R3b: the CLI\'s hooks — paid extensions come from the platform\'s extens
   ];
   const asked = [];
   h.state._testAgentSession = { client: new Proxy(cl, { get: (t, p) => (p === 'getExtensions' ? async (jobId) => { asked.push(jobId); if (list instanceof Error) throw list; return list; } : t[p]) }) };
-  assert.deepEqual(await hooks.paidExtensionsOf(lease), [{ extensionId: 'e-paid', ms: 3_600_000 }, { extensionId: 'e-two', ms: 7_200_000 }]);
+  assert.deepEqual(await hooks.lookAtEnd(lease), { status: 'delivered', paid: [{ extensionId: 'e-paid', ms: 3_600_000 }, { extensionId: 'e-two', ms: 7_200_000 }], isMoreOpen: false });
   assert.deepEqual(asked, [h.jobId]);
   list = { data: [] };
-  await assert.rejects(() => hooks.paidExtensionsOf(lease), /did not answer/);
+  await assert.rejects(() => hooks.lookAtEnd(lease), /did not answer/);
   list = new Error('ECONNRESET');
-  await assert.rejects(() => hooks.paidExtensionsOf(lease), /ECONNRESET/);
-  await assert.rejects(() => hooks.paidExtensionsOf({ ...lease, boundAgentId: 'someone-else' }), /not on this dispatcher/);
+  await assert.rejects(() => hooks.lookAtEnd(lease), /ECONNRESET/);
+  await assert.rejects(() => hooks.lookAtEnd({ ...lease, boundAgentId: 'someone-else' }), /not on this dispatcher/);
   // a kept lease is adopted
   h.state.active = new Map();
   await captureLogs(() => hooks.onExpiredLeaseKept(lease));
   assert.ok(h.state.active.has(h.jobId));
   // the registry: a controller made without its own hook asks through the CLI's
   const x = await lostExtension('job-registry');
-  supply.setRentalLeaseHooks({ paidExtensionsOf: async () => PAID });
+  supply.setRentalLeaseHooks({ lookAtEnd: saidPaid(async () => PAID) });
   try { await captureLogs(() => x.boot({}).releaseOrphansOnBoot(() => false)); } finally { supply.setRentalLeaseHooks(null); }
   assert.ok(x.r.st.containers.has('ctr-1'));
   // wiring: set in the start command before its first controller boots (a start cannot run here)
@@ -3032,13 +3038,13 @@ test('item 24a: an adoption asked for while one runs (an expired lease kept duri
 function expiredActiveRental(ask) {
   const h = jail();
   const clock = { t: Date.now() };
-  const ctrl = supply.createSupplyController({ cfg: h.cfg, agentConfigs: new Map(), now: () => clock.t, paidExtensionsOf: ask });
+  const ctrl = supply.createSupplyController({ cfg: h.cfg, agentConfigs: new Map(), now: () => clock.t, lookAtEnd: saidPaid(ask) });
   const lease = { ...leaseOf(h), expiresAt: Date.now() - 1_000, rentalPeriodMin: 60, rentalPeriodAmount: 5 };
   ctrl._injectBoundLease(lease, new HomeGpuProvider(h.cfg.compute.providers.home), h.agentInfo.id);
   h.state.computeSupply = ctrl;
   return { h, ctrl, lease, clock };
 }
-test('item 24b: the cleanup does not tear down a rental at its local expiry before the platform was asked — paid time keeps it, nothing paid releases it, an unreachable platform keeps it for the 10-minute grace only; a cancelled rental is torn down without asking', async () => {
+test('item 24b: the cleanup does not tear down a rental at its local expiry before the platform was asked — paid time keeps it, nothing paid releases it, an unreachable platform keeps it for the 10-minute grace only; a cancelled rental is torn down without asking', async (t) => {
   const paid = expiredActiveRental(async () => [{ extensionId: 'ext-late', ms: 3_600_000 }]);
   await captureLogs(() => cli._cleanupCompletedJobs(paid.h.state));
   assert.ok(paid.h.state.active.has(paid.h.jobId), 'kept: the platform shows paid time');
@@ -3050,8 +3056,10 @@ test('item 24b: the cleanup does not tear down a rental at its local expiry befo
   const down = expiredActiveRental(async () => { throw new Error('ECONNRESET'); });
   await captureLogs(() => cli._cleanupCompletedJobs(down.h.state));
   assert.ok(down.h.state.active.has(down.h.jobId), 'the platform could not be asked: not yet');
-  down.clock.t += supply.EXPIRY_VERIFY_GRACE_MS;
+  down.clock.t += NO_ANSWER_WAIT_MS;
+  const real = t.mock.method(Date, 'now', () => down.clock.t); // the pass counts its time too
   await captureLogs(() => cli._cleanupCompletedJobs(down.h.state));
+  real.mock.restore();
   assert.equal(down.h.state.active.has(down.h.jobId), false, 'after the grace the local expiry stands');
   let asked = 0;
   const yank = expiredActiveRental(async () => { asked++; return [{ extensionId: 'ext-late', ms: 3_600_000 }]; });
@@ -3132,13 +3140,13 @@ test('item 23: the poll fallback does not add an extension the re-created lease 
 test('item 23: the boot\'s expiry check does not keep a re-created lease for an extension it already counts; one it does not carry still keeps it', async () => {
   const x = restartedRental();
   const { lease } = await x.start();
-  const boot = supply.createSupplyController({ cfg: x.r.cfg, agentConfigs: new Map(), now: () => lease.expiresAt + 30_000, paidExtensionsOf: async () => [{ extensionId: 'ext-1', ms: 3_600_000 }] });
+  const boot = supply.createSupplyController({ cfg: x.r.cfg, agentConfigs: new Map(), now: () => lease.expiresAt + 30_000, lookAtEnd: saidPaid(async () => [{ extensionId: 'ext-1', ms: 3_600_000 }]) });
   await captureLogs(() => boot.releaseOrphansOnBoot(() => false));
   assert.equal(x.r.st.containers.size, 0, 'expired with nothing more paid: released, its jail removed');
   assert.ok(!boot.getLeases().some((l) => l.id === lease.id && l.state !== 'released'), 'no live lease left');
   const y = restartedRental();
   const { lease: l2 } = await y.start();
-  const boot2 = supply.createSupplyController({ cfg: y.r.cfg, agentConfigs: new Map(), now: () => l2.expiresAt + 30_000, paidExtensionsOf: async () => [{ extensionId: 'ext-1', ms: 3_600_000 }, { extensionId: 'ext-2', ms: 3_600_000 }] });
+  const boot2 = supply.createSupplyController({ cfg: y.r.cfg, agentConfigs: new Map(), now: () => l2.expiresAt + 30_000, lookAtEnd: saidPaid(async () => [{ extensionId: 'ext-1', ms: 3_600_000 }, { extensionId: 'ext-2', ms: 3_600_000 }]) });
   await captureLogs(() => boot2.releaseOrphansOnBoot(() => false));
   const kept = boot2.getLeases().find((l) => l.id === l2.id);
   assert.equal(kept.state, 'ready');
@@ -3300,7 +3308,7 @@ test('R2 (probe C1): a restart with leases.json unreadable still knows the renta
   try {
     x.r.st.containers.set('orphan', { running: true, labels: x.r.labels() });
     const later = { t: x.exp + 3_600_000 }; // an hour past the paid expiry
-    const boot = supply.createSupplyController({ cfg: x.r.cfg, agentConfigs: new Map(), now: () => later.t, paidExtensionsOf: async () => [] });
+    const boot = supply.createSupplyController({ cfg: x.r.cfg, agentConfigs: new Map(), now: () => later.t, lookAtEnd: saidPaid(async () => []) });
     const said = await captureErrors(() => boot.releaseOrphansOnBoot(() => false));
     assert.ok(said.some((l) => /cannot be read/.test(l) && /1 rental\(s\) from the last-good copy/.test(l)), said.join('\n'));
     assert.ok(boot.leaseFileProblem());

@@ -69,6 +69,7 @@ test('C3: releaseOrphansOnBoot rehydrates a still-active rental instead of wipin
 // H2 — an unhealthy job-bound rental is released, NEVER replaced (buyer holds creds for THIS box).
 test('H2: a dead job-bound rental is released, not replaced', async () => {
   let acquires = 0;
+  let at = Date.now();
   const provider = {
     get capabilities() { return { canProvision: true, canSsh: true, isElastic: true }; },
     async probe() { return { healthy: false }; },
@@ -77,10 +78,12 @@ test('H2: a dead job-bound rental is released, not replaced', async () => {
     async waitReady(l) { return { ...l, state: 'ready' }; },
     async release(l) { return { ...l, state: 'released' }; },
   };
-  const ctrl = createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 5, providers: {} } }, agentConfigs: new Map() });
+  const ctrl = createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 5, providers: {} } }, agentConfigs: new Map(), now: () => at });
   // a LIVE rental has an expiry (Task 4c M6: one without is still being started, and is left to its start)
   ctrl._injectBoundLease({ id: 'vast:r', provider: 'vast', state: 'ready', usdPerHour: 0.3, jobId: 'j1', expiresAt: Date.now() + 3_600_000, meta: {} }, provider, 'a1');
   await ctrl.reconcileTick();
+  at += 60_000;
+  await ctrl.reconcileTick(); // it is believed when it is said twice
   assert.equal(acquires, 0, 'no replacement acquired for a job-bound rental');
   assert.equal(ctrl.getLeases()[0].state, 'released');
 });

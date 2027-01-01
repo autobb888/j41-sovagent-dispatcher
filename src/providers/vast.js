@@ -78,6 +78,16 @@ function instSshPrivateKey(inst) {
 //   - Cat-1 rentals are on-demand: when interruptible=false, acquire() omits the bid
 //     `price`, so the instance can't be reclaimed mid-hour.
 //   - probe() is service-level (a running instance with a dead vLLM is NOT healthy).
+//   - probe() calls a machine gone only when Vast's whole list doesn't have it, or has it as ended.
+//     No answer, one that can't be read and every other state of a rented machine are `uncertain`.
+
+/** Vast's word for a machine that was stopped. It doesn't come back by itself. */
+const ENDED = new Set(['exited', 'stopped']);
+/** So long one question to Vast may take. */
+const ANSWER_MS = 30_000;
+/** More pages than this nobody's list of machines has. */
+const MAX_PAGES = 100;
+
 class VastProvider extends ComputeProvider {
   constructor(cfg = {}) {
     super();
@@ -100,6 +110,7 @@ class VastProvider extends ComputeProvider {
       method,
       headers: { Authorization: `Bearer ${this.cfg.api_key}`, 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
+      ...(method === 'PUT' ? {} : { signal: AbortSignal.timeout(this.cfg.__answerMs ?? ANSWER_MS) }), // what is rented just now isn't given up in the middle
     });
   }
 
@@ -156,11 +167,19 @@ class VastProvider extends ComputeProvider {
     };
   }
 
+  /** This machine in the list of Vast, or null: the list doesn't have it. Throws where Vast doesn't say so: any other answer than a list, whole to its last page. */
   async _instance(instanceId) {
-    const res = await this._req('GET', '/instances/');
-    if (!res.ok) return null;
-    const data = await res.json();
-    return (data.instances || []).find((i) => String(i.id) === String(instanceId)) || null;
+    let after = '';
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const res = await this._req('GET', `/instances/${after && `?after_token=${encodeURIComponent(after)}`}`);
+      if (res.status !== 200) throw new Error(`Vast answered with status ${res.status}`);
+      const list = await res.json().catch(() => null);
+      if (!Array.isArray(list?.instances)) throw new Error('the answer of Vast can\'t be read');
+      const its = list.instances.find((i) => String(i?.id) === String(instanceId));
+      if (its || !list.next_token) return its ?? null;
+      after = String(list.next_token);
+    }
+    throw new Error('the list of Vast doesn\'t end');
   }
 
   _baseUrlFor(inst, lease) {
@@ -171,7 +190,7 @@ class VastProvider extends ComputeProvider {
   async waitReady(lease, { timeoutMs = 300000, readyFor = 'service' } = {}) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const inst = await this._instance(lease.meta.instanceId);
+      const inst = await this._instance(lease.meta.instanceId).catch(() => null); // asked again until the time is over
       if (inst && inst.actual_status === 'running' && inst.ssh_host) {
         const baseUrl = this._baseUrlFor(inst, lease);
         const ssh = { host: inst.ssh_host, port: inst.ssh_port, user: 'root' };
@@ -216,7 +235,7 @@ class VastProvider extends ComputeProvider {
 
   /** The host key by which the machine of a sealed hire answers now. */
   async hostKeyOf(lease) {
-    const inst = await this._instance(lease.meta.instanceId);
+    const inst = await this._instance(lease.meta.instanceId).catch(() => null);
     const hostKey = inst?.ssh_host ? await this._hostKeyAt({ host: inst.ssh_host, port: inst.ssh_port }) : null;
     if (!hostKey) throw noHostKey('the machine doesn\'t answer');
     if (hostKey !== lease.meta.hostKey) throw noHostKey('it answers with another one than the one of this hire');
@@ -229,16 +248,17 @@ class VastProvider extends ComputeProvider {
   }
 
   async probe(lease) {
-    const inst = await this._instance(lease.meta.instanceId);
-    if (!inst || inst.actual_status !== 'running') {
-      return { healthy: false, reason: inst ? inst.actual_status : 'instance not found' };
-    }
+    let inst;
+    try { inst = await this._instance(lease.meta.instanceId); } catch (e) { return { healthy: false, uncertain: true, reason: e.message }; }
+    if (!inst) return { healthy: false, reason: 'instance not found' };
+    // A rented one that is loading, or that Vast can't reach just now, may be back at the next look.
+    if (inst.actual_status !== 'running') return { healthy: false, uncertain: Boolean(lease.jobId) && !ENDED.has(inst.actual_status), reason: String(inst.actual_status) };
     // Cat-1 rental (job-bound): SSH-ready is health. Reconcile releases job-bound
     // unhealthy leases instead of replacing them — requiring /models here would
     // yank a paid box the moment the buyer stops vLLM (or before vLLM ever starts).
     if (lease.jobId) {
       const ok = !!inst.ssh_host;
-      return { healthy: ok, reason: ok ? undefined : 'ssh not published' };
+      return { healthy: ok, uncertain: !ok, reason: ok ? undefined : 'ssh not published' };
     }
     // Cat-2 attach: a running instance whose vLLM has crashed is NOT healthy.
     const base = lease.baseUrl || this._baseUrlFor(inst, lease);

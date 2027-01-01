@@ -15,6 +15,8 @@ process.env.HOME = HOME; os.homedir = () => HOME;
 process.env.NODE_ENV = 'test'; // N3: the cleanup test requires cli.js
 const { registerProvider } = require('../src/providers');
 const supply = require('../src/compute-supply');
+const { NO_ANSWER_WAIT_MS } = require('../src/rental-end');
+const { saidPaid } = require('./helpers/said-paid');
 const config = require('../src/config');
 const { rentalExpiryVerdict } = require('../src/rental-worker');
 
@@ -46,7 +48,7 @@ test('boot: a hung platform holds the boot pass for one budget, not one bound pe
   released.length = 0;
   const asked = [];
   const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: moving(),
-    paidExtensionsOf: (l) => { asked.push(l.jobId); return new Promise(() => {}); },
+    lookAtEnd: saidPaid((l) => { asked.push(l.jobId); return new Promise(() => {}); }),
     expiryVerifyTimeoutMs: 200, expiryPassBudgetMs: 300 });
   const t0 = Date.now();
   await quiet(() => ctrl.releaseOrphansOnBoot(() => false));
@@ -61,7 +63,7 @@ test('boot: a budget the caller already spent (the first controller of the boot)
   writeExpired(2);
   const asked = [];
   const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: moving(),
-    paidExtensionsOf: (l) => { asked.push(l.jobId); return []; }, expiryVerifyTimeoutMs: 200 });
+    lookAtEnd: saidPaid((l) => { asked.push(l.jobId); return []; }), expiryVerifyTimeoutMs: 200 });
   await quiet(() => ctrl.releaseOrphansOnBoot(() => false, { expiryBudget: { deadlineAt: moving()() - 1 } }));
   assert.deepEqual(asked, []);
   assert.equal(ctrl.getLeases().filter((l) => l.state === 'ready').length, 2, 'kept: asked on the next pass');
@@ -74,7 +76,7 @@ test('reconcile tick: one budget for the tick', async () => {
   let ask = async () => { throw new Error('down'); };
   const asked = [];
   const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: moving(),
-    paidExtensionsOf: (l) => { asked.push(l.jobId); return ask(l); }, expiryVerifyTimeoutMs: 200, expiryPassBudgetMs: 300 });
+    lookAtEnd: saidPaid((l) => { asked.push(l.jobId); return ask(l); }), expiryVerifyTimeoutMs: 200, expiryPassBudgetMs: 300 });
   await quiet(() => ctrl.releaseOrphansOnBoot(() => false));
   asked.length = 0;
   ask = () => new Promise(() => {});
@@ -101,27 +103,26 @@ test('cleanup: rentalExpiryVerdict hands the pass budget to the controller (and 
   assert.match(CLI, /maybeStartComputeSupply\(\{ cfg: cfgForHealth, agentConfigs, expiryBudget: state\._bootExpiryBudget \|\| null \}\)/);
 });
 
-// ── N3 (hire-duration Task 2, carried): rotation, and no grace clock for a lease never asked ──
+// ── N3 (hire-duration Task 2, carried): rotation, and no lease goes that was not asked about ──
 //
 // With many expired leases and a slow platform, the per-pass deadline meant the leases late in the
-// list were never asked, while their 10-minute grace clock started on the first pass that skipped
-// them: they were released without ever being asked. Now each pass starts at the lease the previous
-// pass ran out of time for, and a "ran out of time" skip never starts a grace clock.
+// list were never asked, and were released without that. Now each pass starts at the lease the previous
+// pass ran out of time for, and a lease is released only by a pass that asked about it.
 
 // A clock the test moves. Each ask takes 5 s of it and fails, so a 1 s budget asks one lease a pass.
 function slowPlatform(asked, clock) {
   return (l) => { asked.push(l.jobId); clock.t += 5_000; throw new Error('down'); };
 }
 
-test('N3: a lease the pass ran out of time for is never released unasked (no grace clock starts on a skip)', async () => {
+test('N3: a lease the pass ran out of time for is never released unasked', async () => {
   writeExpired(3);
   released.length = 0;
   const clock = { t: T0 };
   const asked = [];
   const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: () => clock.t,
-    paidExtensionsOf: slowPlatform(asked, clock), expiryVerifyTimeoutMs: 1_000, expiryPassBudgetMs: 0 });
+    lookAtEnd: saidPaid(slowPlatform(asked, clock)), expiryVerifyTimeoutMs: 1_000, expiryPassBudgetMs: 0 });
   await quiet(() => ctrl.releaseOrphansOnBoot(() => false)); // no time at all: every lease skipped
-  clock.t += supply.EXPIRY_VERIFY_GRACE_MS + 60_000;
+  clock.t += NO_ANSWER_WAIT_MS + 60_000;
   await quiet(() => ctrl.reconcileTick()); // skipped again, past what would have been the grace
   assert.deepEqual(asked, [], 'nothing was asked');
   assert.deepEqual(released, [], 'so nothing is released on the local expiry');
@@ -134,7 +135,7 @@ test('N3: each reconcile tick starts at the lease the previous pass ran out of t
   const clock = { t: T0 };
   const asked = [];
   const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: () => clock.t,
-    paidExtensionsOf: slowPlatform(asked, clock), expiryVerifyTimeoutMs: 1_000, expiryPassBudgetMs: 1_000 });
+    lookAtEnd: saidPaid(slowPlatform(asked, clock)), expiryVerifyTimeoutMs: 1_000, expiryPassBudgetMs: 1_000 });
   await quiet(() => ctrl.releaseOrphansOnBoot(() => false));
   assert.deepEqual(asked, ['job-1'], 'boot: one ask fits the budget');
   for (let i = 0; i < 3; i++) await quiet(() => ctrl.reconcileTick());
@@ -142,20 +143,20 @@ test('N3: each reconcile tick starts at the lease the previous pass ran out of t
   assert.deepEqual(released, []);
 });
 
-test('N3: a grace clock a real unanswered ask started still runs out on a pass that skips the lease', async () => {
+test('N3: a lease that nobody answers about goes once its time to wait is over, each on the pass that asked about it last', async () => {
   writeExpired(3);
   released.length = 0;
   const clock = { t: T0 };
   const asked = [];
   const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: () => clock.t,
-    paidExtensionsOf: slowPlatform(asked, clock), expiryVerifyTimeoutMs: 1_000, expiryPassBudgetMs: 1_000 });
-  await quiet(() => ctrl.releaseOrphansOnBoot(() => false)); // asks job-1 (unanswered: its clock starts)
-  clock.t += supply.EXPIRY_VERIFY_GRACE_MS;
-  await quiet(() => ctrl.reconcileTick()); // asks job-2; job-3 skipped (no clock); job-1 skipped, clock out
-  assert.deepEqual(asked, ['job-1', 'job-2']);
-  assert.deepEqual(released, ['L1'], 'asked once and unanswered for the whole grace: the local expiry stands');
-  const ready = ctrl.getLeases().filter((l) => l.state === 'ready').map((l) => l.id).sort();
-  assert.deepEqual(ready, ['L2', 'L3']);
+    lookAtEnd: saidPaid(slowPlatform(asked, clock)), expiryVerifyTimeoutMs: 1_000, expiryPassBudgetMs: 1_000 });
+  await quiet(() => ctrl.releaseOrphansOnBoot(() => false)); // asks job-1
+  clock.t += NO_ANSWER_WAIT_MS;
+  await quiet(() => ctrl.reconcileTick()); // asks job-2, and has no time for the others
+  assert.deepEqual([asked, released], [['job-1', 'job-2'], ['L2']]);
+  await quiet(() => ctrl.reconcileTick());
+  await quiet(() => ctrl.reconcileTick());
+  assert.deepEqual([asked, released], [['job-1', 'job-2', 'job-3', 'job-1'], ['L2', 'L3', 'L1']]);
 });
 
 test('N3: each cleanup pass starts at the rental the previous one ran out of time for', async () => {
@@ -163,7 +164,7 @@ test('N3: each cleanup pass starts at the rental the previous one ran out of tim
   const clock = { t: Date.now() };
   const asked = [];
   const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: () => clock.t,
-    paidExtensionsOf: (l) => { asked.push(l.jobId); clock.t += 60_000; throw new Error('down'); } });
+    lookAtEnd: saidPaid((l) => { asked.push(l.jobId); clock.t += 60_000; throw new Error('down'); }) });
   const provider = { release: async () => {}, probe: async () => ({ healthy: true }) };
   const agentInfo = { id: 'gpu-n3', identity: 'gpu-n3@', address: 'Rgpu' };
   const active = new Map();

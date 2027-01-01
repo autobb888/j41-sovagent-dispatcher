@@ -1253,8 +1253,7 @@ function rentalLeaseGoneOrExpired(lease, now = Date.now()) {
 
 // Item 24b: a rental the cleanup would tear down only for its LOCAL expiry is first asked about
 // as the reconcile tick asks (R3b: compute-supply expiryVerdict): 'keep' (the platform shows paid
-// time it had not recorded: applied), 'wait' (the platform could not be asked; for at most the
-// 10-minute grace), or 'release'. Anything that is not a live job lease on a controller that can
+// time it had not recorded: applied), 'wait' (it stays for now: rental-end.js), or 'release'. Anything that is not a live job lease on a controller that can
 // ask is 'release', as before.
 // Final review (ledger 169/173): `budget` is the cleanup pass's one deadline (compute-supply
 // expiryPassBudget), so N expired rentals cannot hold one pass for N x 30 s.
@@ -1273,10 +1272,30 @@ function shouldTeardownRental({ state, jobId, active, job, now = Date.now() }) {
   return rentalLeaseGoneOrExpired(lease, now);
 }
 
+/** What Junction41 calls the hire of this rental now. It counts at the end of its time, should Junction41 not answer then. */
+function noteRentalStatus(state, jobId, job) {
+  const ctrl = resolveComputeController(state);
+  const lease = job?.status && findRentalLease(ctrl, state.active.get(jobId), jobId);
+  if (lease) ctrl.noteHireStatus?.(lease.id, job.status);
+}
+
+/**
+ * A computer that isn't among those that run here: its time was over when this program started. What is left of it goes. One that is being started just now belongs to its start.
+ */
+async function releaseLeft(state, jobId) {
+  const ctrl = resolveComputeController(state);
+  const left = (ctrl?.getLeases?.() ?? []).filter((l) => l?.jobId === jobId && l.state !== 'released' && l.state !== 'pending');
+  for (const lease of left) {
+    try { await ctrl.releaseLease(lease); } catch (e) { console.error(`[Rental] releaseLease failed for ${jobId}: ${e && e.message}`); }
+  }
+  return left.length > 0;
+}
+
 /** `isAsked`: its sealed hire asks for it itself. Any other end that hire has to hear of: it may be one before the time was over. */
 async function stopRentalJob(state, jobId, { skipReturnAgent = false, isAsked = false } = {}) {
   const active = state && state.active && state.active.get(jobId);
-  if (!active || active.kind !== 'gpu-rental') return false;
+  if (!active) return releaseLeft(state, jobId);
+  if (active.kind !== 'gpu-rental') return false;
   if (active._stopping) return false;
   active._stopping = true;
 
@@ -1324,6 +1343,7 @@ module.exports = {
   startRentalJob,
   stopRentalJob,
   shouldTeardownRental,
+  noteRentalStatus,
   servicesForAgent,
   agentIsRentalSlot,
   resolveRentalProvider,

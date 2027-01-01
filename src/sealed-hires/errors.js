@@ -138,7 +138,7 @@ const SENTENCES = {
   HIRE_COMPUTER_NO_REWORK: 'For a rented computer there is no doing it again: that would be a whole new period that nobody paid for. Give money back instead, with --action refund and --refund-percent. Nothing was answered',
   HIRE_MODEL_NO_REWORK: 'For the calls of a model there is no doing it again: the buyer would get no more calls than they have paid for already. Give money back instead, with --action refund and --refund-percent. Nothing was answered',
   HIRE_COMPUTER_NO_MORE: 'The buyer paid for more time, and it can\'t be added now: the payment buys no whole period, or the computer was just taken back. It is tried again',
-  HIRE_COMPUTER_PAID_LATE: 'No other computer is started for that. The buyer was told, and can open a dispute while the hire is open. There you can give money back: j41-dispatcher respond-dispute',
+  HIRE_COMPUTER_PAID_LATE: 'No other computer is started for that, so all of that money has to go back. The buyer was told, and can open a dispute while the hire is open. There you can give money back: j41-dispatcher respond-dispute',
   HIRE_COMPUTER_GONE: 'this computer is gone before its time was over: it stopped, or this program doesn\'t find it any more. Its buyer was told, and no other one is started by itself. The buyer can open a dispute while the hire is open, and there you can give money back: j41-dispatcher respond-dispute',
   WAY_IN_KIND: 'This hire isn\'t one of a computer, so there is no way into one',
   WAY_IN_NONE: 'The computer isn\'t there yet. Its seller starts it once the hire is paid, and that can take some minutes. Ask again',

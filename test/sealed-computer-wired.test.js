@@ -32,6 +32,7 @@ const test = require('node:test');
 const cli = require('../src/cli.js');
 const { createSupplyController, setRentalLeaseHooks } = require('../src/compute-supply');
 const { loadActiveJobs } = require('../src/config');
+const { isTimeAgreed } = require('../src/sealed-hires/asks');
 const { loadDispatcherConfig } = require('../src/config-loader');
 const { registerProvider } = require('../src/providers');
 const { HomeGpuProvider } = require('../src/providers/home-gpu');
@@ -134,7 +135,7 @@ test('a computer whose machine stops is taken down, and its hire says so. More t
   const hired = await s.hired();
   const late = await s.more(hired, 1, { isPaid: false });
   s.box().isStarted = false;
-  await s.program.state.computeSupply.reconcileTick();
+  await s.looksTwice();
   await cli._cleanupCompletedJobs(s.program.state);
   await wait(50);
   await s.program.settled();
@@ -185,19 +186,92 @@ for (const word of ['expired', 'stranded', 'closed', 'unpaid']) {
   });
 }
 
-const AT_END = { open: 'More was agreed to, so the computer stays until it does', counted: 'What was agreed to was paid and added long ago, so the computer stays for ten minutes', none: 'Nothing was agreed to, so the computer stays for ten minutes' };
+test('its time is over while more was agreed to and the hire is in a dispute: the computer is taken back then, because nobody gets in any more and nothing opens it again', async (t) => {
+  const s = await world(t);
+  setRentalLeaseHooks(cli.rentalLeaseHooks(s.program.state));
+  t.after(() => setRentalLeaseHooks({}));
+  const hired = await s.hired();
+  const row = await s.more(hired, 0.5, { isPaid: false });
+  const isThere = async () => { await cli._cleanupCompletedJobs(s.program.state); await wait(50); return !s.box().isRemoved; };
+  const ends = (at) => s.program.state.computeSupply.recordLease({ ...s.lease(hired), expiresAt: at }, undefined, 'gpu');
+  ends(Date.now() - 1000);
+  assert.equal(await isThere(), true, 'as long as it is open');
+  s.j41.dispute(hired.job.id, BUYER);
+  hired.job.status = 'disputed';
+  ends(Date.now() + HOUR);
+  assert.equal(await isThere(), true, 'what was paid for stays as it is');
+  ends(Date.now() - 1000);
+  assert.deepEqual([await isThere(), row.status], [false, 'approved']);
+});
+
+test('a hire that is over when the program comes back keeps no computer: the hire itself gives back what is left of it, also where it isn\'t among those that run', async (t) => {
+  const s = await world(t);
+  const hired = await s.hired();
+  const row = await s.more(hired, 0.5, { isPaid: false });
+  s.program.state.computeSupply.recordLease({ ...s.lease(hired), expiresAt: Date.now() - HOUR }, undefined, 'gpu');
+  s.program.state.active.delete(hired.job.id); // as after a new start: its time was over
+  s.paid(hired, row);
+  hired.job.status = 'completed';
+  await s.program.poll();
+  assert.deepEqual([s.box().isRemoved, s.lease(hired)?.state ?? 'released'], [true, 'released'], s.lines.join('\n'));
+});
+
+test('in a state of a hire that this program doesn\'t know nothing is added, and what is paid for runs on', async (t) => {
+  const s = await world(t);
+  const hired = await s.hired();
+  const row = await s.more(hired, 0.5, { isPaid: false });
+  const end = s.lease(hired).expiresAt;
+  hired.job.status = 'thawed';
+  s.paid(hired, row);
+  await s.program.poll();
+  assert.deepEqual([s.lease(hired).expiresAt, s.box().isRemoved], [end, false], s.lines.join('\n'));
+  hired.job.status = 'delivered';
+  await s.program.poll();
+  near(s.lease(hired).expiresAt - end, 2 * HOUR);
+});
+
+test('a hire that can\'t be opened any more has agreed to nothing: its computer goes ten minutes after its end, and keeps no other one waiting', async (t) => {
+  const s = await world(t);
+  setRentalLeaseHooks({ ...cli.rentalLeaseHooks(s.program.state), lookAtEnd: async () => { throw new Error('no answer'); } });
+  t.after(() => setRentalLeaseHooks({}));
+  const hired = await s.hired();
+  await s.more(hired, 0.5, { isPaid: false });
+  await cli._cleanupCompletedJobs(s.program.state);
+  const { sealed } = s.program.service.of(s.program.sovagent);
+  t.mock.method(sealed, 'byJob', () => { throw new Error('HIRE_KEYS_LOST'); });
+  const controller = s.program.state.computeSupply;
+  const isThere = async (ago) => {
+    controller.recordLease({ ...s.lease(hired), expiresAt: Date.now() - ago }, undefined, 'gpu');
+    await controller.reconcileTick();
+    return !s.box().isRemoved;
+  };
+  assert.deepEqual([await isThere(9 * 60_000), await isThere(11 * 60_000)], [true, false], s.lines.join('\n'));
+});
+
+test('more time that was agreed to can still come as long as Junction41 hasn\'t called it over, also where its payment wasn\'t seen here yet', () => {
+  const ask = { what: 'extension', said: 'yes', isSettled: false };
+  for (const last of [undefined, 'approved', 'paid']) assert.equal(isTimeAgreed({ asks: { a: { ...ask, last: 'expired' }, b: { ...ask, last } } }), true, last);
+  for (const no of [{ last: 'expired' }, { last: 'stranded' }, { last: 'closed' }, { last: 'unpaid' }, { last: 'rejected' }, { last: 'paid', isSettled: true }, { said: 'no' }, { said: undefined }, { what: 'budget' }]) assert.equal(isTimeAgreed({ asks: { a: { ...ask, ...no } } }), false, JSON.stringify(no));
+  assert.equal(isTimeAgreed({}), false);
+});
+
+const AT_END = { open: 'More was agreed to, so the computer stays until it does, for half an hour at most', over: 'What was agreed to was over long ago, so the computer stays for ten minutes', counted: 'What was agreed to was paid and added long ago, so the computer stays for ten minutes', none: 'Nothing was agreed to, so the computer stays for ten minutes' };
 for (const [more, what] of Object.entries(AT_END)) {
   test(`Junction41 doesn't answer at the end: that is no no. ${what}`, async (t) => {
     const isAgreed = more === 'open';
+    const isSaid = () => s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_LATE')).length;
     const s = await world(t);
     let late = 0;
     let isDown = false;
     const hooks = cli.rentalLeaseHooks(s.program.state);
-    setRentalLeaseHooks({ ...hooks, paidExtensionsOf: async (lease) => { if (isDown) throw new Error('no answer'); return hooks.paidExtensionsOf(lease); } });
+    setRentalLeaseHooks({ ...hooks, lookAtEnd: async (lease) => { if (isDown) throw new Error('no answer'); return hooks.lookAtEnd(lease); } });
     t.after(() => setRentalLeaseHooks({}));
     const hired = await s.hired();
+    const seller = s.program.service.of(s.program.sovagent);
+    const asks = () => Object.values(seller.sealed.byJob(hired.job.id).kept().asks);
     const row = more === 'none' ? null : await s.more(hired, 0.5, { isPaid: more === 'counted' });
-    if (more === 'counted') await s.until(() => Object.values(s.program.service.of(s.program.sovagent).sealed.byJob(hired.job.id).kept().asks)[0].isSettled);
+    if (more === 'counted') await s.until(() => asks()[0].isSettled);
+    if (more === 'over') { row.status = 'expired'; await s.look(hired); }
     const controller = s.program.state.computeSupply;
     controller.recordLease({ ...s.lease(hired), expiresAt: Date.now() - 1000 }, undefined, 'gpu');
     isDown = true;
@@ -208,11 +282,15 @@ for (const [more, what] of Object.entries(AT_END)) {
     late = 11 * 60_000;
     assert.equal(await isThere(), isAgreed);
     if (isAgreed) {
-      late = 60 * 60_000;
+      late = 29 * 60_000;
       assert.equal(await isThere(), true);
-      isDown = false;
-      row.status = 'expired';
-      assert.equal(await isThere(), false);
+      late = 31 * 60_000;
+      assert.equal(await isThere(), false, 'a payment from before the end is decided by then');
+      assert.equal(isSaid(), 0);
+      isDown = false; // and it says now that it was paid: both hear that it has to go back
+      s.paid(hired, row);
+      await s.look(hired);
+      assert.deepEqual([isSaid(), (await s.wrote(hired)).length, s.docker.containers.length], [1, 1, 1], s.lines.join('\n'));
     }
     t.mock.restoreAll();
   });
