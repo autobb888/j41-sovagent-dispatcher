@@ -222,7 +222,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
       }
       const few = await tools.walletStamps(buyerAgentId, agent.client).tooLittle?.(Number(withFee(price)));
-      if (few) fail('PAY_FAILED', `${few} Nothing was ordered.`);
+      if (few) fail(few.code, `${few.message} Nothing was ordered.`, few.retryable ? { retryable: true } : {});
     };
 
     const opensHere = options.pay && datasetPlan;

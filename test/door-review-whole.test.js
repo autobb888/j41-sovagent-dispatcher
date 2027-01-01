@@ -96,6 +96,7 @@ test('no, or a review of the owner\'s own that is there already: nothing of the 
   assert.match(await printed((io) => runApprovalsCommand('approve', [e.id], {}, io, at(x))), /can't be a review .*RATING_ALREADY_SET/);
   assert.deepEqual([(await x.get(id)).review, x.j41.reviews.length], [{ state: 'not_possible', rating: 5, cause: 'RATING_ALREADY_SET' }, 1]);
 
+  x.coins += 1; // a block has the first payment
   const { id: next } = await x.does(POST, x.wish('b'));
   await x.goesTo(next, 'delivered');
   await x.does(`${POST}/${next}/accept`);

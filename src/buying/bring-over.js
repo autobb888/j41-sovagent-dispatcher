@@ -4,6 +4,7 @@
  * has too little at the i-address, what lies at the other one comes over first: all but 0.02, which stays there for the chain's fees. It goes to its own
  * i-address and nowhere else, as every payment of this wallet does: it is held meanwhile, it is noted, it has a last block, and it can go out only once.
  */
+const { waitingSats } = require('../coins-wait');
 const { FEE_SATS } = require('../fee-tank');
 const { coinsLeftAlone, isPlainCoin, leftInWords } = require('../plain-coins');
 const { waitForStartingMoney } = require('../starting-money');
@@ -43,11 +44,18 @@ function lookAt(utxos, { iAddress, address, need, coin }) {
 }
 
 /**
- * Has this wallet enough for a payment of `need` satoshis? Null, or why not, for a person. It only looks: so it is asked before anybody agrees to an order.
- * What Junction41 sends a new name may still be on its way, and the payment waits for that.
+ * Has this wallet enough for a payment of `need` satoshis? Null, or { code, message, retryable } with why not, for a person. It only looks: so it is asked before
+ * anybody agrees to an order. What Junction41 sends a new name may still be on its way, and the payment waits for that.
  */
 async function tooLittle({ keys, client, need, coin, now = Date.now }) {
   const { utxos } = await client.getUtxos();
+  const few = whyTooLittle(utxos, { keys, need, coin, now });
+  if (few === null) return null;
+  const waiting = await waitingSats(client, utxos);
+  if (waiting > 0 && sumOf((utxos ?? []).filter(isPlainCoin)) + waiting >= need) return { code: 'PAY_PENDING', retryable: true, message: 'Your coins are waiting for the next block. Try again in a minute or two.' };
+  return { code: 'PAY_FAILED', message: few };
+}
+function whyTooLittle(utxos, { keys, need, coin, now }) {
   if (isBuyer(keys)) {
     const { few = null, hasNone } = lookAt(utxos, { iAddress: keys.iAddress, address: keys.key.address, need, coin });
     return hasNone && isNew(keys, now()) ? null : few;

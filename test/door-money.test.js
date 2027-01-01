@@ -114,6 +114,7 @@ test('the rule that allowed an order is gone before it is paid: the owner is ask
   await x.goesTo(id, 'delivered');
   assert.deepEqual([x.broadcasts.length, x.j41.jobs.size, today(x)], [1, 1, 1.05]);
 
+  x.coins += 1; // a block has the first payment
   x.rules([once]);
   x.s.o.takesOrders = false;
   await x.s.restart();

@@ -83,6 +83,33 @@ test('hire --pay: it waits for the seller, checks and pays; the same again makes
   assert.equal(x.j41.jobs.size, 1);
 });
 
+test('hire --pay while an earlier payment of this wallet is on its way: nothing is ordered, and once that has arrived the same command orders and pays', async (t) => {
+  const x = await createCliScene(t);
+  const stop = x.selling();
+  const before = 'cd'.repeat(32);
+  fs.writeFileSync(path.join(x.agentDir, 'wallet-pending.json'), JSON.stringify({ txid: before, at: Date.now() - 120_000, kind: 'hire-pay', amount: 5 }));
+  const again = () => x.hire(['--pay', '--request-id', 'r-1'], { env: { J41_ACCEPT_WAIT_MS: '30000' } });
+  const waits = await again();
+  assert.deepEqual([waits.out.ok, waits.out.code, x.j41.jobs.size, x.broadcasts.length], [false, 'PAY_PENDING', 0, 0], JSON.stringify(waits.out));
+  x.network.add(before);
+  const goes = await again();
+  assert.deepEqual([goes.out.ok, x.j41.jobs.size, x.broadcasts.length], [true, 1, 1], JSON.stringify(goes.out));
+  stop();
+});
+
+test('hire --pay while all coins of this wallet wait for a block: nothing is ordered, and it can be tried again. With too few of them it says that', async (t) => {
+  const x = await createCliScene(t);
+  let coins = 90_000_000_000;
+  x.front = ({ at }) => {
+    if (at === 'GET /v1/tx/utxos') return { data: { utxos: [] } };
+    return at === 'GET /v1/me/balance' ? { data: { balances: [{ currency: 'VRSCTEST', satoshis: coins }] } } : undefined; // it counts them until the block, and the list hasn't got them
+  };
+  const is = async () => { const { out } = await x.hire(['--pay']); return [out.code, out.retryable === true, out.ordered, x.j41.jobs.size, x.broadcasts.length]; };
+  assert.deepEqual(await is(), ['PAY_PENDING', true, false, 0, 0]);
+  coins = 1000;
+  assert.deepEqual(await is(), ['PAY_FAILED', false, false, 0, 0]);
+});
+
 test('hire --pay and the seller isn\'t there: ordered, not paid, and the same command later pays', async (t) => {
   const x = await createCliScene(t);
   const first = await x.hire(['--pay', '--request-id', 'r-1']);
