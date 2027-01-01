@@ -13,6 +13,7 @@
  *   agree(askId)         yes to it: what is paid for it; decline(askId)
  *   reworkCost()         the price of the rework that the seller offers; acceptRework()
  *   client               Junction41, with the look before money goes in it
+ *   access()             the way into what was rented (access.js). Only a sealed one has it
  */
 const { createHash } = require('node:crypto');
 const path = require('node:path');
@@ -32,6 +33,7 @@ const { OVER } = require('../sealed-hires/steps');
 const { heldError } = require('../sealed-hires/look-at');
 const { saveFiles, saveText } = require('../sealed-hires/save-files');
 const { dataOf, entriesOf } = require('../sealed-hires/show-hire');
+const { accessOf } = require('./access');
 const { text: amountText } = require('./money');
 
 /** A readable hire with Junction41's SovGuard on is read on both sides. */
@@ -51,10 +53,11 @@ const lineOf = (e) => ({
   no: e.no, by: e.by, at: e.at, kind: e.kind, text: e.text, ...(e.files ? { files: e.files.map(({ name, size }) => ({ name, size })) } : {}), ...(e.code ? { code: e.code } : {}), ...(e.flagged ? { flagged: true } : {}),
 });
 
-function sealedHands({ buyer, commands, hire, job }) {
+function sealedHands({ tools, me, buyer, commands, hire, job }) {
   return {
     isSealed: true,
     client: buyer.paying(hire),
+    access: () => accessOf({ tools, buyer, hire, me, job }),
     async look() {
       const is = await buyer.state(hire, await buyer.view(hire));
       const { delivery } = partsOf(job);
@@ -241,7 +244,7 @@ async function handsOn({ tools, of: { buyerAgent, jobId, isSealed } }) {
     const is = await agent.client.getDispute(jobId);
     return is?.raised_by !== job.sellerVerusId && !isSystemRaisedDispute(is) && !(signature && is?.reason_signature === signature);
   };
-  return { keys, agent, job, isComplaint, isOwners, ...(isGone ? goneHands(job) : sealed ? sealedHands({ ...sealed, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
+  return { keys, agent, job, isComplaint, isOwners, ...(isGone ? goneHands(job) : sealed ? sealedHands({ ...sealed, tools, me: { buyerAgentId: buyerAgent, keys, agent }, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
 }
 
 module.exports = { bothRead, handsOn, noting };

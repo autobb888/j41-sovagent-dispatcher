@@ -18,12 +18,13 @@ const { runPay } = require('../buy/pay-run');
 const { REWORK_CHANGED } = require('../buyer-dispute');
 const { listingRefusal } = require('../harness-approvals');
 const { createRequests } = require('../hire-requests');
-const { listingPriceIn } = require('../listing-price');
+const { leastOf, listingPriceIn } = require('../listing-price');
 const { listingIn, nameOnChain } = require('../order-facts');
 const { isLate } = require('../promised-work');
 const { fateOf, waitOf } = require('../sealed-hires/junction41');
 const { isLater } = require('../sealed-hires/later');
 const { runnerOf } = require('../hosting/who-runs');
+const { isRented, RENTED } = require('./access');
 const { callError, causeOf, reasonOf } = require('./codes');
 const { handsOn } = require('./hands');
 const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
@@ -64,7 +65,7 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
 function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async () => {}, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
-  const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: p.kind === 'agent' && p.offer.sealed } });
+  const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: (p.kind === 'agent' || isRented(p.kind)) && p.offer.sealed } });
 
   /**
    * What this purchase would be now, before anybody agrees to it: the offer, or { refuse, cause }. Throws where nobody can be asked.
@@ -76,15 +77,17 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
     if (!listing) return { refuse: 'not_for_sale' };
     const no = listingRefusal(q, listing);
     if (no) return { refuse: no };
-    if ((KIND_OF_SERVICE[listing.serviceType || 'agent'] ?? null) !== 'agent') return { refuse: 'kind_not_available' };
+    if ((KIND_OF_SERVICE[listing.serviceType || 'agent'] ?? null) !== q.kind) return { refuse: 'kind_not_available' };
     if (listing.hireable === false) return { refuse: 'seller_unavailable', cause: listing.hireBlockedReason ?? null };
     const asked = listingPriceIn(listing, tools.coin);
-    if (!asked.ok || !(Number(asked.price) > 0)) return { refuse: 'currency_not_taken' };
-    const price = text(Number(asked.price));
+    const least = asked.ok ? leastOf(listing.serviceType, asked.price, tools.coin) : null;
+    if (least === null) return { refuse: 'currency_not_taken' };
+    if (q.amount && satsOf(q.amount) < satsOf(text(Number(least)))) return { refuse: 'invalid_request', cause: 'AMOUNT_TOO_LITTLE', wrong: `amount is at least ${text(Number(least))} for this listing` };
+    const price = q.amount ?? text(Number(least));
     if (!tools.sealedAreOn()) return { refuse: 'not_sealed', cause: 'SEALED_OFF_HERE' };
     let plan;
     try {
-      plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || '-', isForHelper: Boolean(q.forHire) });
+      plan = await tools.sealedBuyerOf(buyerAgent, agent).buyer.plan({ seller: q.seller, service: nameOnChain(listing), amount: price, currency: tools.coin, text: q.text || (isRented(q.kind) ? '' : '-'), isForHelper: Boolean(q.forHire), ...(isRented(q.kind) && { kind: RENTED[q.kind] }) });
     } catch (e) {
       if (isAway(e) || !e.code) throw e;
       const reason = reasonOf(e);
@@ -93,6 +96,7 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
     if (!plan.isSealed) return { refuse: 'not_sealed', cause: 'NOT_SEALED' };
     const runner = await runnerOf(tools, agent.client, q.seller);
     if (runner.refuse) return runner;
+    if (runner.runBy && isRented(q.kind)) return { refuse: 'kind_not_available', cause: 'HOSTED_NOT_HERE' };
     const facts = plan.listing;
     return {
       listingName: listing.name ?? null, sellerName: listing.qualifiedName ?? listing.agentName ?? null, ...moneyOf(price, tools.coin), sealed: true,
@@ -144,7 +148,7 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
   const mayBeOut = (p) => p.begun && createRequests(path.join(tools.agentsDir, p.buyerAgent)).read(numberOf(p)) !== null;
   const order = (p, pay) => runHire({
     tools, buyerAgentId: p.buyerAgent, seller: p.seller, isOldReadable: p.offer.sealed === false, acceptWaitMs: 0, ...quiet,
-    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: textOf(p), listing: p.offer.listing, runBy: p.offer.runBy ?? null, isForHelper: Boolean(p.forHire) },
+    options: { yes: true, pay, maxTotal: p.maxTotal, requestId: numberOf(p), service: p.listingId, amount: p.offer.price, currency: p.offer.currency, description: textOf(p) || undefined, listing: p.offer.listing, runBy: p.offer.runBy ?? null, isForHelper: Boolean(p.forHire) },
   });
 
   async function buy(p) {
@@ -232,7 +236,7 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
       }
       default: {
         const asks = is.asks.filter((a) => !p.declined?.includes(a.id)).map(({ id, what, amount, currency, tokens, code }) => ({ id, what, amount: text(amount), currency, ...(tokens === null ? {} : { tokens }), ...(code ? { code } : {}) }));
-        const at = is.status === 'delivered' ? 'delivered' : asks.some((a) => !a.code) ? 'needs_answer' : 'working';
+        const at = is.status === 'delivered' || (p.kind === 'model' && is.status === 'in_progress') ? 'delivered' : asks.some((a) => !a.code) ? 'needs_answer' : 'working';
         const next = asking(asks, at);
         return { ...next, ...(next.state === 'working' && is.redo && isLate(is.redo.from, now()) ? { reason: 'work_late' } : {}), cause: is.trouble };
       }

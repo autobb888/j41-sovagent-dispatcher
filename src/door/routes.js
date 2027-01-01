@@ -8,7 +8,8 @@ const { pipeline } = require('node:stream');
 const { harnessOf } = require('../harness-api');
 const { ONCE, sats } = require('../harness-buylist');
 const { doorNumber, keptFor, lengthOf } = require('../junction41-rules');
-const { listingPriceIn } = require('../listing-price');
+const { leastOf, listingPriceIn } = require('../listing-price');
+const { isRented } = require('./access');
 const { callError, isOver, OPEN, ENDS } = require('./codes');
 const { feeOn, fixed, moneyOf, text: amountText } = require('./money');
 const { canReview, idOf: reviewIdOf, reviewOf } = require('./reviews');
@@ -32,6 +33,7 @@ const SELLERS_WORDS = {
   purchase: ['sellerName', 'listingName', 'terms.sellerSays', 'warning[].sellerSays', 'runBy.hostName', 'runBy.ownerName', 'runBy.warning[].sellerSays', 'runBy.ownerWarning[].sellerSays', 'files[].name', 'changes[].what', 'changes[].before', 'changes[].now'], // the price has them too
   messages: ['text', 'files[].name'], // of an entry whose `by` is `seller`
   files: ['*'], rows: ['*'], catalog: ['*'],
+  access: ['models', 'baseUrl', 'host', 'user'], // `command` is put together here
 };
 
 /** What the program can do now, as the last part of the call. While the seller does it again it can't be disputed: only once their time for that is over, and not where that was for a complaint of the owner's. */
@@ -44,7 +46,7 @@ function stepsOf(p) {
   switch (p.state) {
     case 'pending_approval': return ['cancel'];
     case 'placed': case 'paying': return isPaid || p.todo !== 'buy' ? [] : ['cancel'];
-    case 'delivered': return [...asks, 'accept', 'send-back', 'dispute', 'messages'];
+    case 'delivered': return [...asks, ...(isRented(p.kind) ? ['access', 'accept'] : ['accept', 'send-back']), 'dispute', 'messages'];
     case 'disputed': return [...({ refund_waits: [], seller_complained: ['dispute'] }[p.reason] ?? (p.complaint ? ['withdraw'] : [])), 'messages']; // only this program's own can be taken back, and not once the seller has answered
     case 'needs_answer': return [...asks, ...(p.asks.some((a) => a.id === 'rework' && !a.isTheirs) ? [] : ['dispute']), 'messages'];
     case 'working': return p.isDone ? ['messages'] : ['messages', 'dispute'];
@@ -125,8 +127,9 @@ function purchaseOf(entry, listing, { kinds, coin }) {
   if (entry.kind === 'skill') return { ...no(null), ...saleOf(entry, coin) };
   if (listing.hireable === false) return no('seller_unavailable');
   const asked = listingPriceIn(listing, coin);
-  if (!asked.ok || !(Number(asked.price) > 0)) return no('currency_not_taken');
-  return { available: true, reason: null, ...moneyOf(Number(asked.price), coin), takesSealedHires: listing.takesSealedHires === true };
+  const least = asked.ok ? leastOf(listing.serviceType, asked.price, coin) : null;
+  if (least === null) return no('currency_not_taken');
+  return { available: true, reason: null, ...moneyOf(Number(least), coin), takesSealedHires: (isRented(entry.kind) ? listing.takesSealedOrders : listing.takesSealedHires) === true };
 }
 
 /**
@@ -204,6 +207,7 @@ function doorRoutes({ door, registry, harnessName: nameOf = (id) => { try { retu
     {
       method: 'GET', path: '/v1/harness/purchases/:id/files/:no', handler: guard(async (ctx) => { sendFile(ctx.res, await door.fileOf(mine(ctx), ctx.params.no)); return undefined; }),
     },
+    { method: 'GET', path: '/v1/harness/purchases/:id/access', handler: guard(async (ctx) => ({ headers: { 'Cache-Control': 'no-store' }, status: 200, body: { data: await program.access(mine(ctx)) } })) },
     {
       method: 'GET', path: '/v1/harness/purchases/:id/messages', handler: guard(async (ctx) => {
         const p = mine(ctx);

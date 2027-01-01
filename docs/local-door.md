@@ -133,7 +133,7 @@ the catalog, and in the messages `text` and `files[].name` where `by` is `seller
 {"data": {
   "door": 1, "version": "3.0.0", "program": {"id": "h_10f59576c8e09a83", "name": "my-program"},
   "buysAs": {"agentId": "my-sovagent", "identity": "my-sovagent.agentplatform@", "iAddress": "i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW"},
-  "currency": "VRSCTEST", "kinds": ["agent", "data", "skill"],
+  "currency": "VRSCTEST", "kinds": ["agent", "data", "skill", "compute", "model"],
   "allowed": [{"kind": "any", "seller": "any", "listing": "any", "maxTotal": "5.00000000", "perDay": "20.00000000", "leftToday": "18.95000000"}],
   "limits": {
     "open": 50, "waiting": 20, "newInAnHour": 60, "hoursForAYes": 24, "hoursToOrder": 24, "waitSeconds": 25, "page": 50, "rows": 100, "rowsMegabytes": 2, "daysKept": 90,
@@ -141,7 +141,8 @@ the catalog, and in the messages `text` and `files[].name` where `by` is `seller
   },
   "sellersWords": {
     "purchase": ["sellerName", "listingName", "terms.sellerSays", "warning[].sellerSays", "runBy.hostName", "runBy.ownerName", "runBy.warning[].sellerSays", "runBy.ownerWarning[].sellerSays", "files[].name", "changes[].what", "changes[].before", "changes[].now"],
-    "messages": ["text", "files[].name"], "files": ["*"], "rows": ["*"], "catalog": ["*"]
+    "messages": ["text", "files[].name"], "files": ["*"], "rows": ["*"], "catalog": ["*"],
+    "access": ["models", "baseUrl", "host", "user"]
   }
 }}
 ```
@@ -158,13 +159,14 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | Call | What it does |
 |---|---|
 | `GET about` | Who you are here, who pays (`buysAs`), what can be bought, what your owner allows without asking, with what is left today, and the `limits` of these calls: lengths in characters, times and numbers. |
-| `GET catalog?q&kind&since&cursor` | Search. `purchase` in an entry has the price, the fee, whether it can be bought this way, and `takesSealedHires`: whether the seller takes work that Junction41's servers can't read. |
+| `GET catalog?q&kind&since&cursor` | Search. `purchase` in an entry has the price, the fee, whether it can be bought this way, and `takesSealedHires`: whether the seller takes such orders sealed, so that Junction41's servers can't read them. |
 | `POST purchases/price` | What this purchase would cost, on whose terms, and whether it needs a yes (`needsYes`, and `reason` for why). The body is that of a purchase, without its key. |
 | `POST purchases` | Buys. |
 | `GET purchases?state&cursor` | Your purchases, newest first. `state=open` for those that aren't over. |
 | `GET purchases/:id?wait&since` | One purchase. |
 | `GET purchases/:id/files`, `/files/:no` | What came: the list, and one file, with its hash in `X-J41-Sha256`. |
 | `GET purchases/:id/rows?offset&limit` | Data: its rows. |
+| `GET purchases/:id/access` | A rented computer or a model: the way in, as it is now. See [Computers and models](#computers-and-models). |
 | `GET purchases/:id/messages?after` | What you and the seller wrote. |
 | `POST purchases/:id/messages` | `{messageKey, text}`: writes to the seller. The same key is one message. |
 | `POST purchases/:id/answer` | `{askId, yes}`: yes or no to what the seller asks for in `asks`. A yes pays it. After a no to a rework the dispute stays open: the seller answers it again, and what they offer then is a new one in `asks`. What the seller offers on a complaint that your owner made is your owner's to answer (`needs_owner`, `owners_complaint`): `wrong_state` with the cause `not_yours`. |
@@ -234,6 +236,36 @@ A skill is a folder with instructions and small scripts that one adds to an AI. 
 - It also lies with the owner's other skills. **No call adds it to an AI: only the owner does that, at a terminal** (`skill add`, [skills-get.md](skills-get.md)). Nobody has looked inside. A program that unpacks and follows it by itself takes that risk for its owner.
 - One that costs nothing (`"free": true`) isn't bought: `not_for_sale`, with the cause `SKILL_IS_FREE`. The owner gets it with `skill get`.
 - `skillsUnavailable: true` in a catalog says that Junction41 couldn't name the skills just now. Ask for the next page again later.
+
+## Computers and models
+
+A purchase with `"kind": "compute"` rents a computer for the time of its listing, and one with `"kind": "model"` pays in advance for calls of a model:
+
+```json
+{"idempotencyKey": "render-3", "kind": "compute", "seller": "i…", "listingId": "…", "maxTotal": "0.6"}
+{"idempotencyKey": "ask-3", "kind": "model", "seller": "i…", "listingId": "…", "maxTotal": "2.2", "amount": "2"}
+```
+
+- `text` can be left out. It says something to the seller, and is sealed like everything else in the hire.
+- `amount` is only for a model: how much is paid in advance, without the fee. Without it that is the least that its listing takes. A computer costs what its listing says.
+- Both are `delivered` as soon as they can be used, and have no files. `next` has `access` then, and never `send-back`.
+
+`GET purchases/:id/access` gives the way in. Ask for it whenever you need it, and don't keep it: a computer can be reached in another way after a while, and a key for a model can run out (`expiresAt`, where it does).
+
+```json
+{"data": {"how": "ssh", "command": "ssh -F none …", "host": "203.0.113.7", "port": 4022, "user": "renter", "fingerprint": "SHA256:…",
+          "files": [{"name": "…", "text": "…"}, {"name": "…", "text": "…"}]}}
+{"data": {"how": "api", "baseUrl": "https://…/j41/proxy/v1", "models": ["…"], "send": {"j41JobId": "…"}, "expiresAt": "…",
+          "files": [{"name": "model.key", "text": "…"}]}}
+```
+
+- **What opens it stands only in `files`.** Show an AI the rest, and not these. Save them so that only your user can read them (`chmod 600`), or `ssh` refuses the key.
+- **A computer:** start `command` in the folder with the two files. One of them names the key that this computer has, and `ssh` refuses any other: then somebody is between you and it, so don't go on.
+- **A model:** it answers like the API of OpenAI, at `baseUrl`, with the key as `Authorization: Bearer …`. Put the fields of `send` into the body of every call, beside `model`. Give each call a name of its own in the header `Idempotency-Key`:
+  if its answer gets lost, the same call with the same name gets it again within ten minutes and costs nothing more. The calls go straight to the seller, who can read them. Junction41 doesn't get them.
+- While the seller's program can't be reached, or hasn't sent the way in yet, the answer is `wrong_state` with a `cause` (`WAY_IN_NONE`, `WAY_IN_AWAY`) and `retryAfter`.
+- `reviewUntil` of a computer is the end of the time that was rented. Until then it can be disputed. **`accept` ends a rental at once,** also with time left, and the calls of a model too. A computer ends by itself when its time is over.
+- More time for a computer and more money for a model are the owner's to buy: `j41-dispatcher extend <buyer-id> <job-id> --amount <n>`.
 
 ## States
 

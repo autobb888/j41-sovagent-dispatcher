@@ -16,6 +16,7 @@ const { matchRule, ONCE } = require('../harness-buylist');
 const { canonical } = require('../harness-api');
 const { changesOf, isOther } = require('../order-facts');
 const { dayOf, isLate } = require('../promised-work');
+const { isRented } = require('./access');
 const { createBook } = require('./book');
 const { doorNumber, doorTime, lengthOf } = require('../junction41-rules');
 const { DOOR, callError, isOver, reasonOf } = require('./codes');
@@ -33,7 +34,7 @@ const { away, createWork, isAway } = require('./work');
 
 const KEY = new RegExp(`^[A-Za-z0-9._:-]{1,${doorNumber('key')}}$`);
 const SELLER = /^i[1-9A-HJ-NP-Za-km-z]{25,40}$/;
-const KINDS = ['agent', 'data', 'skill'];
+const KINDS = ['agent', 'data', 'skill', 'compute', 'model'];
 const TEXT_MAX = lengthOf('text');
 const PURPOSE_MAX = doorNumber('purpose');
 const PENDING_MAX = doorNumber('waiting');
@@ -81,6 +82,15 @@ function readRequest(body, { isPrice = false } = {}) {
   if (b.kind === 'agent') {
     if (!(isPrice && b.text === undefined) && !isText(b.text, TEXT_MAX)) bad(`text says what the sovagent is to do, with at most ${TEXT_MAX} characters`);
     return { ...q, text: b.text ?? '' };
+  }
+  if (b.amount !== undefined && b.kind !== 'model') bad('amount is only for a model: how much is paid in advance. Everything else has its price');
+  if (isRented(b.kind)) {
+    if (b.text !== undefined && !isText(b.text, TEXT_MAX)) bad(`text says something to the seller, with at most ${TEXT_MAX} characters, or it isn't there`);
+    if (b.amount === undefined) return q;
+    let amount = null;
+    try { amount = amountText(typeof b.amount === 'string' ? b.amount : NaN); } catch { /* below */ }
+    if (amount === null || satsOf(amount) === 0n) bad('amount is what is paid in advance, without the fee, as a text like "2.5"');
+    return { ...q, amount };
   }
   if (!isText(b.datasetId, 48)) bad('datasetId is needed');
   const { question } = b;
@@ -200,9 +210,9 @@ function createDoor({
 
   /** A step of it hasn't got on for a while. */
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
-  const work = createWork({ tools, move, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), beforeOrder: async (p) => { if (p.forHire) await helpers.tellBuyer(p); }, payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
+  const work = createWork({ tools, move, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), beforeOrder: async (p) => { if (p.forHire) await helpers.tellBuyer(p); }, payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles || isRented(p.kind) ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
   const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
-  const kinds = { agent: work, ...(data ? { data, skill: data } : {}) };
+  const kinds = { agent: work, ...(data ? { data, skill: data } : {}), compute: work, model: work };
 
   // ── is it bought? ───────────────────────────────────────────────────────────────────────────────────────────────
   const no = (reason, cause = null) => ({ state: 'refused', reason, cause });
@@ -577,12 +587,13 @@ function createDoor({
     accept: step(at('delivered'), 'accepted', (hire, p) => {
       const { status } = hire.job;
       if (status === 'completed') return undefined; // the answer to it got lost
-      if (status === 'delivered') return hire.accept();
+      if (status === 'delivered' || (p.kind === 'model' && status === 'in_progress')) return hire.accept();
       runner.wake(p.id);
       throw callError('wrong_state', status === 'disputed' ? 'There is an open complaint about it, and accepting the work would end that' : `At Junction41 it is ${status} by now, and not delivered`, { cause: status });
     }),
     sendBack: step(at('delivered'), 'sent back', (hire, text, p) => {
       if (isLikeData(p.kind)) throw callError('wrong_state', `${p.kind === 'skill' ? 'A skill' : 'Data'} can't be sent back: it is one fixed edition. If it isn't what you ordered, dispute it`);
+      if (isRented(p.kind)) throw callError('wrong_state', 'What is rented can\'t be sent back. If it doesn\'t work as it should, dispute it');
       return hire.sendBack(text);
     }),
     dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p), hire }) : complain(hire, text, p))),
@@ -628,6 +639,12 @@ function createDoor({
       return reviews.write(p, review);
     }),
     messages: (p, after) => withHire(p, (hire) => hire.messages(after)),
+    /** The way into what was rented, as it is now. Nothing of it is kept here. */
+    access: (p) => {
+      if (!isRented(p.kind)) throw callError('wrong_state', 'Only a computer or a model has a way in. What came of this purchase is in its files');
+      if (p.state !== 'delivered') throw wrong(p, 'got into');
+      return withHire(p, (hire) => hire.access());
+    },
     say: (p, key, text) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       const hash = createHash('sha256').update(text).digest('hex');
