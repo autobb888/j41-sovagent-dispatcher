@@ -34,7 +34,11 @@ async function rented(t) {
   fs.symlinkSync(x.home, path.join(short, 'h'));
   t.after(() => fs.rmSync(short, { recursive: true, force: true }));
   const env = { HOME: path.join(short, 'h') };
-  x.access = async (...more) => (await x.run(['rental-access', 'one', job.id, ...more], { env })).out;
+  x.access = async (...more) => {
+    const { out } = await x.run(['rental-access', 'one', job.id, ...more], { env });
+    assert.ok(out?.command, JSON.stringify(out));
+    return out;
+  };
   x.sh = (line) => new Promise((go) => {
     const child = spawn('/bin/sh', ['-c', line], { env: x.env(env), cwd: x.root, stdio: ['ignore', 'pipe', 'pipe'] });
     t.after(() => child.kill());
