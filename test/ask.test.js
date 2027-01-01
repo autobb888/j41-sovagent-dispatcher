@@ -124,8 +124,8 @@ test('a buyer\'s command that nobody can answer: exit code 1, nothing done, and 
 test('a yes is a yes, however it is typed', async (t) => {
   const { s, run, writes } = await setUp(t);
   s.job = { status: 'requested' };
-  await Promise.all(['y\n', ' YES \n', 'yy\n', '\n', 'no\n'].map((typed) => run(['cancel', 'agent-1', JOB], { typed })));
-  assert.deepEqual(writes(), [`POST /v1/jobs/${JOB}/cancel`, `POST /v1/jobs/${JOB}/cancel`]);
+  const said = await Promise.all(['y\n', ' YES \n', 'yy\n', '\n', 'no\n'].map(async (typed) => ({ typed, ...await run(['cancel', 'agent-1', JOB], { typed }) })));
+  assert.deepEqual(writes(), [`POST /v1/jobs/${JOB}/cancel`, `POST /v1/jobs/${JOB}/cancel`], JSON.stringify(said, null, 1));
 });
 
 /** The commands of the owner that want a terminal: what didn't happen, and what a no says. */
