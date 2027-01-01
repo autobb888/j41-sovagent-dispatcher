@@ -101,7 +101,7 @@ if (KILL_AT) approve(process.env.J41_TEST_KEY);
 else {
   after(() => fs.rmSync(HOME, { recursive: true, force: true }));
   const GONE = [`${BUYER} 1`];
-  const inAnother = (key) => new RegExp(`the refund ${key} returns the same payment`);
+  const inAnother = (key) => new RegExp(`the refund ${key} returns the same payment|it went back as ${key}`);
   const itemOf = (key) => collect({ dir: DIR }).items.find((i) => i.key === key);
 
   for (const [first, second] of [[EXTRA, STRANDED], [STRANDED, EXTRA]]) {

@@ -245,6 +245,7 @@ Fixes only.
 
 **Refunds**
 
+- **One payment under two names goes back once.** More time (`extra:<id>` and `stranded:ext:<id>`) and a whole hire (`<job-id>` and `stranded:hire:<job-id>`) can stand on the list twice. Once one of them was sent, or paid by hand and reported, the other one is never sent, also at your word, and Junction41 is told of the transaction for it. After a `refunds reject` of one, the other one goes only when you approve it by its id. `refunds report` now takes a refund without a dispute too, so there is no need to reject one that you paid by hand.
 - **`refunds report` looks at the chain first.** Your own Verus node, or the one that `rpc_url` names, has to show the transaction in a block, and that it pays the buyer's address that amount. That holds for a refund without a dispute and for one
   whose block was lost. If the node doesn't answer, it says so and notes nothing. If a lost refund was paid at another address of the buyer or in parts, it shows what the chain has, and your typed "yes" notes it.
 - **`refunds report` with the refund's own transaction notes it** once a block has it, also while no dispatcher runs. It sends nothing. Until now that waited for a running dispatcher. It also finds out by itself whether a block can still take

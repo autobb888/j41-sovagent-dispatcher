@@ -15211,7 +15211,7 @@ async function attemptPendingRefund(state, jobId, entry, ledgerPath = PENDING_RE
       console.error(`  [refund] ⛔ ${short}: not sending: ${left} (re-checked right before the send).`);
       return false;
     }
-    const twice = contractOfLegId(entry.legId) ? null : notePaidBack(DISPATCHER_DIR, jobId, seen, refundAmount, { isOwnersWord: Boolean(entry.payUnconfirmed) });
+    const twice = contractOfLegId(entry.legId) ? null : notePaidBack(DISPATCHER_DIR, jobId, seen, refundAmount, { isOwnersWord: Boolean(entry.payUnconfirmed), afterReject: entry.afterReject });
     if (twice) {
       clearOwnRefundInflight(jobId);
       console.error(`  [refund] ⛔ ${short}: NOT sending — ${untrusted(twice, 400)}`);
@@ -15408,7 +15408,7 @@ async function drainPendingRefundsOnce(state, opts = {}) {
 
   // W3 (I1 d): a refund that is held (the Verus node does not show its money, or that the address is the buyer's) is asked about again when
   // it is due, and sent by the drain once the node shows it.
-  const waits = (e) => e.held && (e.held.txids || !e.payUnconfirmed) && !refundRecheckDue(e.held);
+  const waits = (e) => e.held && (e.held.txids || e.held.same || !e.payUnconfirmed) && !refundRecheckDue(e.held);
   const approvedIds = jobIds.filter(id => pending[id].status === 'approved' && !readRefundInflight(id) && !waits(pending[id]));
   const heldCount = jobIds.filter(id => pending[id].status === 'approved' && waits(pending[id])).length;
   // Count only what a human can still ACT on. This used to be
@@ -15767,7 +15767,7 @@ function closeUnsentDisputeEntry(jobId, txid, ledgerPath) {
   if (!cur || isTxid(cur.refundTxid) || (cur.status !== 'approved' && cur.status !== 'pending_approval')) return;
   updatePendingRefunds((m) => {
     if (!m[jobId] || isTxid(m[jobId].refundTxid)) return;
-    Object.assign(m[jobId], { status: 'rejected', rejectedReason: `J41 has no refund pending on this job any more (reported transaction: ${txid})`, rejectedAt: new Date().toISOString() });
+    Object.assign(m[jobId], { status: 'rejected', settledTxid: txid, rejectedReason: `J41 has no refund pending on this job any more (reported transaction: ${txid})`, rejectedAt: new Date().toISOString() });
   }, ledgerPath);
   console.error(`  [refund] ${refundKeyShort(jobId)}: taken out of the send queue — J41 lists nothing owed for it.`);
 }
@@ -15855,7 +15855,7 @@ const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
 const { leastForOwn, limitsOfHire, policyOf, sayNoToAgain, shareToGive, termsOfHire, whatCloses, whyNotAgain } = require('./hire-terms');
 const { hasMoved } = require('./key-names');
-const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
+const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack, otherNameOf, otherOf, sameHold } = require('./refund-payee');
 const { holdOf, seenFor } = require('./refund-seen');
 /** Filed refunds one sweep asks the node about, per sovagent: the oldest look first, the rest on the next sweep. */
 const HOLD_CHECKS_PER_SWEEP = 200;
@@ -15947,6 +15947,8 @@ async function refundHolds(state, agent, agentInfo, entries, ledgerPath, { run =
   const { jobPaying, contractPaying } = paidRecordsOf(state, agentInfo, ledgerPath, run);
   for (const entry of entries) {
     const key = entry.legId ? strandedKey(entry.legId) : entry.jobId;
+    const same = sameHold(DISPATCHER_DIR, key, entry);
+    if (same) { maybe.set(entry, same); continue; }
     const paid = await maybePaid(agent, key, entry, legs?.get(key));
     if (paid) maybe.set(entry, paid);
     if (why.has(entry) || paid?.txids) continue;
@@ -15974,7 +15976,7 @@ async function refundHold(state, agent, key, entry, ledgerPath, seen, leg) {
   const isOwnersWord = Boolean(entry.payUnconfirmed);
   if (isOwnersWord && contractOfLegId(entry.legId) && !seenFor(leg, entry).length) return null;
   const [found] = await refundHolds(state, agent, state.agents.find((a) => a.id === entry.agentInfoId) || {}, [{ ...entry, jobId: key }], ledgerPath, { seen, legs: new Map([[key, leg]]) });
-  const hold = isOwnersWord && !found?.txids && !found?.isUnasked ? null : found;
+  const hold = isOwnersWord && !found?.txids && !found?.isUnasked && !found?.same ? null : found;
   recordRefundHolds(state, [[key, hold]], ledgerPath);
   setRefundHold(entry, hold);
   return hold;
@@ -16355,6 +16357,8 @@ async function sweepStrandedRefunds(state, opts = {}) {
         console.log(`[StrandedSweep] ${key}: ${SETTLED_ON_J41}. It is out of the queue.`);
       }
 
+      await closeSame(agent, agentInfo, ledgerPath);
+
       // W3: the refunds filed and not sent: one the node has not been asked about (filed by an older version, or by another
       // sweep), and the held ones that are due. One it shows now goes back to the owner's queue, or out with the next drain.
       const due = Object.entries(loadPendingRefunds(ledgerPath))
@@ -16382,6 +16386,27 @@ async function sweepStrandedRefunds(state, opts = {}) {
       console.error('[StrandedSweep]    Add that sovagent back; the report is then sent by itself.');
     }
   } catch { /* said above */ }
+}
+
+/**
+ * Refunds whose payment went back under its other name: Junction41 is told of that transaction, so that it doesn't count this one as owed, and then as late. They leave the
+ * queue with it. One of less stays there, held: that transaction isn't the whole of this refund.
+ */
+async function closeSame(agent, agentInfo, ledgerPath) {
+  for (const [key, e] of Object.entries(loadPendingRefunds(ledgerPath))) {
+    if (e.agentInfoId !== agentInfo.id || (e.status !== 'pending_approval' && e.status !== 'approved') || readRefundInflight(key)) continue;
+    let other = null;
+    try { other = otherOf(DISPATCHER_DIR, key); } catch { /* it is held, and says why */ }
+    if (!other?.txid || !(Number(other.amount) >= Number(e.refundAmount)) || !queueRefundReport(key, e, other.txid)) continue;
+    markJobRefunded(key);
+    updatePendingRefunds((m) => {
+      if (!m[key] || isTxid(m[key].refundTxid)) return;
+      Object.assign(m[key], { status: 'refunded', refundTxid: other.txid, sentAs: other.name, refundedAt: new Date().toISOString() });
+      delete m[key].held;
+    }, ledgerPath);
+    console.log(`[refunds] ${key} went back as ${other.name} (${other.txid}). Nothing more is sent for it.`);
+    if (isStrandedEntry(e)) await sendStrandedReport(agent, key, e.legId, other.txid, ledgerPath);
+  }
 }
 
 /** What was signed here for this refund: the marker of one that doesn't count yet, or what is kept of one whose block is gone. */
@@ -16469,8 +16494,13 @@ async function refundsReport(state, key, txid, ledgerPath, { confirmPaid } = {})
     else for (const line of lost ? [`[refunds] ${lost.text}`] : refundInflightGuidance(key, '[refunds] ', sent)) console.log(line);
     return { recorded: false, queued: true };
   }
-  if (isStrandedEntry(entry) || String(key).startsWith(STRANDED_PREFIX)) return refundsReportStranded(state, key, txid, entry, ledgerPath);
-  return refundsReportJob(state, key, txid, entry, ledgerPath);
+  const isStranded = isStrandedEntry(entry) || String(key).startsWith(STRANDED_PREFIX);
+  const out = await (isStranded ? refundsReportStranded : refundsReportJob)(state, key, txid, entry, ledgerPath);
+  if (entry && (out.recorded || out.queued) && !contractOfLegId(entry.legId)) { // it counts like one that was sent here
+    const { part, strandedJobId, strandedTxid } = entry;
+    notePaidBack(DISPATCHER_DIR, key, { jobId: part?.jobId ?? strandedJobId ?? key, txids: [String(part?.txid ?? strandedTxid ?? '').toLowerCase()].filter(isTxid) }, entry.refundAmount, { isOwnersWord: true });
+  }
+  return out;
 }
 
 /** What this program itself sent with this transaction, as the spend ledger has it. */
@@ -16497,6 +16527,7 @@ function paidWithIt(txid, to, key, ledgerPath) {
     for (const [id, is] of Object.entries(all)) if (isIt(is)) note(id, Number(ledger[id]?.refundAmount ?? is.amount), ledger[id]?.payTo || ledger[id]?.buyerAddress);
   }
   by.delete(key);
+  by.delete(otherNameOf(key)); // the same payment
   return [...by.values()].reduce((sum, { amount, whom }) => (whom.length && !whom.includes(to) ? sum : sum + amount), 0);
 }
 
@@ -16607,15 +16638,12 @@ async function refundsReportJob(state, jobId, txid, entry, ledgerPath) {
   }
   const inflight = readRefundInflight(jobId);
   if (entry && !entry.disputeId && !warnings.isPayBack(entry) && !queued && !entry.held?.txids) { // with those, Junction41 has a refund for it
-    if (!inflight) {
-      throw new Error(`${jobId} has no blocked send to resolve and no dispute to report a refund to. If you paid the buyer yourself, take it out of the queue: j41-dispatcher refunds reject ${jobId} --reason "paid by hand"`);
-    }
     const { payTo, buyerAddress, refundAmount: amount, orphan } = entry;
-    await lookAtNamed(state, jobId, txid, inflight.unreadable ? { buyerAddress: payTo ?? buyerAddress, amount, currency: orphan?.currency } : inflight, ledgerPath);
+    await lookAtNamed(state, jobId, txid, !inflight || inflight.unreadable ? { buyerAddress: payTo ?? buyerAddress, amount, currency: orphan?.currency } : inflight, ledgerPath);
     const now = readRefundInflight(jobId);
-    if (now?.at !== inflight.at || now.rawhex !== inflight.rawhex) throw new Error(`the refund of ${jobId} went on while this looked at the chain. Nothing was noted. \`j41-dispatcher refunds\` shows how it is now`);
+    if (now?.at !== inflight?.at || now?.rawhex !== inflight?.rawhex) throw new Error(`the refund of ${jobId} went on while this looked at the chain. Nothing was noted. \`j41-dispatcher refunds\` shows how it is now`);
     settleRefundRecorded(jobId, txid, ledgerPath);
-    console.log(`[refunds] ✅ ${txid} recorded as the refund of ${jobId} — its blocked send is resolved; nothing more is sent`);
+    console.log(`[refunds] ✅ ${txid} recorded as the refund of ${jobId}${inflight ? ' — its blocked send is resolved' : ''}; nothing more is sent`);
     return { recorded: true };
   }
 
@@ -16779,6 +16807,7 @@ function refundsList(state, opts = {}, ledgerPath) {
     // tell two apart, so print the whole id (it is what approve/reject take).
     if (isStrandedEntry(e)) console.log(`  id: ${e.jobId}   (${e.strandedContractId ? `contract ${untrusted(e.strandedContractId, 40)}` : e.strandedOrder ? `order ${e.strandedOrder}` : orderOfLeg(e.legId) ? `payment ${untrusted(e.strandedTxid, 64)}` : `job ${untrusted(e.strandedJobId, 40) || '?'}`})`);
     if (e.part) console.log(`  id: ${e.jobId}   (${wordsOf(e.part)} of job ${untrusted(e.part.jobId, 40)})`);
+    if (e.sentAs) console.log(`  It went back as ${e.sentAs}.`);
     if (e.held) printRefundHold(e.jobId, e.held, '  ');
     if (e.addressChecks) {
       for (const [check, result] of Object.entries(e.addressChecks)) {
@@ -16793,8 +16822,13 @@ function refundsList(state, opts = {}, ledgerPath) {
 }
 
 /** Why a refund is held, and what the owner can do. */
-function printRefundHold(key, { reason, txids, isUnasked }, indent) {
+function printRefundHold(key, { reason, txids, isUnasked, same, isGone, txid, rejected }, indent) {
   console.log(`${indent}HELD: ${untrusted(reason, 1000)}.`);
+  if (rejected) {
+    console.log(`${indent}If you paid it by hand, don't send it: j41-dispatcher refunds report ${key} <txid>`);
+    return void console.log(`${indent}If the buyer doesn't have it: j41-dispatcher refunds approve ${key}`);
+  }
+  if (same) return void console.log(`${indent}Nothing is sent for it a second time.${isGone && !txid ? ` If it stays here, name the transaction that paid it: j41-dispatcher refunds report ${key} <txid>` : ''}`);
   if (isUnasked) return void console.log(`${indent}Nothing is sent. It is asked about again by itself.`);
   if (txids) {
     console.log(`${indent}Nothing is sent, so that the buyer isn't paid twice. Look at it on the chain. If it paid this refund, name it:`);
@@ -17090,6 +17124,13 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     return entry;
   }
 
+  const { rejected } = opts.isAll ? {} : sameHold(DISPATCHER_DIR, jobId, entry) ?? {};
+  if (rejected) { // only a yes to this one by its id sends it now
+    console.log(`[refunds] ⚠️  ${jobId} is the same payment as ${otherNameOf(jobId)}, and that one was rejected on ${rejected.at.slice(0, 10)}: ${untrusted(rejected.why, 300)}`);
+    console.log(`[refunds]    If you paid it by hand, don't send it: j41-dispatcher refunds report ${jobId} <txid>`);
+    entry.afterReject = rejected.at;
+  }
+
   // pending_approval: re-verify before allowing any funds to move
   const agentForEntry = state.agents.find(a => a.id === entry.agentInfoId);
   if (!agentForEntry) throw new Error(`Agent ${entry.agentInfoId} not found for job ${jobId}`);
@@ -17211,7 +17252,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
     }
     let still;
     await holdOrWord(async () => { still = await verifyStrandedEntry(agent, entry, { state, ledgerPath, refusedTxid: refused && refused.txid, seen }); return still.held; });
-    if (still.held && !still.held.txids && opts.payUnconfirmed) {
+    if (still.held && !still.held.txids && !still.held.same && opts.payUnconfirmed) {
       heldReason = still.held.reason;
       console.error(`[refunds] ⚠️  ${jobId}: ${untrusted(heldReason, 400)}. Going on at your word (--pay-unconfirmed).`);
     } else if (still.held) {
@@ -17258,7 +17299,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
   }
   // A stranded payment was looked at with what J41 says of it.
   const held = isStrandedEntry(entry) ? null : await holdOrWord(() => refundHold(state, agent, jobId, entry, ledgerPath, seen));
-  if (held && (held.txids || held.isUnasked || !opts.payUnconfirmed)) {
+  if (held && (held.txids || held.isUnasked || held.same || !opts.payUnconfirmed)) {
     console.error(`[refunds] ⏸  ${jobId} is held. No funds sent.`);
     printRefundHold(jobId, held, '  ');
     return entry;
@@ -17302,7 +17343,7 @@ async function refundsApprove(state, jobId, opts = {}, ledgerPath) {
       changed = { entry: cur || null, is: cur ? cur.status : 'no longer in the ledger' };
       return;
     }
-    Object.assign(cur, { status: 'approved', approvedAt, payTo: entry.payTo, notThese: entry.notThese, ...(isShareOpen(cur) && share) });
+    Object.assign(cur, { status: 'approved', approvedAt, payTo: entry.payTo, notThese: entry.notThese, afterReject: entry.afterReject, ...(isShareOpen(cur) && share) });
     if (heldReason) { // the owner's word goes on disk with the approval: a send that waits is not held again
       cur.payUnconfirmed = { at: approvedAt, reason: heldReason };
       delete cur.held;
@@ -17417,7 +17458,7 @@ async function refundsApproveAll(state, opts = {}, ledgerPath) {
   const results = [];
   for (const jobId of pendingIds) {
     // W3: the word to pay a held refund is given for one refund at a time, never for all.
-    const entry = await refundsApprove(state, jobId, { ...opts, payUnconfirmed: false }, ledgerPath);
+    const entry = await refundsApprove(state, jobId, { ...opts, payUnconfirmed: false, isAll: true }, ledgerPath);
     results.push({ jobId, entry });
   }
   const _sent = results.filter(r => r.entry && (r.entry.status === 'refunded' || isOnItsWay(r.jobId))).length;

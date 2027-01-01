@@ -176,9 +176,15 @@ test('a blocked send with a refused report: unblock lifts only the block, the re
   assert.equal(sends.length, 0);
 });
 
-test('a crash refund paid by hand has nothing to report to: the owner is told how to take it out of the queue', async () => {
-  const { state } = setup({ [JOB]: entry({ disputeId: undefined }) });
-  await assert.rejects(() => cli.refundsReport(state, JOB, HAND), new RegExp(`refunds reject ${JOB}`));
+test('a crash refund paid by hand is noted once the seller\'s node shows that the transaction pays it', async () => {
+  const { state, sends } = setup({ [JOB]: entry({ disputeId: undefined }) });
+  await assert.rejects(() => cli.refundsReport(state, JOB, HAND), /pays \S+ nothing/);
+  assert.equal(read(LEDGER)[JOB].status, entry().status);
+  state.chainSource.getTransaction = async (txid) => ({ txid, confirmations: 20, blockhash: 'aa', vin: [], vout: [{ valueSat: 1e8, scriptPubKey: { addresses: [entry().buyerAddress], hex: `76a914${'0'.repeat(40)}88ac` } }] });
+  await quiet(() => cli.refundsReport(state, JOB, HAND));
+  assert.deepEqual([read(LEDGER)[JOB].status, read(LEDGER)[JOB].refundTxid], ['refunded', HAND]);
+  await quiet(() => cli.drainPendingRefunds(state));
+  assert.equal(sends.length, 0);
 });
 
 test('M2: a dispute refund the drain sent and J41 refused can be reported with its entry gone', async () => {

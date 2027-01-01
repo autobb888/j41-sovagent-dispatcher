@@ -733,7 +733,8 @@ test('W25 (I-1): a dispute refund blocked in flight that landed: `refunds report
   assert.equal(crash.out.recorded, true);
   assert.equal(readRefundInflight('job-crash-1'), null);
   assert.match(refunded(), /job-crash-1/);
-  await assert.rejects(() => refundsReport(state, 'job-crash-2', TX('e')), /no blocked send to resolve and no dispute/);
+  state.chainSource.getTransaction = async () => null;
+  await assert.rejects(() => refundsReport(state, 'job-crash-2', TX('e')), /doesn't know/);
   assert.equal(ledger()['job-crash-2'].status, 'approved');
   assert.equal(sends.length, 0);
   // J41 already holding THIS refund for the dispute (its watcher saw the payment) is "recorded" too.
@@ -1188,7 +1189,7 @@ test('W39h: the refund of the hire and that of its second payment: each is sent 
   late.j.legs.set(LEG_H.legId, { ...late.j.legs.get(SECOND.legId), ...LEG_H, payAddress: BUYER_I, why: null, claimId: null, paymentsSeen: [{ txid: TX('1') }] });
   await quiet(() => sweepStrandedRefunds(late.state));
   await quiet(() => refundsApprove(late.state, KEY_H, { yes: true }));
-  assert.deepEqual([late.sends.length, ledger()[KEY_H].held.txids], [1, [TX('1')]]);
+  assert.deepEqual([late.sends.length, ledger()[KEY_H].status, ledger()[KEY_H].refundTxid, ledger()[KEY_H].sentAs], [1, 'refunded', TX('1'), 'job-hhhh']);
   // One that this program didn't send may be either of them, so it holds both.
   const w = twoRefunds();
   w.job.paymentAmbiguities = [{ txid: TX('e'), legs, reason: 'ambiguous' }];

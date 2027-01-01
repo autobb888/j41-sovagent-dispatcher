@@ -811,7 +811,7 @@ test('what the buyer pays, a payment that fits other things of the job, and the 
 
 test('a refund that a crash left is named like that of a dispute, where Junction41 saw a payment for it', async () => {
   const m = maybePaid('named', makeCrashEntry(BUYER_R), { refundsSeen: [{ txid: SEEN, leg: 'refund:job-named' }] });
-  await assert.rejects(refundsReport(m.state, m.key, SEEN, m.ledgerPath), /no dispute to report a refund to/);
+  await assert.rejects(refundsReport(m.state, m.key, SEEN, m.ledgerPath), /pays \S+ nothing/);
   await refundsApprove(m.state, m.key, { yes: true }, m.ledgerPath);
   const told = [];
   m.state._testAgentSession.client.submitRefundTxid = async (...a) => { told.push(a); return { ok: true }; };

@@ -841,7 +841,7 @@ for (const [name, during] of [
     assert.equal(sess.calls.send, 0, cap.lines.join('\n'));
     assert.equal(ok, false);
     assert.equal(readRefundInflight('job-dd'), null, 'no in-flight marker either');
-    assert.match(cap.lines.join('\n'), /re-checked right before the send/);
+    assert.match(cap.lines.join('\n'), /re-checked right before the send|NOT sending — held: .* can't be read/);
   });
 }
 

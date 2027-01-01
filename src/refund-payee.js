@@ -31,7 +31,7 @@ const { offerOrdered } = require('./hire-terms');
 const { partyOf, keepParty, isIAddress, lineHashOf } = require('./job-parties');
 const { payableAddresses } = require('./seller-address');
 const { orderTextOf } = require('./signed-order');
-const { amountSats } = require('./stranded-refunds');
+const { amountSats, SETTLED_ON_J41 } = require('./stranded-refunds');
 
 const SIDE = 'taken';
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -75,10 +75,14 @@ function wentBack(dir, txids, except = null) {
 
 /** Does this refund return one payment, and not what was paid for a whole job? */
 const isOfOnePayment = (key) => /^(?:extra|stranded):/.test(key);
-/** What was paid on top of a hire can stand on the list under two names: this program's own, and Junction41's once that says too that it goes back. Null: it has one name. */
+/**
+ * One payment can stand on the list under two names: this program's own, and Junction41's once that says too that it goes back. Those are `extra:<id>` and `stranded:ext:<id>`
+ * for more time, and `<job>` and `stranded:hire:<job>` for a hire. Null: it has one name, as the second payment of a hire (`…:again:<txid>`).
+ */
 function otherNameOf(key) {
-  const [, by, id] = /^(extra|stranded:ext):(.+)$/.exec(key) ?? [];
-  return id ? `${by === 'extra' ? 'stranded:ext' : 'extra'}:${id}` : null;
+  const [, by, id] = /^(extra|stranded:ext|stranded:hire):([^:]+)$/.exec(key) ?? [];
+  if (id) return { extra: `stranded:ext:${id}`, 'stranded:ext': `extra:${id}`, 'stranded:hire': id }[by];
+  return /^[^:]+$/.test(key) ? `stranded:hire:${key}` : null;
 }
 /** Was this refund sent, or is it about to be? */
 function isNoted(dir, key) {
@@ -94,10 +98,49 @@ function whyTooMuch(others, sats, got) {
 }
 
 // The next two hold at the seller's word too, which says who paid and who is paid back, and not that somebody gets it twice.
-/** Null, or the other name under which the same goes back already. */
-function whyAgain(dir, key) {
-  const other = otherNameOf(key);
-  return other && isNoted(dir, other) ? `the refund ${other} returns the same payment` : null;
+/** What stands in a file of this program. One that can't be read throws: then nothing is sent. */
+function readList(dir, name, none) {
+  const file = path.join(dir, name);
+  let at;
+  try { at = fs.statSync(file, { bigint: true }); } catch (e) { if (isMissing(e)) return none; throw e; }
+  const stamp = `${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
+  if (lists.get(file)?.stamp === stamp) return lists.get(file).is;
+  const is = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!is || typeof is !== 'object' || Array.isArray(is) !== Array.isArray(none)) throw new Error(`${name} can't be read`);
+  lists.set(file, { stamp, is });
+  return is;
+}
+const lists = new Map(); // by file, as it was read last: a walk through thousands of refunds asks for each
+/**
+ * What became of this payment under its other name. Null: nothing yet. `isGone`: the buyer has it, or gets it now, whoever sent it: `txid` and `amount`, where they are known.
+ * `rejected`: the seller said no to it, {at, why}. They may have paid it by hand.
+ */
+function otherOf(dir, key) {
+  const name = otherNameOf(key);
+  if (!name) return null;
+  const entry = readList(dir, 'pending-refunds.json', {})[name];
+  const report = readList(dir, name.startsWith('stranded:') ? 'stranded-reports.json' : 'dispute-refund-reports.json', {})[name];
+  const isRefunded = readList(dir, 'refunded-jobs.json', []).includes(name);
+  const of = { name, amount: entry?.refundAmount ?? report?.amount ?? null };
+  let txid = [entry?.refundTxid, report?.txid, entry?.settledTxid].find((t) => HEX64.test(String(t ?? '').toLowerCase())) ?? null;
+  if (!txid && isRefunded) {
+    const { SPEND_LEDGER_PATH: sent } = require('./spend-policy');
+    txid = fs.existsSync(sent) ? require('./warnings').refundSent(fs.readFileSync(sent, 'utf8'), name) : null;
+  }
+  if (txid || isRefunded || entry?.status === 'refunded' || entry?.rejectedReason === SETTLED_ON_J41) return { ...of, isGone: true, txid };
+  if (isNoted(dir, name)) return { ...of, isGone: true, isOpen: true, txid: null };
+  return entry?.status === 'rejected' ? { ...of, rejected: { at: entry.rejectedAt ?? '', why: entry.rejectedReason ?? '' } } : null;
+}
+/**
+ * Null, or why this refund waits because of its other name: {reason, same, txid, rejected}. Once the seller has rejected that one, only their own yes to this one by its id
+ * sends it: `afterReject`, in its entry, says to which rejection they gave it.
+ */
+function sameHold(dir, key, { afterReject } = {}) {
+  let other;
+  try { other = otherOf(dir, key); } catch (e) { return { reason: `whether this payment went back under its other name can't be read (${e.message})`, same: otherNameOf(key) }; }
+  if (other?.isGone) return { reason: other.isOpen ? `the refund ${other.name} returns the same payment` : `it went back as ${other.name}`, same: other.name, isGone: true, ...(other.txid && { txid: other.txid }) };
+  if (!other || afterReject === other.rejected.at) return null;
+  return { reason: `it is the same payment as ${other.name}, which was rejected (${other.rejected.why})`, same: other.name, rejected: other.rejected };
 }
 /** Null, or why those that each return this one payment would give back more than it was (`own`), whatever else was paid for the job. */
 function whyTwice(dir, key, txids, sats, own) {
@@ -110,7 +153,7 @@ function whyTwice(dir, key, txids, sats, own) {
  * @param {{jobId?: string, txids?: string[], all?: string[], got?: bigint|null, own?: bigint|null}} seen - what refundPayeeHold found: the payments that
  *   it returns, and `all` that `got` was counted from, where those are more; `own`: what those that it returns were. Without any it is noted under the job
  */
-function notePaidBack(dir, key, { jobId = key, txids = [], all = txids, got = null, own = got }, amount, { isOwnersWord = false } = {}) {
+function notePaidBack(dir, key, { jobId = key, txids = [], all = txids, got = null, own = got }, amount, { isOwnersWord = false, afterReject } = {}) {
   try {
     const sats = BigInt(amountSats(amount));
     makeFolder(backDir(dir));
@@ -118,7 +161,7 @@ function notePaidBack(dir, key, { jobId = key, txids = [], all = txids, got = nu
       const file = path.join(backDir(dir), `${name}-${keyHash(key)}.json`);
       replace(file, JSON.stringify({ key, sats: String(sats) }), { tmp: ownTmp(file) });
     }
-    return whyAgain(dir, key) ?? (isOwnersWord ? null : whyTooMuch(wentBack(dir, [...all, unnamedOf(jobId)], key), sats, got)) ?? whyTwice(dir, key, txids, sats, own);
+    return sameHold(dir, key, { afterReject })?.reason ?? (isOwnersWord ? null : whyTooMuch(wentBack(dir, [...all, unnamedOf(jobId)], key), sats, got)) ?? whyTwice(dir, key, txids, sats, own);
   } catch (e) {
     return `what goes back couldn't be noted (${e.message})`;
   }
@@ -221,8 +264,8 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     if (got === null && !noted) hold('this computer has no note of whose order this was, and no Verus node says who paid for it');
     seen.got = got;
     if (isLeg) seen.own = got;
-    const again = whyAgain(dir, key);
-    if (again) return again;
+    const again = sameHold(dir, key, entry);
+    if (again) return again.reason;
     const others = wentBack(dir, [...txids, unnamedOf(jobId)], key);
     if (!isLeg || got === null || !others.length) return whyTooMuch(others, BigInt(sats), got);
     if (BigInt(sats) > got) return whyTooMuch([], BigInt(sats), got); // more than its own payment
@@ -278,4 +321,4 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
   }
 }
 
-module.exports = { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, unnamedOf, wentBack };
+module.exports = { otherNameOf, otherOf, sameHold, keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, unnamedOf, wentBack };

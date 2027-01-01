@@ -1708,6 +1708,11 @@ j41-dispatcher refunds unblock <job-id>   # clear an in-flight marker — only a
                                           # confirming on-chain the send did NOT arrive
 ```
 
+**One payment under two names.** What was paid for more time can stand on the list as `extra:<id>` and as
+`stranded:ext:<id>`, and a hire as `<job-id>` and as `stranded:hire:<job-id>`. It goes back once, whichever you approve or
+report. While the dispatcher runs, the other one then leaves the list by itself, and J41 is told of the transaction. If you
+reject one of them, the other one goes out only when you approve it by its id.
+
 **A refund on its way.** A refund counts once it is in a block: with a Verus node of
 your own that one says so. Without one J41 and the node that `rpc_url` names (on testnet a
 public one, if you name none) both have to say so. Where no node is named, or the named one shows
