@@ -164,7 +164,8 @@ for (const pool of ['plain', 'encrypted']) {
     const isSigned = (text, signature) => assert.equal(verifyVerusMessage(text, address, signature), true, text);
     const buyer = newBuyer();
     const job = signedJob({ buyer, seller: REGISTERED.iAddress, serviceId: 'svc-1' });
-    const accept = (getJob) => h.run(['accept-job', 'a', 'job-1'], { owner: address, buyer, answers: { getJob, acceptJob: {}, getService: null } });
+    const getIdentityRaw = { data: { identity: { contentmultimap: {} } } }; // without the mark that its orders are sealed
+    const accept = (getJob) => h.run(['accept-job', 'a', 'job-1'], { owner: address, buyer, answers: { getJob, acceptJob: {}, getService: null, getIdentityRaw } });
     for (const [other, code] of [[{ amount: 1 }, 'HIRE_NOT_AS_SIGNED'], [{ hire: undefined }, 'HIRE_TEXT_MISSING'], [{ hire: { ...job.hire, signature: signedJob({ buyer: newBuyer() }).hire.signature } }, 'HIRE_SIGNATURE_NOT_YET']]) {
       const refused = accept({ ...job, ...other });
       assert.deepEqual([refused.status, refused.sent('acceptJob')], [1, []], refused.said);
