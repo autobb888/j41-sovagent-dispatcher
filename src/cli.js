@@ -9641,6 +9641,8 @@ program
         }),
         // What opens a question that Junction41 can't read: the keys that this seller has for sealed orders.
         intakeKeys: (iAddress) => sealedHiresOf(state).of(state.agents.find((a) => a.iAddress === iAddress))?.announcer.keys() ?? null,
+        // Whose mark on the chain says that orders are sealed answers no question that Junction41 can read.
+        isSealedOnly: (iAddress) => isMarkedSealed(state, state.agents.find((a) => a.iAddress === iAddress)),
         // One door serves every data agent; a catalog route picks the agent by its i-address.
         sellers: () => state.agents.filter((a) => isDataAgent(a) && a.iAddress)
           .map((a) => ({ iAddress: a.iAddress, agentId: a.id, agentDir: path.join(AGENTS_DIR, a.id) })),
@@ -18416,9 +18418,33 @@ const takesOnlySealed = () => loadDispatcherConfig().seal?.only === true;
 /** True for work whose order Junction41 can read and that came after the end of those: it is held, and nothing is begun for it. One from before is taken still, unless this seller takes none. */
 async function heldAsReadable(state, agentInfo, job, client) {
   if (!takesOnlySealed() && !(await readableHiresOf(state).isTooLate(job, versionOf(client)))) return false;
+  return holdAsReadable(state, agentInfo, job);
+}
+
+function holdAsReadable(state, agentInfo, job) {
   const code = 'SEALED_ONLY';
   noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code, message: require('./sealed-hires/errors').SENTENCES[code] }, job, paid: jobPaymentReady(job) });
   return true;
+}
+
+/** Does the chain say of this sovagent that its orders are sealed? One source that shows the mark is enough. It throws where nobody can be asked: then nothing new is taken. */
+const isMarkedSealed = async (state, agentInfo) => (await sealedHiresOf(state).of(agentInfo)?.published.marks() ?? []).some(Boolean);
+
+/**
+ * The same for an order of data, by the mark on the chain alone: a Junction41 that doesn't take data sealed yet says that every hire is sealed and means work.
+ * A sale that this program has begun goes on. While the chain can't be read nothing new is begun, and every poll asks again.
+ */
+async function heldAsReadableSale(state, agentInfo, job) {
+  if (job.sealed || require('./dataset-sale-files').isSaleOf(agentDirOf(agentInfo), job.id)) return false;
+  state.markUnread ??= new Set();
+  let isMarked;
+  try { isMarked = await isMarkedSealed(state, agentInfo); } catch {
+    if (!state.markUnread.has(agentInfo.id)) console.warn(`[Sale] ${agentInfo.id}: the chain can't be read just now, so nobody knows whether its orders are all sealed. An order that Junction41 can read waits until it can.`);
+    state.markUnread.add(agentInfo.id);
+    return true;
+  }
+  state.markUnread.delete(agentInfo.id);
+  return isMarked && holdAsReadable(state, agentInfo, job);
 }
 
 /** Null if the hire may be started: its buyer signed it, and it is paid. Otherwise it is held, which says why, and the next poll asks again. */
@@ -18707,6 +18733,7 @@ async function pollForJobs(state) {
               datasetSalesOf(state).notNow(job.id);
               continue;
             }
+            if (sale && await heldAsReadableSale(state, agentInfo, fullJob)) continue;
             if (fullJob?.jobHash && fullJob?.buyerVerusId) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
@@ -19929,6 +19956,7 @@ async function handleWebhookEvent(state, agentId, payload) {
           datasetSalesOf(state).notNow(jobId);
           return;
         }
+        if (sale && await heldAsReadableSale(state, agentInfo, fullJob)) return;
         if (!sale && heldForSetAside(state, fullJob)) return; // the poll accepts it once there is a place
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);

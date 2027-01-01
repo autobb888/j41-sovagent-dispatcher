@@ -19,6 +19,7 @@ const { keyOf } = require('../helpers/key-of');
 const { testKey } = require('../helpers/real-identity');
 const { AS_PAID, AS_SIGNED } = require('../helpers/signed-hire');
 const world = require('../helpers/sale-world');
+const { identityOf } = require('../helpers/sealed-seller-scene');
 
 const { handleWebhookEvent, pollForJobs, respawnReadyResumes, queueDisputedJobForRespawn, reconcileOrphanedDisputes } = cli;
 const DISPATCHER = path.join(HOME, '.j41', 'dispatcher');
@@ -64,6 +65,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
     agents: [agent], available: [], active: new Map(), queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), reactivationQueue: [],
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), capabilities: new Map([[agent.id, { services }]]), webhookMode: true, hireChecks: AS_SIGNED, paymentLook: AS_PAID,
     emitEvent: (type, data) => events.push([type, data]),
+    chainSource: { describe: () => ({ state: 'not_configured' }) }, // the chain as Junction41 shows it
     _testAgentSession: { client, authenticate: async () => {} },
     datasetSales: {
       offer: (a, job) => { assert.equal(a, agent); sales.offered.push(job.id); sales.open.add(job.id); },
@@ -99,7 +101,7 @@ const LABOUR = { services: [{ id: 'svc-1', serviceType: 'agent', price: 1 }], ag
 const started = () => (fs.existsSync(JOBS) ? fs.readdirSync(JOBS) : []);
 /** Nothing is promised, awaited, delivered, queued or started for this job. */
 function nothingStarted({ state, calls }, { id }, label) {
-  assert.deepEqual(calls.filter((call) => /^(?!get)/.test(call)), [], `${label}: nothing is signed or sent`);
+  assert.deepEqual(calls.filter((call) => /^(?!get|request GET)/.test(call)), [], `${label}: nothing is signed or sent`);
   assert.equal(started().includes(id), false, `${label}: no container`);
   assert.deepEqual([state.active.size, state.queue.length, state.reactivationQueue.length, state.pendingPayment.size], [0, 0, 0, 0], label);
   assert.deepEqual(saidAbout(id).filter((line) => /awaiting payment|Starting|New job|something asked|Error|failed/i.test(line)), [], label);
@@ -532,6 +534,31 @@ test('who may buy, and from which listing, is asked of a sale as of any other or
   }
 });
 
+test('whose mark on the chain says that orders are sealed: one for data that Junction41 can read is held, with a sentence, and a sale that was begun before goes on', async () => {
+  for (const [how, comes] of Object.entries(COMES)) {
+    for (const [where, isMarked] of Object.entries({ 'as Junction41 shows it': true, 'as the node alone shows it': true, 'no mark': false, 'the node doesn\'t answer': null })) {
+      const [fresh, begun] = [0, 0].map(() => KNOWN['Junction41 says so'].make());
+      const w = setUp([fresh, begun]);
+      KNOWN['only its file says so'].note(w, begun);
+      const identity = (is) => identityOf([{ name: 'Fruit', serviceType: 'dataset', price: 0, status: 'active' }], { iAddress: SELLER, isMarked: is });
+      w.answers.getIdentityRaw = async () => ({ data: { identity: identity(where === 'as Junction41 shows it') } });
+      if (/the node/.test(where)) {
+        w.state.chainSource = { describe: () => ({ state: 'configured' }), getIdentityNow: async () => { if (isMarked === null) throw new Error('no answer'); return { iAddress: SELLER, identity: identity(true) }; } };
+      }
+      said.length = 0;
+      await comes(w, fresh);
+      if (how === 'by webhook') await comes(w, begun);
+      nothingStarted(w, fresh, how);
+      const held = [...(w.state.heldHires?.values() ?? [])].map(({ jobId, code }) => [jobId, code]);
+      assert.deepEqual([[...w.sales.offered].sort(), held], isMarked ? [[begun.id], [[fresh.id, 'SEALED_ONLY']]] : [[...(isMarked === false ? [fresh.id] : []), begun.id].sort(), []], `${how}, ${where}`);
+      assert.equal(saidAbout(fresh.id).some((line) => /can be read by Junction41, so it isn't taken/.test(line)), isMarked === true, saidAbout(fresh.id).join('\n'));
+      assert.ok(!saidAbout(fresh.id).some((line) => /accept-job/.test(line)), 'nobody is told to take it by hand');
+      await pollForJobs(w.state);
+      assert.equal(said.filter((line) => /nobody knows whether its orders are all sealed/.test(line)).length, isMarked === null ? 1 : 0, 'said once');
+    }
+  }
+});
+
 test('an order that can\'t be looked at just now is neither awaited nor forgotten', async () => {
   for (const trouble of ['getJob', 'getIdentityRaw', 'no hash']) {
     const sale = KNOWN['Junction41 says so'].make();
@@ -604,6 +631,12 @@ test('without any chain source an order is declined, and with one that doesn\'t 
     assert.deepEqual(w.calls.filter((call) => !call.startsWith('get')), expected, chain);
     assert.equal(sales.waiting().length, expected.length ? 0 : 1, chain);
   }
+});
+
+test('the door asks for the mark of the seller whose price is wanted', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'cli.js'), 'utf8');
+  const door = source.slice(source.indexOf('createOrchardDoor({'));
+  assert.match(door.slice(0, door.indexOf('});')), /\bisSealedOnly: \(iAddress\) => isMarkedSealed\(state, state\.agents\.find\(\(a\) => a\.iAddress === iAddress\)\),/);
 });
 
 test('what the door found for a price isn\'t looked for again by the order: both have one cache', () => {

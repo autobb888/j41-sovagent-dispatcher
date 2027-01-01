@@ -39,6 +39,7 @@ const DATASET_ERROR_STATUS = {
   DATASET_BUSY: 503,
   DATASET_SELLER_UNKNOWN: 404,
   SELLER_KEY_CHANGED: 409,
+  SEALED_ONLY: 410,
 };
 
 // POST /j41/datasets/open: the refusals that are not 403 (I-2 residual).
@@ -114,9 +115,10 @@ async function serveDatasetAgentRoute(req, res, iAddress, segment) {
  * rows and bytes a question is. Signed as its webhooks are, with the secret of that seller's webhook; the time is in the
  * signature, so a call can't be used again later. Whoever else asks gets one answer, whatever was wrong: it doesn't say
  * which sellers are here. 202 {counting: true} means: ask again. With `start: false` nothing is counted that isn't yet.
+ * 410 SEALED_ONLY: this seller's orders are all sealed, so it is asked at the next door.
  */
 const serveDatasetPrice = (req, res, iAddress, datasetId, agentWebhooks) => answerJunction41(req, res, iAddress, agentWebhooks, {
-  limit: DATASET_PRICE_BODY_LIMIT, isFor: (asked) => asked.dataset === datasetId, answer: (door, asked) => door.priceQuestion(iAddress, datasetId, asked),
+  limit: DATASET_PRICE_BODY_LIMIT, isFor: (asked) => asked.dataset === datasetId, answer: (door, asked) => door.readableQuestion(iAddress, datasetId, asked),
 });
 
 /**

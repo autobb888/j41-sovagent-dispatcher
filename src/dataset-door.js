@@ -403,7 +403,7 @@ const OPEN_PER_BUYER_PER_MINUTE = 10;
 const JOB_READS_PER_MINUTE = 10;
 
 function createOrchardDoor({
-  getJob, secret, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityKeys, intakeKeys = async () => null, network, now = Date.now,
+  getJob, secret, docPath, maxBytes, unitPrice, getUnitPrice, sellers, identityKeys, intakeKeys = async () => null, isSealedOnly = async () => false, network, now = Date.now,
   // 2B Task 3: the dispatcher makes ONE gate and gives it to the door and to every data contract's handler (cli.js
   // datasetReadersOf), so a query and a quote or page never scan past each other's bounds.
   // Fix round 1 (M1): the quote counts are the dispatcher's one count cache too, so a data contract's query keeps its
@@ -802,6 +802,11 @@ function createOrchardDoor({
       const size = checked.question.buy === 'whole' ? { rows: copy.rows, bytes: copy.bytes } : await scanned(() => sizeOfQuestion(copy, checked.question, { start: start !== false }));
       if (size.error || size.counting) return size;
       return { dataset: datasetId, edition, editionSha256: copy.sha256, rows: size.rows, bytes: size.bytes };
+    },
+    /** The same for a question that Junction41 can read: none is answered for a seller whose orders are all sealed. */
+    async readableQuestion(iAddress, datasetId, asked) {
+      if (await isSealedOnly(iAddress)) return { error: 'SEALED_ONLY', message: 'Every hire is sealed, and this question can be read by Junction41, so it gets no price. Ask it again with a program that seals it, or on Junction41\'s website.' };
+      return this.priceQuestion(iAddress, datasetId, asked);
     },
     /**
      * The same for a question that Junction41 can't read. It is opened with this seller's keys for sealed orders, and the answer is sealed for whoever

@@ -49,6 +49,8 @@ below which parent a new name stands, and the program shows the name whole befor
   whole folder `~/.j41/dispatcher` in your backups. `seal-seed.json` is only for what you ordered before. An order that the seller has ready can't be taken back: don't pay for it, and it ends by itself, with the time that `cancel` says.
 - **`dispute --send-key` sends the proof along,** so that Junction41 can check what came: your order, the list that the seller signed, and the key of this one purchase. The reason itself goes to the seller, sealed. A second
   dispute about the same order needs the proof.
+- **A seller whose VerusID says that orders are sealed takes no other order for data or skills:** one that Junction41 can read is held, with a sentence, and the question for a price gets no answer if Junction41 can read it. What was begun before
+  goes on.
 - **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
   name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
 
