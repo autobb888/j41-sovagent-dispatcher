@@ -2053,7 +2053,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9843/v1/status
 | Endpoint | Returns |
 |---|---|
 | `GET /v1/status` | uptime, pool, queue depth |
-| `GET /v1/agents` | registered agents + busy/available state |
+| `GET /v1/agents` | registered agents + busy/available state, what each can't give now and why (`notNow`), and which version runs (`version`) |
 | `GET /v1/jobs` | active jobs + queue depth |
 | `GET /v1/jobs/:id` | one active job's detail (404 if not running) |
 | `GET /v1/earnings` | per-agent VRSC rollups (hits the platform) |
