@@ -243,7 +243,7 @@ test('a new order for data at a program that has nothing that does data: it says
   delete ways.data; // no program is made like that: the last thing that stands between such an order and a worker
   await s.program.poll();
   assert.match(s.lines.join('\n'), /doesn't know this kind of hire/);
-  assert.deepEqual([o.job.accepted, o.job.sale.stage], [false, 'hired'], s.lines.join('\n'));
+  assert.deepEqual([o.job.accepted, o.job.sale.stage, s.program.service.of(s.program.sovagent).sealed.byJob(o.job.id) ?? null], [false, 'hired', null], `it isn't opened here either\n${s.lines.join('\n')}`);
   await s.restart();
   await s.program.poll();
   assert.deepEqual([o.job.accepted, o.job.sale.stage], [true, 'sealed'], s.lines.join('\n'));
