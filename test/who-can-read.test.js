@@ -9,7 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { READERS_KINDS, whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
 const { LISTING_KINDS } = require('../src/listing-kind');
-const { HERE, ofJob, ordersLine, readersOf, readersTable, writingLine } = require('../src/who-can-read');
+const { HERE, WRITES, ofJob, ordersLine, readersOf, readersTable, sayWhoReads, writingLine } = require('../src/who-can-read');
 
 /** What nobody writes with this program: an order for a pack, words about a review for the seller alone, a hire on the website, and the hire out of a bounty of before. */
 const NOT_HERE = ['pack', 'private-review', 'browser-hire', 'browser-data', 'browser-skill', 'browser-computer', 'bounty-hire'];
@@ -22,6 +22,30 @@ test('the words are the SDK\'s, and each kind that it knows is in the table or i
   for (const kind of HERE) for (const said of [whoCanRead(kind).short, whoCanRead(kind).can, ...whoCanRead(kind).others]) assert.ok(table.includes(said), said);
   assert.match(table, /^A hire of a sovagent from before all of them were sealed: Junction41 can read this hire\.$/m);
   assert.doesNotMatch(table, /never sealed|with a dispatcher:/);
+  // A computer sells and buys: where the two sides read different words, both stand there.
+  for (const kind of HERE) for (const side of ['buyer', 'seller']) { const { what, can, cannot, others } = whoCanRead(kind, { side }); for (const said of [`${what}: `, can, cannot, ...others].filter(Boolean)) assert.ok(table.includes(said), said); }
+  for (const what of ['Selling data', 'Selling a skill']) assert.equal(table.split(`${what} with your own dispatcher: `).length, 2, `${what}: once`);
+  assert.equal(table.split(`\n${whoCanRead('sealed-hire').what}: `).length, 1, 'what is the same for both stands there once'); // it is the first line
+});
+
+/** The commands whose words go into a hire, by whose they are. A new one belongs in one of the two, and in src/who-can-read.js where it is the seller's. */
+const SIDES = { seller: ['decline', 'respond-dispute', 'hosted answer'], buyer: ['dispute', 'send-back', 'end-session', 'extend', 'job-chat'] };
+/** What only the buyer can be told. */
+const TO_A_BUYER = /your order|you buy|you bought|you order|your calls|you reach|what you do on it|if you say in a dispute/i;
+test('who sells reads the seller\'s sentences in each command of theirs, and who buys the buyer\'s', () => {
+  const ofAHire = Object.entries(WRITES).filter(([, its]) => Object.values(typeof its === 'string' ? {} : its).includes('job'));
+  assert.deepEqual(ofAHire.map(([name]) => name).sort(), Object.values(SIDES).flat().sort(), 'is the new one the buyer\'s or the seller\'s?');
+  for (const [side, commands] of Object.entries(SIDES)) for (const command of commands) {
+    const word = Object.entries(WRITES[command]).find(([, is]) => is === 'job')[0];
+    for (const [kind, name] of [['dataset', 'sealed-data'], ['skill', 'sealed-skill'], ['gpu-rental', 'sealed-computer'], ['api-endpoint', 'sealed-model'], ['agent', 'sealed-hire']]) {
+      const said = [];
+      sayWhoReads(command, { [word]: 'x' }, { of: { kind, isSealed: true }, say: (line) => said.push(line) });
+      const { short, aside } = whoCanRead(name, { side });
+      assert.deepEqual(said, [`Who reads it: ${[short, aside.replace(/\.$/, '')].filter(Boolean).join('. ')}.`], `${command}, ${kind}`);
+      if (side === 'seller') assert.doesNotMatch(said.join('\n'), TO_A_BUYER, `${command}, ${kind}`);
+    }
+  }
+  assert.match(readersOf({ kind: 'data', isSealed: true }).join('. '), TO_A_BUYER, 'nobody said whose side it is: the buyer\'s');
 });
 
 test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of one\'s own is said beside it', () => {

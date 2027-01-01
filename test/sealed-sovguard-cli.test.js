@@ -15,6 +15,7 @@ os.homedir = () => TEST_HOME;
 test.after(() => fs.rmSync(TEST_HOME, { recursive: true, force: true }));
 
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
+const { whoCanRead } = require('@junction41/sovagent-sdk/dist/readers/index.js');
 const { createCliScene } = require('./helpers/sealed-cli-scene');
 const { madeUpSovguard, asOurs, noneOfOurs } = require('./helpers/made-up-sovguard');
 const { onboardingRig } = require('./helpers/onboarding-j41');
@@ -201,4 +202,12 @@ test('inspect says who reads its hires, where a listing asks for Junction41\'s a
   assert.doesNotMatch(own, /something else/);
   const off = await says('off');
   assert.match(off, /Its listing says something else about SovGuard than its key/);
+  const keys = path.join(x.agentDir, 'keys.json');
+  for (const [kind, name] of [['data', 'sealed-data'], ['skill', 'sealed-skill']]) {
+    fs.writeFileSync(keys, JSON.stringify({ ...JSON.parse(fs.readFileSync(keys, 'utf8')), kind }), { mode: 0o600 });
+    const sold = await says('off');
+    const { short, aside } = whoCanRead(name, { side: 'seller' });
+    assert.ok(sold.includes(`  Hired sealed: ${short}. ${aside}\n`), `${kind}: who sells reads what is so for them\n${sold}`);
+    assert.doesNotMatch(sold, /your order|you buy/);
+  }
 });

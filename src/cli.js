@@ -3768,13 +3768,13 @@ function sealedReadLines(agentId, services = []) {
   const said = saidOfSovguard(agentId);
   if (!said) return [];
   const kind = kindSold(agentId);
-  if (kind === 'data' || kind === 'skill') return [`  Hired sealed: ${require('./who-can-read').whoReads({ kind, isSealed: true })}.`];
+  if (kind === 'data' || kind === 'skill') return [`  Hired sealed: ${require('./who-can-read').whoReads({ kind, isSealed: true, side: 'seller' })}.`];
   const { SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
   const { whoReads } = require('./who-can-read');
   const isListed = services.some(require('./access-contract-terms').sovguardOn);
   const isOther = services.length > 0 && said !== 'own' && isListed !== (said === 'j41');
   return [
-    `  Hired sealed: ${whoReads({ isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said } })}, unless the buyer has theirs on.`,
+    `  Hired sealed: ${whoReads({ isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said }, side: 'seller' })}, unless the buyer has theirs on.`,
     `  ${SHOWN_IN_DISPUTE}`,
     ...(isOther ? ['  Its listing says something else about SovGuard than its key. The key counts: j41-dispatcher sovguard'] : []),
   ];
@@ -23479,6 +23479,7 @@ program
     if (action !== 'list' || !fs.existsSync(SOCKET_PATH)) await ensureKeystoreUnlockedIfEncrypted(); // a running one gives the list
     const run = createSealedCommands({
       sendCommand, warnings: accountWarnings(), agentIds: listRegisteredAgents, out: (line) => console.log(line), partsOf: partsForCommands(),
+      isSkill: (agentId, id) => require('./dataset-editions').recordsOnSale(path.join(AGENTS_DIR, agentId), id).some((r) => r.kind === 'package'),
       askYes: async (question) => { requireInteractiveConfirm(`sealed ${action}`); return askYes(question, { undone: 'nothing was changed' }); },
     });
     try {

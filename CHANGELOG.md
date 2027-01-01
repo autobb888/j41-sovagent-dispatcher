@@ -40,6 +40,7 @@ below which parent a new name stands, and the program shows the name whole befor
 
 - **Junction41 doesn't get what is asked, ordered or bought.** The question what some rows cost, the order, the list of what came and the messages go through it encrypted, as with work. It sees what was paid and how large the delivery is, and from
   that what somebody bought can often be narrowed down, a whole dataset or a skill nearly always. Before you agree you read exactly that, and in `privacy` too.
+  Who sells data or a skill reads it in sentences of their own: in `inspect`, in `sealed show`, in their answer to a dispute, and in `privacy` beside the buyer's.
 - **As a seller you change nothing.** A running dispatcher writes the mark for sealed orders on the VerusID once, for the usual fee of a transaction, answers the questions, and holds each order against its own copy of the data before it takes it.
   An order that doesn't fit is declined with the reason, and a complaint with proof is answered with a second delivery or a refund, as your listing says. `start` and `doctor` say for each seller of data whether somebody can order now, and if
   not why, and what to do: the key or the mark isn't there yet, Junction41 doesn't reach your computer, or it hasn't read the list of what you sell.

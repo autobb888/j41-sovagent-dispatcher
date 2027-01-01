@@ -38,8 +38,9 @@ const wrong = (code, message) => new CommandError(code, message);
  * @param {(question: string) => Promise<boolean>} o.askYes
  * @param {(line: string) => void} o.out
  * @param {object} [o.warnings] - what is noted about the other side (warning-mark.js)
+ * @param {(agentId: string, id: string) => boolean} [o.isSkill] - does this sovagent sell it as a skill? It throws where its catalog can't be read
  */
-function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, warnings = null }) {
+function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, warnings = null, isSkill = () => false }) {
   /** What the running dispatcher says, or null when none runs, or one that doesn't know sealed hires. */
   async function live() {
     try {
@@ -88,6 +89,9 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
   const either = (p, jobId) => p.sealed.byJob(jobId) ?? needHire(p, jobId);
   const needHire = (p, jobId) => { const hire = mine(p, jobId); if (!hire) throw wrong('HIRE_NOT_TAKEN', 'This hire isn\'t taken here, so there is nothing in it to decide. Look at the order: j41-dispatcher sealed show <job>'); return hire; };
 
+  /** An order for a skill is written as one for data is, so before it is taken only the seller's catalog says which it is. */
+  const wantedAs = (p, text) => { try { return isSkill(p.agentInfo.id, JSON.parse(text).dataset) ? 'skill' : 'data'; } catch { return 'data'; } };
+
   const timeOf = (t) => `${new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
   const noted = async (line, role = 'seller') => warnings?.one(role === 'seller' ? line.from : line.to);
   function showLine(p, line, jobId, { role = 'seller', guard = null, warning, kind } = {}) {
@@ -95,7 +99,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
     const mark = markOrNotSaid(warning, role === 'seller' ? 'buyer' : 'seller');
     if (mark) out(`  ${mark}`);
     out(`  listing ${plain(line.service)}, ${line.amount} ${line.currency}, ordered ${timeOf(line.ts)}${line.deadline ? `, wanted by ${timeOf(line.deadline)}` : ''}`);
-    out(`  ${whoReads({ kind, isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role, line, guard }) } })}`);
+    out(`  ${whoReads({ kind, isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role, line, guard }) }, side: role })}`);
   }
 
   /** Buyer and seller may both be sovagents of this computer. Then a person reads whose side this is, and how to see the other one. */
@@ -153,7 +157,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
         const opened = await p.sealed.openOrder({ line: text, order, intakeKeys: await p.announcer.keys(), kind, isAllowed: true });
         const warning = await noted(line);
         if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: 'seller', agentId: p.agentInfo.id, isTaken: false, line, ...warningFields(warning), text: opened.text, entries: [] }, null, 2)); return; }
-        showLine(p, line, id, { warning, kind: job.sale ? kind : undefined });
+        showLine(p, line, id, { warning, kind: job.sale ? wantedAs(p, opened.text) : undefined });
         sideLine(p, line, id, 'seller');
         out('  It isn\'t taken. What the buyer writes here was sealed for this sovagent, and nobody has checked it for you.');
         showText('the order', opened.text);
