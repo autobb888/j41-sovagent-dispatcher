@@ -9,7 +9,8 @@
  *
  * That end is one for both sides. This program counts the time from the moment that its delivery was taken, and Junction41 from the moment that it took it: the later of the two
  * ends counts, here and wherever it is shown. In the lease: `startedAt` and `deliveredAt`, `expiresAt` the end, `endsThere` what Junction41 said last, and `laterMs` how much of the
- * end is there because of that.
+ * end is there because of that. After a payment hold the two may differ by more: Junction41 counts a hold from its own mark, and this program from when it heard of it, which is later
+ * where it was off. So after a hold Junction41's end counts for so much longer as that hold lasted here (`heldMs`).
  */
 
 /** So long a payment from before the end may still come to count. Junction41 gives one up earlier, so what it says after this is final. */
@@ -28,13 +29,16 @@ const START_MS = 10 * 60_000;
 const ownEnd = (lease) => Number(lease.expiresAt) - (lease.laterMs ?? 0);
 /** The lease with this end of its own, and with Junction41's where that is later. */
 function withEnd(lease, own) {
-  const laterMs = Number.isFinite(lease.endsThere) ? Math.min(Math.max(lease.endsThere - own, 0), lease.deliveredAt ? CLOCKS_MS : START_MS + CLOCKS_MS) : 0;
+  const most = (lease.deliveredAt ? CLOCKS_MS : START_MS + CLOCKS_MS) + (lease.heldMs ?? 0);
+  const laterMs = Number.isFinite(lease.endsThere) ? Math.min(Math.max(lease.endsThere - own, 0), most) : 0;
   return { ...lease, laterMs, expiresAt: own + laterMs };
 }
 /** The lease, once Junction41 said that its time ends at `there`. Without such an answer it stays as it is. */
 const endHeard = (lease, there) => (Number.isFinite(there) ? withEnd({ ...lease, endsThere: there }, ownEnd(lease)) : lease);
 /** The lease with so much more time. Junction41 may have added it before: then its end isn't the later one any more, and nothing counts twice. */
 const endMoved = (lease, ms) => withEnd(lease, ownEnd(lease) + ms);
+/** The same for the time of a payment hold that is over. */
+const endAfterHold = (lease, ms) => endMoved({ ...lease, heldMs: (lease.heldMs ?? 0) + ms }, ms);
 /** The lease, once its delivery was taken at `at`: from then on its time counts, and no more from its start. Only the first delivery does that. */
 function endDelivered(lease, at) {
   if (!lease.startedAt || lease.deliveredAt || !(at >= lease.startedAt)) return lease;
@@ -90,4 +94,4 @@ function createEachAlone(say) {
   };
 }
 
-module.exports = { CLOCKS_MS, MORE_TIME_WAIT_MS, NO_ANSWER_WAIT_MS, START_MS, createEachAlone, endDelivered, endHeard, endMoved, givesTime, moreTimeOf, staysUntil };
+module.exports = { CLOCKS_MS, MORE_TIME_WAIT_MS, NO_ANSWER_WAIT_MS, START_MS, createEachAlone, endAfterHold, endDelivered, endHeard, endMoved, givesTime, moreTimeOf, staysUntil };

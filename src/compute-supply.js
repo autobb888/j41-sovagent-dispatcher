@@ -18,7 +18,7 @@ const path = require('path');
 const { createProvider } = require('./providers');
 const { persistLeases, readLeaseFile, loadActiveJobs, LEASES_PATH, LEASES_PREV_PATH } = require('./config');
 const { slotServicesFromAgentConfig } = require('./rental-setup');
-const { createEachAlone, endDelivered, endHeard, endMoved, givesTime, staysUntil } = require('./rental-end');
+const { createEachAlone, endAfterHold, endDelivered, endHeard, endMoved, givesTime, staysUntil } = require('./rental-end');
 
 const PAYMENT_HOLD_KINDS = Object.freeze(['hire', 'rework']);
 
@@ -324,7 +324,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
   // Round 5 (R3b): allowExpired is ONLY for re-applying an extension the platform shows as paid
   // to a lease that is past its local expiry but not released yet (the write of that extension
   // was lost, or its payment was confirmed after the end). Everything else still fails closed on an expired lease.
-  function extendLease(leaseId, extraMs, extensionId, now = Date.now(), { allowExpired = false } = {}) {
+  function extendLease(leaseId, extraMs, extensionId, now = Date.now(), { allowExpired = false, isHold = false } = {}) {
     const cur = leases.get(leaseId);
     if (!cur) return null;
     if (cur.state === 'released' || cur.state === 'release-pending') return null;
@@ -338,7 +338,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
     // Extend from the CURRENT expiry, not from now: the buyer bought contiguous time and
     // must not silently lose the remainder of the hour they already paid for.
     const next = {
-      ...endMoved(cur, ms),
+      ...(isHold ? endAfterHold : endMoved)(cur, ms),
       appliedExtensions: extensionId ? [...applied, extensionId] : applied,
       extensionMs: extensionId ? { ...(cur.extensionMs || {}), [extensionId]: ms } : (cur.extensionMs || {}),
     };

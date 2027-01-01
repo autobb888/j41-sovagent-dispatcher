@@ -688,7 +688,7 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
   const revoked = !!(active.paymentHoldAccessRevoked || (lease && lease.paymentHoldAccessRevoked));
   const heldMs = Math.max(0, now - heldAt);
   if (lease && heldMs > 0 && ctrl && typeof ctrl.extendLease === 'function') {
-    ctrl.extendLease(lease.id, heldMs, `payment-hold:${heldAt}`, now);
+    ctrl.extendLease(lease.id, heldMs, `payment-hold:${heldAt}`, now, { isHold: true });
   }
   // Fix round 1 (I1): the clear records that the renter's access is still owed, until the
   // restore below succeeds, so a crash in between is re-granted at the next restart (and only

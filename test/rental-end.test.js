@@ -18,7 +18,7 @@ const cli = require('../src/cli.js');
 const supply = require('../src/compute-supply');
 const { LEASES_PATH, LEASES_PREV_PATH } = require('../src/config');
 const { registerProvider } = require('../src/providers');
-const { startRentalJob, stopRentalJob } = require('../src/rental-worker');
+const { holdRentalForPayment, releaseRentalPaymentHold, startRentalJob, stopRentalJob } = require('../src/rental-worker');
 const { createRentals } = require('../src/sealed-hires/rentals');
 const { AS_PAID, AS_SIGNED, BUYER, SELLER } = require('./helpers/signed-hire');
 
@@ -361,6 +361,31 @@ test('an end far off in Junction41\'s answer keeps no computer: two minutes more
   }
 });
 
+test('a payment hold that began while this program was off: after it the computer stays as long as Junction41 says, for so much longer as the hold lasted here, and no more', async (t) => {
+  for (const [there, ends] of [[60, 60], [30 + 30 + 2, 62], [90 * DAY, 62]]) { // held from minute -50 on, heard of at -40, over at -10: 30 minutes here
+    const w = world(t);
+    await w.hired();
+    w.at = -40;
+    await w.starts();
+    await holdRentalForPayment(w.state, w.jobId);
+    w.at = -10;
+    assert.equal(await releaseRentalPaymentHold(w.state, w.jobId), true);
+    assert.equal(w.ends(), 30);
+    w.endThere = there;
+    await w.looks();
+    assert.equal(w.ends(), ends);
+    await w.starts();
+    assert.equal(w.ends(), ends, 'also after a new start');
+    w.at = ends - 1;
+    await w.looks();
+    assert.equal(w.isThere(), true);
+    w.at = ends + 1;
+    await w.looks();
+    assert.equal(w.isThere(), false);
+    t.mock.restoreAll();
+  }
+});
+
 test('no end in Junction41\'s answer, or an earlier one, changes nothing', async (t) => {
   const w = world(t);
   await w.hired();
@@ -402,7 +427,12 @@ test('a hire that is over gives back what is left of its computer, also where it
   w.state.computeSupply.recordLease({ ...ready, state: 'pending' }, undefined, 'agent-1');
   assert.deepEqual([await stop(), w.isThere()], [false, true]);
   w.state.computeSupply.recordLease(ready, undefined, 'agent-1');
+  const other = { ...ready, id: 'box:other', jobId: 'job-other' };
+  w.state.computeSupply.recordLease(other, undefined, 'agent-1');
+  box.there.add(other.id);
   assert.deepEqual([await stop(), w.isThere(), await stop()], [true, false, false]);
+  assert.deepEqual([box.there.has(other.id), w.state.computeSupply.getLeases().find((l) => l.id === other.id)?.state], [true, ready.state], 'the computer of another buyer stays');
+  box.there.clear();
 });
 
 /** Three rentals that are over. The first one can't be looked at: what it needs throws. */
