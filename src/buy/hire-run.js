@@ -395,6 +395,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail('PAY_OTHER_JOB', `Junction41 gave this order the number of an earlier one of yours, ${job.id}, from another seller. Nothing was paid. Don't pay for it, and tell support.`, { jobId: job.id });
     }
 
+    // Whether it is free only its seller knows, and as long as it isn't they don't answer.
+    const ifRentedOut = sealedHire && serviceType === 'gpu-rental' && job.status === 'requested'
+      ? `If their computer is rented out now, your order waits until it is free, for a day at most. Nothing is paid before they have taken it. To take it back: j41-dispatcher cancel ${buyerAgentId} ${job.id}` : null;
+    if (ifRentedOut) say(`   ${ifRentedOut}`);
+
     let txid = null;
     let outputs = [];
     let stillPending = false;
@@ -404,7 +409,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       say('   Waiting for the seller to take it, two minutes at most …');
       try { job = await sealedBuyer.buyer.payable(sealedHire, { waitMs: acceptWaitMs }); } catch (e) {
         if (e.code !== 'ACCEPT_PENDING' && e.code !== 'ACCEPT_UNCHECKED') throw e;
-        fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { ...at, retryable: true });
+        fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}${ifRentedOut ? `. ${ifRentedOut}` : ''}`, { ...at, retryable: true });
       }
     }
     let before = null;
