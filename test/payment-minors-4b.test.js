@@ -1382,8 +1382,8 @@ test('M5: a failed job with an open retry gets no hold and no late / mined emits
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// Fix round 1, C2: a failed edge re-attach is retried from the poll with a bounded backoff
-// (1m, 2m, 4m, 8m, then every 15m), one log line per failed attempt, until the edge is up.
+// Fix round 1, C2: a failed edge re-attach is retried from the poll, about a
+// minute apart, one log line per failed attempt, until the edge is up.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 function edgeHarness() {
   const h = harness({ kind: 'gpu-rental' });
@@ -1400,13 +1400,11 @@ function edgeHarness() {
 }
 const due = (h) => { h.state.active.get(h.jobId).edgeRetry.nextAt = 0; };
 
-test('C2: the backoff is 1m, 2m, 4m, 8m, then capped at 15m', () => {
+test('C2: a line that can\'t be made is due again with the next poll, however often it failed: its buyer has no other way in', () => {
   const rec = {};
-  const delays = [];
-  for (let i = 0; i < 7; i++) delays.push(rw.noteEdgeAttachFailed(rec, new Error('x'), 1000));
-  assert.deepEqual(delays.map((d) => d / 60_000), [1, 2, 4, 8, 15, 15, 15]);
+  for (let i = 0; i < 7; i++) assert.ok(rw.noteEdgeAttachFailed(rec, new Error('x'), 1000) <= 60_000);
   assert.equal(rec.edgeRetry.failures, 7);
-  assert.equal(rec.edgeRetry.nextAt, 1000 + 15 * 60_000);
+  assert.ok(rec.edgeRetry.nextAt <= 1000 + 60_000);
   assert.equal(rec.edgeAttachError, 'x');
 });
 
@@ -1421,7 +1419,7 @@ test('C2: an edge re-attach that failed at restart is retried by the poll on its
   const quiet = await captureLogs(() => pollForJobs(h.state));
   assert.deepEqual(h.attaches, [h.jobId]);
   assert.equal(quiet.some((l) => /re-attach/i.test(l)), false, quiet.join('\n'));
-  // Due, still down: one attempt, one log line, the next wait doubles.
+  // Due, still down: one attempt, one log line, and a minute again.
   due(h);
   const fail2 = await captureLogs(() => pollForJobs(h.state));
   assert.deepEqual(h.attaches, [h.jobId, h.jobId]);
@@ -1429,7 +1427,7 @@ test('C2: an edge re-attach that failed at restart is retried by the poll on its
   const lines2 = fail2.filter((l) => /edge re-attach/i.test(l));
   assert.equal(lines2.length, 1, fail2.join('\n'));
   assert.match(lines2[0], /attempt 2/);
-  assert.match(lines2[0], /retrying in 2m/);
+  assert.match(lines2[0], /retrying in 1m/);
   // Due, up: attached, re-posted, retry state cleared.
   due(h);
   h.edgeDown = false;

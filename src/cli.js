@@ -8620,7 +8620,10 @@ program
           canonicalizeStatus,
           outboundSshV1: _outboundSshV1,
         });
-        if (refuse) {
+        const rentedOut = refuse?.why === 'RENTAL_LAN_HOST' && require('./rental-worker').hasRunningRental(agentId);
+        if (rentedOut) {
+          console.log(`⚠️  ${agentId}: Junction41's relay isn't on now, and the computer that is rented out is reached through it. It is tried again until the relay is there, and nobody else can order the computer until then.`);
+        } else if (refuse) {
           console.error(`⚠️  ${require('./sealed-hires/can-take').notNow(agentId, refuse.kind, refuse.why)}. It is left out until you start again.`);
           continue;
         }
@@ -18532,6 +18535,13 @@ async function acceptHire(state, agent, agentInfo, jobId, job) {
   } finally { taking.delete(jobId); }
 }
 
+/** The relay wasn't on, or Junction41 didn't answer, when this program started: a sovagent that rents out a computer is here all the same while somebody has it. */
+async function lookForRelay(state) {
+  if (state.outboundSshV1 || !state.agents.some((a) => require('./rental-setup').providerCfgForAgent(loadDispatcherConfig(), a.id))) return;
+  state.outboundSshV1 = await require('./compute-edge').fetchOutboundSshV1({ apiUrl: J41_API_URL });
+  if (state.outboundSshV1) console.log('[Rental] Junction41\'s relay is on: buyers reach computers through it');
+}
+
 async function pollForJobs(state) {
   // B2: once shutdown begins, stop taking on new work. `shuttingDown` used to be a
   // closure variable no other function could see, so this loop kept signing and
@@ -18571,6 +18581,7 @@ async function pollForJobs(state) {
   }
   _polling = true;
   try {
+  await lookForRelay(state);
   datasetSalesOf(state).tend();
   // Hires the last stop set aside come before any new one.
   if (state.startupComplete) {

@@ -149,7 +149,7 @@ function leaseNotSaved() {
   return err;
 }
 
-async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, paidExtensions = null, renterKey = null, providerName, now = Date.now(), waitOpts = {} }) {
+async function acquireRentalLease({ controller, provider, spec = {}, jobId, agentId, jobTimeoutMin = 60, leaseMin = null, periodAmount = null, dataTerms = null, paidExtensions = null, renterKey = null, isRelayed = false, providerName, now = Date.now(), waitOpts = {} }) {
   assertProviderCanSsh(provider);
   const cands = await provider.discover({ ...spec, interruptible: false });
   if (!cands.length) throw new Error('RENTAL_NO_CAPACITY: no on-demand offer matched the spec');
@@ -198,7 +198,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
     // Wave 2: the buyer's signed data-sharing terms ride on the lease too (persisted, readopted
     // after a restart). They are recorded only: the dispatcher has no confidential compute or
     // verified deletion yet, so nothing here acts on them (J41 grants no discount for them).
-    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions), ...(renterKey && { isSealed: true, isElsewhere: provider.capabilities.isElastic === true }) },
+    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions), ...(renterKey && { isSealed: true, isElsewhere: provider.capabilities.isElastic === true }), ...(isRelayed && { isRelayed: true }) },
     provider, agentId, { providerName },
   );
   const lease = recorded.lease;
