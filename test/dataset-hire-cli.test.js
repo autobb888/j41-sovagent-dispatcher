@@ -1,6 +1,6 @@
 'use strict';
 /**
- * What `hire --json --yes` looks at before it orders data, a model or a computer, against a fake Junction41 in a child process with a throwaway HOME: whether the listing is
+ * What `hire --json --yes` looks at before it orders data, against a fake Junction41 in a child process with a throwaway HOME: whether the listing is
  * what Junction41 calls it, by the chain, and whether somebody said yes. Where something is in the way no J41-JOB line is signed and nothing is posted to /v1/jobs. How
  * data is ordered then is in sealed-purchase-order.test.js.
  *
@@ -71,6 +71,7 @@ const fakeJ41 = (kind = 'data', onChain = kind) => listen((req, res, raw) => {
   // The seller doesn't take sealed hires: the chain says so, from both sources.
   if (u.pathname === `/v1/identity/${SELLER}/history`) { send(res, 200, { data: { history: [{ height: 900, identity: ON_CHAIN }] } }); return; }
   if (u.pathname === '/v1/tx/info') { send(res, 200, { data: { blockHeight: 1000, longestChain: 1000, connections: 8 } }); return; }
+  if (u.pathname === '/v1/version') { send(res, 200, { version: '1', features: [], sealedKinds: ['agent', 'gpu-rental', 'api-endpoint', 'dataset'] }); return; }
   const login = loginAnswer(req);
   if (login) { send(res, 200, { data: login }); return; }
   if (req.method === 'POST' && u.pathname === '/auth/consent/verify') {
@@ -79,10 +80,6 @@ const fakeJ41 = (kind = 'data', onChain = kind) => listen((req, res, raw) => {
   }
   if (req.method === 'GET' && u.pathname === `/v1/agents/${SELLER}`) {
     send(res, 200, { data: { id: SELLER, name: 'orchard', qualifiedName: 'orchard.sovdata@', kind, status: 'active' } });
-    return;
-  }
-  if (req.method === 'GET' && u.pathname === '/v1/services/svc-1') {
-    send(res, 200, { data: { id: 'svc-1', name: 'Orchard', serviceType: TYPES[kind], price: 1, currency: 'VRSCTEST' } });
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/services/svc-orchard') {
@@ -185,13 +182,11 @@ test('an account that asks for Junction41\'s SovGuard on its VerusID buys no dat
   assert.deepEqual([x.j41.jobs.size, x.files()], [0, []]);
 });
 
-test('Junction41 calls work data, a model or a computer: nothing is signed or sent, and the buyer\'s words stay here', async () => {
-  for (const [kind, args] of [['data', HIRE_ARGS], ['model', ['--service', 'svc-1', '--amount', '1']], ['compute', ['--service', 'svc-1', '--amount', '1']]]) {
-    const run = await hireAgainst([...args, '--description', 'my secret plan'], { kind, onChain: 'agent' });
-    assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'LISTING_KIND_DIFFERS', kind === 'data' ? undefined : false], kind);
-    assertNothingSignedOrPosted(run);
-    assert.doesNotMatch(JSON.stringify(run.j41Hits), /secret/);
-  }
+test('Junction41 calls work data: nothing is signed or sent, and the buyer\'s words stay here', async () => {
+  const run = await hireAgainst([...HIRE_ARGS, '--description', 'my secret plan'], { onChain: 'agent' }); // a model and a computer: sealed-rented-hire.test.js
+  assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'LISTING_KIND_DIFFERS', undefined]);
+  assertNothingSignedOrPosted(run);
+  assert.doesNotMatch(JSON.stringify(run.j41Hits), /secret/);
 });
 
 test('data of a seller who sells work too is looked at by the name of its listing; under the name of the work nothing is asked', async () => {
@@ -219,33 +214,4 @@ test('data that nobody says yes to: exit code 1 and nothing ordered; a no stays 
   assert.deepEqual([x.j41.jobs.size, x.files()], [0, []]);
   assert.equal((await hire('y\n')).status, 0);
   assert.equal(x.j41.jobs.size, 1);
-});
-
-test('a hire that nobody confirms, for lack of a terminal: exit code 1, nothing ordered, and it names --yes', async () => {
-  const home = homeWithBuyer();
-  const signLog = path.join(home, 'signed.log');
-  const SERVICE_ARGS = ['--service', 'svc-1', '--amount', '1'];
-  const kinds = [['model', SERVICE_ARGS], ['model', [...SERVICE_ARGS, '--pay']], ['compute', SERVICE_ARGS]];
-  let j41;
-  try {
-    for (const [kind, args] of kinds) {
-      j41 = await fakeJ41(kind);
-      const hire = (answer) => runHire(args, { home, apiUrl: j41.url, signLog, answer });
-      const none = await hire(null);
-      assert.deepEqual([none.status, none.stderr.trim().split('\n').at(-1)], [1, NOBODY], `${kind} ${none.stdout}`);
-      assert.match(none.stdout, /\(y\/N\)/, kind);
-      // A no stays a no, also one that a program types, and Enter alone.
-      for (const no of ['n\n', '\n']) {
-        const said = await hire(no);
-        assert.deepEqual([said.status, /Cancelled\./.test(said.stdout)], [0, true], `${kind} ${said.stderr}`);
-      }
-      assert.equal(j41.hits.some((h) => h.url.startsWith('/v1/jobs')), false, kind);
-      // And a yes a yes.
-      if (!args.includes('--pay')) assert.doesNotMatch((await hire('y\n')).stdout, /Cancelled\./, kind);
-      j41.server.close();
-    }
-  } finally {
-    j41.server.close();
-    fs.rmSync(home, { recursive: true, force: true });
-  }
 });

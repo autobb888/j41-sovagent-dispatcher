@@ -87,6 +87,33 @@ for (const name of Object.keys(KINDS)) {
     x.nothingOrdered();
   });
 
+  test(`Junction41 calls something else a ${name}: nothing is ordered, and the buyer's words stay here`, async (t) => {
+    const x = await world(t, name);
+    const [type, kind] = name === 'computer' ? ['api-endpoint', 'model'] : ['gpu-rental', 'compute'];
+    Object.assign(x, { sellerKind: kind, listing: { ...x.listing, serviceType: type } });
+    x.s.j41.sealedKinds.push(type);
+    x.s.j41.programs.get(SELLER).push('computer-1', 'model-1');
+    const { out } = await x.order(['--pay', '--description', WORDS]);
+    assert.deepEqual([out.code, out.ordered], ['SELLER_LISTING_KIND', false], JSON.stringify(out));
+    x.nothingOrdered();
+  });
+
+  test(`a ${name} that nobody says yes to, for lack of a terminal: exit code 1, nothing ordered, and it names --yes. A no stays a no, and a yes a yes`, async (t) => {
+    const x = await world(t, name);
+    for (const more of [[], ['--pay']]) {
+      const none = await x.order(more, { typed: '' });
+      assert.deepEqual([none.status, none.stderr.trim().split('\n').at(-1)], [1, '❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes.'], none.stdout);
+      assert.match(none.stdout, /\(y\/N\)/);
+    }
+    for (const no of ['n\n', '\n']) {
+      const said = await x.order([], { typed: no });
+      assert.deepEqual([said.status, /Cancelled\./.test(said.stdout)], [0, true], said.stderr);
+    }
+    x.nothingOrdered();
+    assert.equal((await x.order([], { typed: 'y\n' })).status, 0);
+    assert.equal(x.s.j41.jobs.size, 1);
+  });
+
   test(`a person reads before the yes who can read the hire of a ${name}, and what holds for it`, async (t) => {
     const x = await world(t, name);
     const { stdout } = await x.order([], { typed: 'n\n' });
