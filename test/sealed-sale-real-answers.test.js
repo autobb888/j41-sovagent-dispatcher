@@ -9,33 +9,12 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const real = require('./fixtures/real-answers/sealed-sale.shapes.json');
-const { both, named, notIn, shapeOf } = require('./helpers/answer-shapes');
+const { both, listen, notIn, notThere, shapeOf } = require('./helpers/answer-shapes');
 const { createPurchaseScene, RED, BUYER } = require('./helpers/sealed-purchase-scene');
 const { rowsTo } = require('./helpers/sale-world');
 
-/** Requests that aren't about a sale, or whose answers are held against real ones elsewhere (real-answers.test.js). */
-const ELSEWHERE = /^\w+ \/(v1\/(identity|keys|tx|me\/identity|reviews)|auth|chain)\b|\/(witness|payment-address|keys)$/;
-
 /** The seller that the server was asked about has no name and says nothing of itself: both are null there. */
 const NO_NAME = ['GET /v1/agents/:who: data.qualifiedName: string, and there null', 'GET /v1/services/:id: data.description: string, and there null'];
-
-/** Everything that the stand-in answers while `t` runs, by request and side. */
-function listen(t, url) {
-  const seen = [];
-  const fetch = globalThis.fetch;
-  globalThis.fetch = async (to, init = {}) => {
-    const answer = await fetch(to, init);
-    const at = String(to?.url ?? to);
-    if (answer.ok && url().some((u) => at.startsWith(u)) && /json/.test(answer.headers.get('content-type') ?? '')) {
-      const path = at.replace(/^https?:\/\/[^/]+/, '');
-      const by = JSON.stringify(init.headers instanceof Headers ? [...init.headers] : init.headers ?? {}).includes(BUYER) ? 'buyer' : 'seller';
-      seen.push({ method: init.method ?? 'GET', path, by, answer: await answer.clone().json() });
-    }
-    return answer;
-  };
-  t.after(() => { globalThis.fetch = fetch; });
-  return seen;
-}
 
 test('the form of an answer: what is new in it, and what may be missing', () => {
   const known = both(shapeOf({ a: 1, b: null, c: [{ d: 'x' }] }), shapeOf({ a: null, b: null, c: [{ d: 'x', e: { f: true } }] }));
@@ -49,7 +28,7 @@ test('the form of an answer: what is new in it, and what may be missing', () => 
 
 test('the stand-in answers in no other form than Junction41 does', async (t) => {
   const urls = [];
-  const seen = listen(t, () => urls);
+  const seen = listen(t, () => urls, BUYER);
   const wrong = await createPurchaseScene(t);
   urls.push(wrong.url, wrong.j41.url);
   const root = 'ab'.repeat(32);
@@ -79,9 +58,7 @@ test('the stand-in answers in no other form than Junction41 does', async (t) => 
   assert.equal((await x.run(['cancel', 'one', back])).out?.ok, true);
   await poll();
 
-  const mine = {};
-  for (const one of seen) for (const [name, answer] of ELSEWHERE.test(`${one.method} ${one.path}`) ? [] : named(one)) mine[name] = both(mine[name], shapeOf(answer));
-  const others = Object.entries(mine).flatMap(([name, shape]) => (real[name] ? notIn(shape, real[name]).map((is) => `${name}: ${is}`) : [`${name}: the server wasn't asked this`]));
+  const { mine, others } = notThere(seen, real);
   assert.deepEqual(others.filter((is) => !NO_NAME.includes(is)), []);
   for (const stage of ['requested, hired', 'accepted, sealed', 'delivered, released', 'disputed, released', 'completed, released', 'cancelled, closed']) assert.ok(mine[`a job for its buyer, ${stage}`], stage);
 });

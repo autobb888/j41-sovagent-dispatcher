@@ -22,8 +22,7 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
       if (!['delivered', 'in_progress'].includes(job.status)) throw new No(409, 'INVALID_STATUS');
       isFresh(b.timestamp);
       await isBy(who, `J41-COMPLETE|Job:${job.ref}|Ts:${b.timestamp}|I confirm the work has been delivered satisfactorily.`, b.signature);
-      job.status = 'completed';
-      if (job.sale) job.reviewWindowExpiresAt = null;
+      Object.assign(job, { status: 'completed', deliveredAt: job.deliveredAt ?? new Date().toISOString(), reviewWindowExpiresAt: null });
     },
     async dispute(job, who, b) {
       if (b.v !== 2) throw new No(400, 'VALIDATION_ERROR');
@@ -71,7 +70,7 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
       if (rest === '/payment-combined') {
         if (who !== job.buyer) throw new No(403, 'FORBIDDEN');
         if (!job.accepted) throw new No(409, 'ACCEPT_PENDING');
-        Object.assign(job, { paid: true, txid: body.txid, status: job.status === 'accepted' ? 'in_progress' : job.status });
+        Object.assign(job, { paid: true, txid: body.txid, feeTxid: body.txid, status: job.status === 'accepted' ? 'in_progress' : job.status });
         return [200, { data: view(job, true) }];
       }
       const [, rowId] = /^\/extensions\/([0-9a-f-]{36})\/payment$/.exec(rest) ?? [];
