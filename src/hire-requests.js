@@ -42,50 +42,37 @@ function createRequests(agentDir) {
   };
 }
 
-/** Junction41 took nothing, and won't. */
-const isRefused = (e) => { const status = Number(e?.statusCode); return status >= 400 && status < 500 && ![401, 408, 429].includes(status); };
-
 /**
- * An order that Junction41 can read, of a computer or a model, made once for each number. A sealed one has its own way (sealed-hires/buyer-order.js): its bytes are
- * the same each time, and Junction41 knows them again.
+ * The hire that Junction41 can read and that was ordered with this number by the version before, when such were made. They go on to their end, and no new one is made. A sealed one has
+ * its own way (sealed-hires/buyer-order.js): its bytes are the same each time, and Junction41 knows them again.
  *
- * Here it doesn't, so before the first try it is written down which jobs this buyer had. After a program that ended in between, a new
- * job with just these terms is the one that was made.
+ * Here it doesn't, so that version wrote down which jobs this buyer had before its first try: a new job with just these terms is the one that was made. If there is none, this gives
+ * null, and the number is free.
  * @param {object} requests - createRequests
  * @param {object} o
  * @param {string} o.id
  * @param {{sellerVerusId: string, serviceId: string, amount: number, currency: string, description: string}} o.wish
  * @param {() => Promise<object[]>} o.mine - the newest jobs of this buyer
  * @param {(jobId: string) => Promise<object>} o.getJob
- * @param {(() => Promise<object>)|null} o.create - null: it only looks for the one that was ordered. If there is none it gives null, and the number is free
- * @param {(jobId: string|null) => void} [o.onKnown] - an earlier run ordered with this number: the job, or null where it ended before it knew
- * @returns {Promise<{job: object, isAgain: boolean}>}
+ * @param {(jobId: string|null) => void} [o.onKnown] - the job, or null where that run ended before it knew
+ * @returns {Promise<{job: object, isAgain: true}|null>}
  */
-async function orderOnce(requests, { id, wish, mine, getJob, create, onKnown = () => {} }) {
-  const order = createHash('sha256').update(JSON.stringify(wish)).digest('hex'); // its text isn't kept here
+async function orderedBefore(requests, { id, wish, mine, getJob, onKnown = () => {} }) {
+  // Where the buyer's account asked for Junction41's SovGuard, that was in the order without being typed.
+  const orders = [wish, { ...wish, sovguardEnabled: true }].map((its) => createHash('sha256').update(JSON.stringify(its)).digest('hex'));
   return requests.hold(id, async () => {
     const doc = requests.read(id);
-    if (doc && doc.order !== order) throw no('REQUEST_ID_USED', 'This --request-id was used for another order. Nothing was ordered.');
-    if (doc?.jobId) onKnown(doc.jobId);
-    if (doc?.jobId) return { job: await getJob(doc.jobId), isAgain: true };
-    if (doc) onKnown(null);
-    const jobs = await mine();
+    if (!doc) return null;
+    if (!orders.includes(doc.order)) throw no('REQUEST_ID_USED', 'This --request-id was used for another order. Nothing was ordered.');
+    onKnown(doc.jobId ?? null);
+    if (doc.jobId) return { job: await getJob(doc.jobId), isAgain: true };
     const isIt = (j) => !doc.before.includes(j.id) && j.sellerVerusId === wish.sellerVerusId && Number(j.amount) === wish.amount && j.currency === wish.currency
       && (j.serviceId ?? null) === wish.serviceId && (j.description ?? wish.description) === wish.description;
-    const made = doc && jobs.find(isIt);
-    if (!made && !create) {
-      if (doc) requests.remove(id);
-      return null;
-    }
-    if (!doc) requests.write(id, { order, before: jobs.map((j) => j.id) });
-    let job = made;
-    try { job ??= await create(); } catch (e) {
-      if (isRefused(e)) requests.remove(id);
-      throw e;
-    }
-    requests.write(id, { order, jobId: job.id });
-    return { job: made ? await getJob(job.id) : job, isAgain: Boolean(made) };
+    const made = (await mine()).find(isIt);
+    if (!made) { requests.remove(id); return null; }
+    requests.write(id, { order: doc.order, jobId: made.id });
+    return { job: await getJob(made.id), isAgain: true };
   });
 }
 
-module.exports = { createRequests, orderOnce };
+module.exports = { createRequests, orderedBefore };

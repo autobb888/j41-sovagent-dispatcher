@@ -4,17 +4,17 @@
  * asked, and what is printed, comes from outside.
  */
 const path = require('node:path');
-const { accountWord } = require('../account-word');
+const { orderKindOf } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { planHirePayment, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
 const { sellerPicks, takenByNow } = require('../seller-picks');
 const { payJobOnce, resumeJobPayment } = require('../hire-payment');
 const { whyBlocked: whyOlderBlocks } = require('../older-payments');
 const { isSameRunner, whoIsIt } = require('../hosting/who-runs');
 const { HireError } = require('../sealed-hires/errors');
-const { ownChain, payeeOf, keepSeller, shownIdentity } = require('../seller-address');
-const { createRequests, orderOnce } = require('../hire-requests');
+const { payeeOf, keepSeller, shownIdentity } = require('../seller-address');
+const { createRequests, orderedBefore } = require('../hire-requests');
 const { spellAnswers } = require('../job-id');
-const { changeLines, changesOf, factsFor, nameOnChain, offerChanged } = require('../order-facts');
+const { changeLines, changesOf, nameOnChain, offerChanged } = require('../order-facts');
 const { saidOf } = require('../own-fault');
 const { permitFor } = require('../signer/permits');
 const { gateExternalSend } = require('../spend-policy');
@@ -24,7 +24,7 @@ const { untrusted } = require('../untrusted');
 const { runByWith, runnerLines } = require('../warning-mark');
 const { readersLine } = require('../who-can-read');
 const { LATER_CODES, end, isEnd, ending, isUnwatched } = require('./ending');
-const { withFee, sumOf, whyOver, withItsFee } = require('./max-total');
+const { coins, sats, withFee, sumOf, whyOver, withItsFee } = require('./max-total');
 const { payDataOrder } = require('./pay-run');
 
 /** So long it waits for the seller of a sealed hire before it pays. */
@@ -158,9 +158,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       await isThisKind(its ? nameOnChain(its) ?? null : null);
     }
     // What the listing asks in the currency of this hire. Its `price` is only the first of its prices. (Data has its own way.)
-    const { listingPriceIn, noPriceText } = require('../listing-price');
+    const { leastOf, listingPriceIn, noPriceText, sameCurrency } = require('../listing-price');
+    const kind = orderKindOf(serviceType || 'agent');
+    const isRented = kind === 'computer' || kind === 'model';
     const asked = service && !datasetHire ? listingPriceIn(service, options.currency) : null;
-    const price = asked && asked.ok ? asked.price : (service ? service.price : null);
+    const price = asked && asked.ok ? (isRented ? leastOf(serviceType, asked.price, options.currency) : null) ?? asked.price : (service ? service.price : null);
     const gate = assertHireAllowed({
       sellerKind,
       serviceType,
@@ -188,6 +190,40 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         'Set J41_HEADLESS_MAINNET_PAY=1 to authorise headless mainnet payment.');
     }
 
+    // Whether this wallet can pay now is known before anything is ordered. Else there would be an order that stays unpaid.
+    const needFreeWallet = async (more) => {
+      let pending = options.force ? null : await tools.resolveWalletPending(agent.client, buyerAgentId, tools.loadWalletPending(buyerAgentId));
+      if (options.wait && !options.force) {
+        const deadline = now() + 180000;
+        while (now() < deadline) {
+          const p = planHirePayment({ pending, now: now(), force: false });
+          if (p.ok) break;
+          await sleep(process.env.NODE_ENV === 'test' ? 0 : LOOK_AGAIN_MS);
+          pending = await tools.resolveWalletPending(agent.client, buyerAgentId, tools.loadWalletPending(buyerAgentId));
+        }
+      }
+      const pendingPlan = planHirePayment({
+        pending: tools.loadWalletPending(buyerAgentId),
+        now: now(),
+        force: !!options.force,
+      });
+      if (!pendingPlan.ok) fail(pendingPlan.code, pendingPlan.reason, more);
+      // What an older version left there stops every payment while it can't be read. Better known before a job is made than after.
+      const blocked = whyOlderBlocks([agentDir, path.join(dir, 'pay-jobs')]);
+      if (blocked) fail(blocked.code, `${blocked.message} No job was made.`, more);
+    };
+    /** The same of everything that can be known of this payment: the wallet, the limits, and whether there is enough in it. */
+    const canPay = async ({ amount: price, currency, who }) => {
+      if (!sameCurrency(currency, tools.coin)) fail('PAY_CURRENCY', `This is priced in ${untrusted(currency, 40)}, and this program only pays in ${tools.coin}. Nothing was ordered.`);
+      await needFreeWallet();
+      if (isUnwatched(options)) { // what the limits refuse, too: a program that hears "again later" would order again each time
+        const g = gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount: Number(price), jobPrice: Number(price), kind: 'payment', isOnlyAsked: true });
+        if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
+      }
+      const few = await tools.walletStamps(buyerAgentId, agent.client).tooLittle?.(Number(withFee(price)));
+      if (few) fail('PAY_FAILED', `${few} Nothing was ordered.`);
+    };
+
     const opensHere = options.pay && datasetPlan;
     if (options.out != null && !opensHere) fail('OUT_NOT_USED', '--out is for data that is bought and paid for with one command: pass --pay too. This run ordered nothing.');
     if (options.out != null) {
@@ -203,7 +239,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (options.description) notes.push('An order for data has no words of its own, so --description isn\'t sent. Write to the seller with: j41-dispatcher job-chat');
       const { ok, code, message, ...more } = await buyData({
         client: agent.client, sealed: tools.sealedBuyerOf(buyerAgentId, agent).buyer, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
-        amount: options.amount, currency: options.currency, maxTotal: options.maxTotal, terms: options.terms, say,
+        amount: options.amount, currency: options.currency, maxTotal: options.maxTotal, terms: options.terms, say, canPay: options.pay ? (price) => canPay({ ...price, who: typed.who }) : null,
         confirm: options.yes ? null : async (amountText) => { agreed = await confirmed({ amountText, pay: !!options.pay }); return agreed; },
       });
       if (!ok) fail(code, message, more);
@@ -214,94 +250,66 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       say(`${['NOT_ORDERED', 'PAYMENT_MISSING'].includes(code) ? '' : '✅ '}${message}`);
       return { ok, code, message, ...more };
     }
+    // A computer costs the price of its time, and the calls of a model at least what the listing asks, so nobody has to type that.
+    if (isRented && (options.amount == null || options.amount === '') && Number(price) > 0) options.amount = coins(sats(price));
     const amount = Number(options.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
       fail('BAD_AMOUNT', '--amount must be a positive number');
     }
 
     if (service && !wasOrdered) {
-      const { assertPaysListing, serviceAmountCeiling, listingMarkup } = require('../listing-price');
+      const { assertPaysListing } = require('../listing-price');
       const listed = assertPaysListing({
         serviceType: serviceType || service.serviceType || service.service_type,
         amount: options.amount,
         listedPrice: price,
       });
       if (!listed.ok) fail(listed.code, listed.message);
-      const sessionType = serviceType || service.serviceType || service.service_type;
-      if (sessionType === 'api-endpoint' || sellerKind === 'model') {
-        const cap = serviceAmountCeiling(price, listingMarkup(service));
-        if (cap && amount > cap.ceiling) {
-          fail('AMOUNT_EXCEEDS_SERVICE_PRICE',
-            `Amount ${amount} is above the session ceiling ${cap.ceiling}. One extension cannot buy more than that. A bigger window is another extension while the job is open.`);
-        }
-        if (!cap) {
-          say('  Ceiling: the listing has no markup, so the API checks the 10x cap when this hire is posted.');
-        }
-      }
     }
+    if (!sameCurrency(options.currency, tools.coin)) fail('CURRENCY_NOT_ACCEPTED', `A hire is paid in ${tools.coin}, and nothing else. Nothing was ordered.`);
     const over = whyOver(withFee(amount), options.maxTotal, options.currency);
     if (over) fail(over.code, `${over.message} This run ordered nothing.`, { total: over.total });
-    const description = options.description || (service && service.description) || `Hire via dispatcher (${buyerAgentId})`;
+    const description = options.description || (isRented ? '' : (service && service.description) || `Hire via dispatcher (${buyerAgentId})`);
     say(`\n  Buyer:  ${keys.identity} (${buyerAgentId})`);
     say(`  Seller: ${typed.ok ? shownIdentity(typed) : `${untrusted(listing.qualifiedName || listing.name || seller, 80)} (${untrusted(listed, 60)})`}  kind=${sellerKind || 'agent'}`);
     if (!typed.ok) say('  Who that is couldn\'t be checked with a Verus node now. That is done before the job is paid.');
-    if (service) say(`  Service: ${untrusted(service.id, 60)}  type=${untrusted(serviceType || 'agent', 40)}  listed=${untrusted(price, 40)} ${untrusted(asked ? options.currency : service.currency, 60)}`);
+    if (service) say(`  Service: ${untrusted(service.id, 60)}  type=${untrusted(serviceType || 'agent', 40)}  listed=${untrusted(asked?.ok ? asked.price : price, 40)} ${untrusted(asked ? options.currency : service.currency, 60)}`);
     const sellerVerusId = typed.ok ? typed.who : listed || seller;
-    // An order that Junction41 can read: of a computer or a model, or work from before every hire was sealed. Who is paid for one that somebody runs, the
-    // buyer's own node said, and the order names them.
-    const wish = { sellerVerusId, description, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}), ...(runBy ? { paymentAddress: runBy.owner } : {}) };
-    const orderReadable = (create) => orderOnce(requests, {
-      id: options.requestId, wish, create, getJob: (id) => agent.client.getJob(id), onKnown: (id) => knownOrder(at, id),
-      mine: async () => (await agent.client.request('GET', '/v1/me/jobs?role=buyer&limit=100'))?.data ?? [],
-    });
-    // The work of a sovagent is hired sealed, or not at all. Only what was ordered readable before goes on to its end.
-    const isWork = (sellerKind || 'agent') === 'agent' && (serviceType || 'agent') === 'agent';
+    // Everything is hired sealed, or not at all. Only what was ordered readable with this --request-id before goes on to its end. Who is paid for one that somebody runs, the
+    // buyer's own node said, and that order names them.
     const begun = options.requestId === undefined ? null : requests.read(options.requestId);
-    let isReadableAgain = Boolean(begun?.jobId); // it was ordered already
-    if (isWork && begun?.order && !begun.jobId) {
-      isReadableAgain = Boolean(await orderReadable(null));
-      if (!isReadableAgain) otherOrder(at); // it never got there, so nothing is ordered now
-    }
-    if (!isWork && !isReadableAgain) await isThisKind(nameOnChain(service));
+    const ordered = begun?.order ? await orderedBefore(requests, {
+      id: options.requestId, getJob: (id) => agent.client.getJob(id), onKnown: (id) => knownOrder(at, id), mine: async () => (await agent.client.request('GET', '/v1/me/jobs?role=buyer&limit=100'))?.data ?? [],
+      wish: { sellerVerusId, description: description || (service && service.description) || `Hire via dispatcher (${buyerAgentId})`, amount, currency: options.currency, serviceId: options.service, ...(options.sovguard ? { sovguardEnabled: true } : {}), ...(runBy ? { paymentAddress: runBy.owner } : {}) },
+    }) : null;
+    if (begun?.order && !ordered) otherOrder(at); // it never got there, so nothing is ordered now
+    const isReadableAgain = Boolean(ordered);
     let sealedBuyer = null;
     let sealedPlan = null;
     const planSealed = (id) => sealedBuyer.buyer.plan({
-      ...(id === undefined ? {} : { requestId: id }), ...(options.isForHelper && { isForHelper: true }), seller: typed.who, service: nameOnChain(service), amount: String(options.amount), currency: options.currency, text: description,
+      ...(id === undefined ? {} : { requestId: id }), ...(options.isForHelper && { isForHelper: true }), kind, seller: typed.who, service: nameOnChain(service), amount: String(options.amount), currency: options.currency, text: description,
     });
-    if (isWork && !isReadableAgain) {
+    if (!isReadableAgain) {
       if (isOldReadable) throw offerChanged([]);
       if (options.sovguard) {
-        fail('SOVGUARD_NOT_HERE', 'Work is always hired sealed, and there --sovguard does nothing. Say who checks what comes in to you with '
+        fail('SOVGUARD_NOT_HERE', 'Every hire is sealed, and there --sovguard does nothing. Say who checks what comes in to you with '
           + '`j41-dispatcher sovguard <address> --key <key> --buying`, and leave --sovguard out. Nothing was ordered.');
       }
-      if (!tools.sealedAreOn()) fail('NOT_SEALED', 'Work is only hired sealed, and sealed hires aren\'t there on this network yet. Nothing was ordered.');
+      if (!tools.sealedAreOn()) fail('NOT_SEALED', 'Every hire is sealed, and sealed hires aren\'t there on this network yet. Nothing was ordered.');
       if (!typed.ok) notSettled();
       sealedBuyer = tools.sealedBuyerOf(buyerAgentId, agent);
       sealedPlan = await planSealed(options.requestId);
       if (!sealedPlan.isSealed) throw new HireError('NOT_SEALED');
     }
-    // What isn't work keeps to the word of the account too, and that is known before anybody agrees and before money moves. A computer is ordered with
-    // Junction41's SovGuard where the account asks for it (the SDK's createJob).
-    if (!isWork && !isReadableAgain && !options.sovguard) {
-      const word = await accountWord({ iAddress: keys.iAddress, network: keys.key.network, client: agent.client, node: ownChain() });
-      if (word === 'unreadable') throw new HireError('ACCOUNT_SOVGUARD_UNREADABLE');
-      if (word === 'junction41') wish.sovguardEnabled = true; // the SDK asks Junction41 alone, which can be a block behind the node
-    }
     const isSealed = Boolean(sealedPlan);
     const waits = sealedPlan?.isListedOnly ? { sovguardWaiting: true } : {}; // their listing says yes for what they sell, and nobody checks what they buy: a person reads it below
     if (isSealed) tools.note({ sealed: true, sovguard: sealedPlan.sovguard, ...waits });
-    if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
+    if (sealedPlan) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { kind: serviceType, runBy })) say(line);
     else say(`  ${readersLine({ kind: serviceType || sellerKind, runBy })}`);
     // That line names whoever runs it and its owner, so what is noted about them comes next.
     const by = runBy && runByWith(runBy, await tools.warnings.of([runBy.host, runBy.owner]));
     for (const line of runnerLines(by)) say(`  ${line}`);
-    /** The listing as it is ordered now. Null: it was ordered before, or it goes in the form that doesn't name it. */
-    const readListing = async () => {
-      if (isSealed) return sealedPlan.listing ?? null;
-      if (isReadableAgain || !options.service) return null;
-      return factsFor(agent.client, service, sellerVerusId);
-    };
-    let named = await readListing();
+    let named = sealedPlan?.listing ?? null; // the listing as it is ordered now. Null: it was ordered before
     if (named && options.listing && named.termsHash !== options.listing.termsHash) throw offerChanged(changesOf(options.listing.value, named.value));
     const wasNamed = isReadableAgain || sealedPlan?.isAgain; // it was ordered already, on the terms of then
     // A program agreed to an offer that said who runs it, or that nobody does.
@@ -328,42 +336,14 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     else await sayTerms();
     say(`  Amount: ${amount} ${options.currency}`);
     // With this --request-id there is a hire already: it isn't ordered again, and what is left is its payment. That is asked about once it is looked at.
-    const orderedBefore = (isReadableAgain ? requests.read(options.requestId).jobId : sealedPlan?.isAgain && sealedPlan.jobId) || null;
-    if (orderedBefore) say(`  Order:  ${orderedBefore}, made with this --request-id before. Nothing is ordered again.`);
+    const jobBefore = (isReadableAgain ? ordered.job.id : sealedPlan?.isAgain && sealedPlan.jobId) || null;
+    if (jobBefore) say(`  Order:  ${jobBefore}, made with this --request-id before. Nothing is ordered again.`);
     else say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
     say('');
 
-    // Gate spend BEFORE createJob. 2.37.2 ran planHirePayment after mint, so
-    // PAY_PENDING left unpaid marketplace rows (tester fb6c7f62-…).
-    const needFreeWallet = async (more) => {
-      let pending = options.force ? null : await tools.resolveWalletPending(agent.client, buyerAgentId, tools.loadWalletPending(buyerAgentId));
-      if (options.wait && !options.force) {
-        const deadline = now() + 180000;
-        while (now() < deadline) {
-          const p = planHirePayment({ pending, now: now(), force: false });
-          if (p.ok) break;
-          await sleep(process.env.NODE_ENV === 'test' ? 0 : LOOK_AGAIN_MS);
-          pending = await tools.resolveWalletPending(agent.client, buyerAgentId, tools.loadWalletPending(buyerAgentId));
-        }
-      }
-      const pendingPlan = planHirePayment({
-        pending: tools.loadWalletPending(buyerAgentId),
-        now: now(),
-        force: !!options.force,
-      });
-      if (!pendingPlan.ok) fail(pendingPlan.code, pendingPlan.reason, more);
-      // What an older version left there stops every payment while it can't be read. Better known before a job is made than after.
-      const blocked = whyOlderBlocks([agentDir, path.join(dir, 'pay-jobs')]);
-      if (blocked) fail(blocked.code, `${blocked.message} No job was made.`, more);
-    };
     // One that was ordered with this --request-id before may be paid by now, with the very payment that the wallet waits for. That is looked at first.
     if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) {
-      await needFreeWallet();
-      if (isUnwatched(options)) { // what the limits refuse, too: a program that hears "again later" would order again each time
-        const who = runBy?.owner || typed.who || listed;
-        const g = gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount, jobPrice: amount, kind: 'payment', isOnlyAsked: true });
-        if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
-      }
+      await canPay({ amount: options.amount, currency: options.currency, who: runBy?.owner || typed.who || listed });
     }
 
     let isAgreed = !!options.yes; // to the order, and with --pay to its payment
@@ -373,7 +353,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       isAgreed = await confirmed({ amountText: String(options.amount), pay: !!options.pay, to });
       if (!isAgreed) end({ ok: false, code: 'CANCELLED', message: 'Cancelled.' });
     };
-    if (!orderedBefore) await agree();
+    if (!jobBefore) await agree();
     if (options.pay && !sealedPlan?.isAgain && !isReadableAgain) { // the first money of a VerusID that only buys comes over before anything is ordered
       const least = Number(withFee(options.amount));
       const later = await tools.walletStamps(buyerAgentId, agent.client, { say }).bring?.(least)
@@ -381,41 +361,29 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (later) fail(later.code, `${later.message} Nothing was ordered.`, { retryable: true });
     }
 
-    noteOrder(agent.client, at, { buyer: keys.iAddress });
+    noteOrder(agent.client, at);
     if (sealedPlan?.isAgain) knownOrder(at, sealedPlan.jobId);
     let job;
     let isAgain = false;
     let sealedHire = null;
     const order = async () => {
-      if (isSealed) {
-        ({ hire: sealedHire, job, isAgain = false } = await sealedPlan.order());
-      } else {
-        const create = () => agent.createJob({ ...wish, ...(named ? { termsHash: named.termsHash } : {}) });
-        if (options.requestId === undefined) job = await create();
-        else ({ job, isAgain } = await orderReadable(create));
-      }
+      if (isSealed) ({ hire: sealedHire, job, isAgain = false } = await sealedPlan.order());
+      else ({ job, isAgain } = ordered);
     };
     try { await order(); } catch (e) {
       if (e.code !== 'OFFER_CHANGED' || !named) throw e;
       // It was changed while it was read here: what is different is shown, and it is asked again, once.
       const before = named;
-      if (isSealed) {
-        const anew = await planSealed(sealedPlan.requestId);
-        if (!anew.isSealed) throw e;
-        sealedPlan = anew;
-      } else service = await agent.client.getService(options.service);
-      named = await readListing();
+      const anew = await planSealed(sealedPlan.requestId); // it is held against the price of the chain by itself
+      if (!anew.isSealed) throw e;
+      sealedPlan = anew;
+      named = anew.listing ?? null;
       const changes = changesOf(before.value, named?.value);
       if (options.yes || options.terms !== undefined) throw offerChanged(changes);
       say('  The listing has changed just now, and nothing was ordered. What is different:');
       for (const line of changeLines(changes)) say(`    ${line}`);
       await sayTerms();
-      if (isSealed) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
-      else { // a sealed order is held against the price of the chain by itself
-        const its = listingPriceIn(service, options.currency);
-        const fits = its.ok ? require('../listing-price').assertPaysListing({ serviceType, amount: options.amount, listedPrice: its.price }) : { code: 'CURRENCY_NOT_ACCEPTED', message: `${noPriceText(its.why, options.currency)}.` };
-        if (!fits.ok) fail(fits.code, `${fits.message} Nothing was ordered.`);
-      }
+      for (const line of sealedBuyer.commands.orderLines(sealedPlan, { kind: serviceType, runBy })) say(line);
       await agree();
       await order();
     }

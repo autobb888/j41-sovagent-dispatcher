@@ -38,6 +38,7 @@ const { SEAL_NETWORK, readHire, jobHashOf } = require('./dataset-sale-seller');
 const { makeFolder, replace } = require('./disk-files');
 const { holdFile } = require('./file-lock');
 const { printableText } = require('./hire');
+const { isEnd } = require('./buy/ending');
 const { whyOver, withFee } = require('./buy/max-total');
 const { PAGE, MAX_PAGES, readPages } = require('./job-pages');
 const { changeLines, changesOf, isOther, nameOnChain, offerChanged } = require('./order-facts');
@@ -475,6 +476,7 @@ async function order(o) {
         for (const line of changeLines(changes)) o.say(`    ${line}`);
       }
       offer = next;
+      await o.canPay?.(offer.price);
       for (const line of wordsFor(offer)) o.say(`  ${line}`);
       for (const line of offer.before.lines) o.say(line);
       if (o.confirm) {
@@ -613,6 +615,7 @@ function factsOf(state) {
  * @param {string} [o.terms] - the fingerprint of the listing's terms that the buyer named: on other ones nothing is ordered
  * @param {(line: string) => void} o.say
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there
+ * @param {((price: object) => Promise<void>)|null} [o.canPay] - where it is paid right after: ends the run where that can't be done now, before anybody is asked and before it is ordered
  * @param {string} [o.purchase] - the number of a purchase of the local door
  * @param {boolean} [o.isOnce] - waits for nobody: where the seller hasn't answered yet, it ends with ORDER_WAITS
  * @param {boolean} [o.isOnlyFound] - orders nothing: only an order that may have gone out is looked for
@@ -657,6 +660,7 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
     });
     return end({ ...ended, ...factsOf(o.state), ...(o.before && { terms: o.before.terms }) });
   } catch (e) {
+    if (isEnd(e)) return end({ ...e.answer, ...factsOf(o.state) });
     const { code, message, more } = inWords(e, o.buyerId, o.state);
     return end({ ok: false, code, message, ...([401, 429].includes(e.statusCode) && { retryable: true }), ...factsOf(o.state), ...more });
   }

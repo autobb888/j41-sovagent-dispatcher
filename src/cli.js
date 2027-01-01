@@ -3710,11 +3710,23 @@ async function openBuyer(buyerAgentId, fail) {
 }
 const loadBuyerSession = (buyerAgentId, options) => openBuyer(buyerAgentId, (code, message) => buyerCliFail(options, code, message));
 
+/** The same for a program: { ok, grant } with an address that answers now, or { ok: false, code, message }. Nobody is asked, and nothing is printed. */
+async function modelKeyNow({ buyerAgentId, keys, agent, seller }) {
+  const refused = (code, message) => { throw Object.assign(new Error(message), { code, isRefused: true }); };
+  try {
+    const { grant, listing } = await modelKeyOf({ buyerAgentId, keys, agent, seller, fail: refused });
+    return await require('./buyer-access').reachableGrant({ grant, listing, agentsDir: AGENTS_DIR, buyerId: buyerAgentId, seller });
+  } catch (e) {
+    if (e.isRefused) return { ok: false, code: e.code, message: e.message };
+    throw e;
+  }
+}
+
 /** This computer for src/buy: its folders, its keys, its sessions, and what it knows of its own payments. */
 const buyTools = () => ({
   dir: DISPATCHER_DIR, agentsDir: AGENTS_DIR, isMainnet: IS_MAINNET, network: J41_NETWORK, coin: NATIVE_COIN,
   unlock: ensureKeystoreUnlockedIfEncrypted, ensureDirs, loadAgentKeys, sessionOf, openBuyer, note: inEveryBuyerJson,
-  sealedAreOn, sealedBuyerOf, sealedBuy, needKeys, orderOpenHere, isBoughtHere, keyCheckerFor, openDataOrder,
+  sealedAreOn, sealedBuyerOf, sealedBuy, needKeys, orderOpenHere, isBoughtHere, keyCheckerFor, openDataOrder, modelKeyOf: modelKeyNow,
   jobPaymentParts, loadWalletPending, resolveWalletPending, waitWalletPendingUnlink, chainHeightBy, walletStamps, payeeFor, ownNode, warnings: accountWarnings(), whyNotThisKind: (o) => require('./buy/kind-on-chain').whyNotThisKind(o),
   signedBy: (keys, agent, o) => newHireChecks(ownChain, () => agent.client, () => {}).signedBy(keys, o),
 });
@@ -24221,7 +24233,8 @@ const isBoughtHere = (buyerAgentId, jobId) => require('./data-purchase-files').r
 
 /**
  * An agent's wallet stamp, as payJobOnce (src/hire-payment.js) uses it. With `client`, a VerusID that only buys has `bring(sats)` too: it sees to it that so much, and the
- * chain's fee, lies where it pays from (buying/bring-over.js). `isOnce`: it doesn't wait for a block.
+ * chain's fee, lies where it pays from (buying/bring-over.js). `isOnce`: it doesn't wait for a block. `tooLittle(sats)`, with `client`: why this wallet can't pay so much, or null.
+ * It only looks, so it is asked before an order.
  */
 function walletStamps(agentId, client = null, { say, isOnce = false } = {}) {
   const buys = client && isBuyer(door.facts(agentId));
@@ -24232,6 +24245,7 @@ function walletStamps(agentId, client = null, { say, isOnce = false } = {}) {
         coin: NATIVE_COIN, network: J41_NETWORK, say, isOnce,
       }),
     }),
+    ...(client && { tooLittle: (sats) => require('./buying/bring-over').tooLittle({ keys: loadAgentKeys(agentId), client, need: sats + FEE_SATS, coin: NATIVE_COIN }) }),
     load: () => loadWalletPending(agentId),
     save: (rec) => saveWalletPending(agentId, rec),
     clear: () => fs.rmSync(walletPendingPath(agentId), { force: true }),

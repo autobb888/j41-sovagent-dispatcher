@@ -24,8 +24,8 @@ const WAIT_MS = 180_000;
 const EVERY_MS = 3000;
 
 /** What a buyer hears before they order. `runBy`: who runs the seller for its owner. */
-const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByAccount, isListedOnly }, { runBy } = {}) => [
-  `  ${readersLine({ isSealed, sovguard, runBy })}`,
+const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByAccount, isListedOnly }, { kind, runBy } = {}) => [
+  `  ${readersLine({ kind, isSealed, sovguard, runBy })}`,
   ...(isSealed ? [`  ${SHOWN_IN_DISPUTE}`] : []),
   ...(isSovguardOther ? ['  The seller\'s listing says something else about SovGuard than the key that they signed. The key counts.'] : []),
   ...(isFirstByAccount ? [`  ${accountLine}`] : []),

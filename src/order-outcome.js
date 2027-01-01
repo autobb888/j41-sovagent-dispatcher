@@ -1,14 +1,8 @@
 'use strict';
 /** What became of an order: `hire` that breaks off has to say whether there is a job. */
-const { hireRef } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { jobHashOf } = require('./hire-signature');
-const { datasetTermsHash } = require('./dataset-terms');
-const { mayHaveArrived } = require('./post-outcome');
 const { fateOf } = require('./sealed-hires/junction41');
 const { untrusted } = require('./untrusted');
 
-/** When it looks for an order that got no answer: Junction41 may still be at it. */
-const LOOKS_MS = [0, 2000, 4000];
 const MOST = 100;
 
 /** The newest orders of the identity that `client` is signed in as. */
@@ -18,41 +12,13 @@ async function newestOrders(client) {
 }
 
 /**
- * From now on `at.ordered` says what became of the order that goes out through this client: false, true (then with `at.jobId`) or
- * 'unknown'. If its answer gets lost, the job is looked for in the buyer's own list, by the hash of what was signed. Found
- * there, it is what the call returns.
+ * From now on `at.ordered` says what became of the order that goes out through this client: false, true (then with `at.jobId`) or 'unknown'. The same bytes again are the
+ * same order, so nobody has to look for one whose answer got lost.
  */
-function noteOrder(client, at, { buyer, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+function noteOrder(client, at) {
   at.ordered ??= false; // of an earlier run with this --request-id it may say more
-  async function find(jobHash) {
-    for (const ms of LOOKS_MS) {
-      await sleep(ms);
-      const orders = await newestOrders(client).catch(() => []);
-      const it = orders.find((o) => o.jobHash === jobHash);
-      if (it) return it.jobId;
-    }
-    return null;
-  }
-  const lookedFor = (create, hashOf) => async (order) => {
-    at.ordered = 'unknown';
-    try {
-      const job = await create(order);
-      Object.assign(at, { ordered: true, jobId: job.id });
-      return job;
-    } catch (e) {
-      if (!mayHaveArrived(e)) { at.ordered = false; throw e; }
-      const jobHash = hashOf(order);
-      const jobId = await find(jobHash);
-      if (!jobId) { at.jobHash = jobHash; throw e; }
-      Object.assign(at, { ordered: true, jobId });
-      return client.getJob(jobId);
-    }
-  };
-  client.createJob = lookedFor(client.createJob.bind(client), (order) => jobHashOf(buyer, order.sellerVerusId, { ...order, datasetTermsHash: order.datasetTerms && datasetTermsHash(order.datasetTerms) }));
-  if (client.createHireV1) client.createHireV1 = lookedFor(client.createHireV1.bind(client), (order) => hireRef(order.line));
-  const seal = client.createSealedHire?.bind(client);
-  if (!seal) return;
-  client.createSealedHire = async (order) => { // the same bytes again are the same order, so nobody has to look for it
+  const seal = client.createSealedHire.bind(client);
+  client.createSealedHire = async (order) => {
     at.ordered = 'unknown';
     try {
       const job = await seal(order);
@@ -93,7 +59,7 @@ function brokeOff(at, why, buyerId) {
   if (at.ordered === 'unknown') {
     if (at.requestId) return { code: 'HIRE_UNKNOWN', retryable: true, message: `Nobody here can tell now whether there is a job for this order (${reason}). This run paid nothing. Run the same command again, with this --request-id: it goes on with the job that is there, or makes it.` };
     const next = `j41-dispatcher inspect ${buyerId} --orders`;
-    return { code: 'HIRE_UNKNOWN', next, message: `Junction41 gave no answer to this order (${reason}), and the job isn't among your orders now. It may have been made all the same. Nothing was paid. Don't hire again before you have looked: ${next}` };
+    return { code: 'HIRE_UNKNOWN', next, message: `Junction41 gave no answer to this order (${reason}). It may have been made all the same. Nothing was paid. Don't hire again before you have looked: ${next}` };
   }
   if (at.ordered === false) return { code: 'HIRE_NOT_MADE', message: `${reason}. No job was made.` };
   return { code: 'HIRE_FAILED', message: reason }; // data from a catalog: see dataset-sale-buyer.js

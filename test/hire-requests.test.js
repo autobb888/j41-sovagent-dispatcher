@@ -1,74 +1,79 @@
 'use strict';
-/** `--request-id` of a hire that Junction41 can read: the same command again makes no second one, wherever the first one ended. And the texts of a command that come from a file. */
+/** `--request-id` of a hire from before every hire was sealed: the same command again finds it, wherever the first one ended. And the texts of a command that come from a file. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createRequests, orderOnce } = require('../src/hire-requests');
+const { createRequests, orderedBefore } = require('../src/hire-requests');
 const { textOption } = require('../src/text-option');
 
 const wish = { sellerVerusId: 'iSeller', serviceId: 'svc-1', amount: 2, currency: 'VRSCTEST', description: 'Translate this.' };
 const folder = (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'requests-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 
-/** Junction41 with the jobs of one buyer. `end`: this program ends once its order is there, before it hears of it. */
-function shop(dir) {
-  const s = { jobs: [{ ...wish, id: 'old', status: 'completed' }], made: 0, end: false, refuse: null };
-  s.order = (more = {}) => orderOnce(createRequests(dir), {
-    id: 'a-1', wish: { ...wish, ...more }, mine: async () => structuredClone(s.jobs), getJob: async (id) => structuredClone(s.jobs.find((j) => j.id === id)),
-    async create() {
-      if (s.refuse) throw s.refuse;
-      const job = { ...wish, ...more, id: `new-${++s.made}`, status: 'requested' };
-      s.jobs.push(job);
-      if (s.end) throw new Error('gone');
-      return job;
-    },
+/** What the version before wrote down of an order that Junction41 can read: a hash of it, and the job, or which jobs there were before. */
+const written = (order, more) => ({ order: createHash('sha256').update(JSON.stringify(order)).digest('hex'), ...more });
+
+/** Junction41 with the jobs of one buyer, and what stands here for the number a-1. */
+function shop(dir, doc) {
+  const requests = createRequests(dir);
+  const s = { jobs: [{ ...wish, id: 'old', status: 'completed' }, { ...wish, id: 'mine', status: 'accepted' }], known: [], asked: 0, requests };
+  s.find = (more = {}) => orderedBefore(requests, {
+    id: 'a-1', wish: { ...wish, ...more }, onKnown: (id) => s.known.push(id), getJob: async (id) => structuredClone(s.jobs.find((j) => j.id === id)),
+    mine: async () => { s.asked += 1; return structuredClone(s.jobs); },
   });
-  return s;
+  return requests.hold('a-1', () => doc && requests.write('a-1', doc)).then(() => s);
 }
 
-test('the same number again is the same hire, also when the first program ended before it heard of it', async (t) => {
-  const s = shop(folder(t));
-  const { job, isAgain } = await s.order();
-  assert.deepEqual([job.id, isAgain], ['new-1', false], 'an older hire with the same terms isn\'t taken for it');
-  s.jobs.find((j) => j.id === 'new-1').status = 'accepted';
-  const again = await s.order();
-  assert.deepEqual([again.job.id, again.job.status, again.isAgain, s.made], ['new-1', 'accepted', true, 1]);
-  await assert.rejects(s.order({ amount: 3 }), { code: 'REQUEST_ID_USED' });
+test('an order of the version before is found again by its number: by its job, or among the newest ones where that run ended before it heard of it', async (t) => {
+  const s = await shop(folder(t), written(wish, { jobId: 'mine' }));
+  const { job, isAgain } = await s.find();
+  assert.deepEqual([job.id, job.status, isAgain, s.known, s.asked], ['mine', 'accepted', true, ['mine'], 0]);
 
-  const gone = shop(folder(t));
-  gone.end = true;
-  await assert.rejects(gone.order(), /gone/);
-  gone.end = false;
-  const found = await gone.order();
-  assert.deepEqual([found.job.id, found.isAgain, gone.made], ['new-1', true, 1]);
-});
-
-test('what Junction41 refused is forgotten; what it may have taken isn\'t; and the order\'s text isn\'t kept', async (t) => {
   const dir = folder(t);
-  const s = shop(dir);
-  s.refuse = Object.assign(new Error('no'), { statusCode: 400 });
-  await assert.rejects(s.order());
-  s.refuse = null;
-  assert.equal((await s.order({ amount: 3 })).job.id, 'new-1', 'the number is free for another order');
-
-  const other = folder(t);
-  const s2 = shop(other);
-  for (const statusCode of [undefined, 500, 408, 429]) {
-    s2.refuse = Object.assign(new Error('no'), { statusCode });
-    await assert.rejects(s2.order());
-    await assert.rejects(s2.order({ amount: 3 }), { code: 'REQUEST_ID_USED' }, String(statusCode));
-  }
-  const files = fs.readdirSync(path.join(other, 'hire-requests')).filter((f) => f.endsWith('.json'));
-  assert.equal(files.length, 1);
-  assert.doesNotMatch(fs.readFileSync(path.join(other, 'hire-requests', files[0]), 'utf8'), /Translate/);
+  const gone = await shop(dir, written(wish, { before: ['old'] }));
+  const found = await gone.find();
+  assert.deepEqual([found.job.id, found.isAgain, gone.known, gone.asked], ['mine', true, [null], 1], 'an older hire with the same terms isn\'t taken for it');
+  assert.equal((await gone.find()).job.id, 'mine');
+  assert.equal(gone.asked, 1, 'from then on it is known');
 });
 
-test('two programs with the same number at once: one hire', async (t) => {
-  const s = shop(folder(t));
-  const both = await Promise.all([s.order(), s.order()]);
-  assert.deepEqual([both.map((b) => b.job.id), s.made], [['new-1', 'new-1'], 1]);
+test('another order with that number is refused, and nothing is forgotten for it', async (t) => {
+  const s = await shop(folder(t), written(wish, { jobId: 'mine' }));
+  for (const more of [{ amount: 3 }, { description: 'Something else.' }, { serviceId: 'svc-2' }]) await assert.rejects(s.find(more), { code: 'REQUEST_ID_USED' });
+  assert.equal((await s.find()).job.id, 'mine');
+});
+
+test('a buyer whose account asked for Junction41\'s SovGuard finds their order, too: that stood in it without being typed', async (t) => {
+  const s = await shop(folder(t), written({ ...wish, sovguardEnabled: true }, { before: ['old'] }));
+  assert.equal((await s.find()).job.id, 'mine');
+});
+
+test('a number that nothing was ordered with is free: none was written down, or the order never got there', async (t) => {
+  assert.equal(await (await shop(folder(t))).find(), null);
+  const s = await shop(folder(t), written(wish, { before: ['old', 'mine'] }));
+  assert.deepEqual([await s.find(), s.requests.read('a-1')], [null, null]);
+  for (const other of [{ amount: 3 }, { currency: 'BTC' }, { sellerVerusId: 'iOther' }, { serviceId: 'svc-2' }, { description: 'Something else.' }]) {
+    const x = await shop(folder(t), written(wish, { before: ['old'] }));
+    Object.assign(x.jobs[1], other);
+    assert.equal(await x.find(), null, `a job with ${JSON.stringify(other)} isn't that order`);
+  }
+});
+
+test('a file that can\'t be read is no free number', async (t) => {
+  const dir = folder(t);
+  const s = await shop(dir, written(wish, { jobId: 'mine' }));
+  const [file] = fs.readdirSync(path.join(dir, 'hire-requests')).filter((f) => f.endsWith('.json'));
+  fs.writeFileSync(path.join(dir, 'hire-requests', file), '{');
+  await assert.rejects(s.find(), { code: 'REQUESTS_DAMAGED' });
+});
+
+test('two programs with the same number at once find the same hire', async (t) => {
+  const s = await shop(folder(t), written(wish, { before: ['old'] }));
+  const both = await Promise.all([s.find(), s.find()]);
+  assert.deepEqual([both.map((b) => b.job.id), s.asked], [['mine', 'mine'], 1]);
 });
 
 test('a text from the command line, a file or standard input', (t) => {

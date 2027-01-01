@@ -15,9 +15,10 @@ const { declinedLine, jobAlreadyPaid } = require('../hire-pay');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
-const { createKindsThere } = require('./kinds');
-const { askedOf, satsOf } = require('./order-check');
+const { TYPES, createKindsThere } = require('./kinds');
+const { paysPrice, satsOf } = require('./order-check');
 const { takesNoneOfOurs } = require('./other-side');
+const { computerOrder } = require('./way-in');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
@@ -51,8 +52,13 @@ function checkShown(hire, job, { isToPay = false } = {}) {
  */
 function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned, sovguard, noteSeller, now = Date.now, kindsThere = createKindsThere({ now }), sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
   const seconds = () => Math.floor(now() / 1000);
-  /** `bounty`: the hash of the line of the bounty that this is the award of (award.js). `sale`: what is bought of data or a skill, `terms` and `record` of the SDK's readSale; it has no text of its own. */
-  const wishOf = ({ seller, service, amount, currency, deadline, text, bounty, sale }) => ({ seller, service, amount: hireAmount(amount), currency, deadline, ...(sale ? { sale: sale.terms } : { text }), ...(bounty && { bounty }) });
+  /**
+   * `bounty`: the hash of the line of the bounty that this is the award of (award.js). `sale`: what is bought of data or a skill, `terms` and `record` of the SDK's readSale; it has no text of
+   * its own. `kind`: 'computer' or 'model', where it isn't work.
+   */
+  const wishOf = ({ seller, service, amount, currency, deadline, text, bounty, sale, kind }) => ({
+    seller, service, ...(!sale && kind !== 'work' && { kind }), amount: hireAmount(amount), currency, deadline, ...(sale ? { sale: sale.terms } : { text }), ...(bounty && { bounty }),
+  });
 
   /** The order that was made with this number before, or null. */
   function noted(id) {
@@ -87,13 +93,16 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     };
   }
 
+  /** What is sealed as the order: the buyer's words, and with a computer the key that they come with. */
+  const textOf = ({ kind, text }) => (kind === 'computer' ? computerOrder(text) : { ...(kind && { kind }), text });
+
   async function make(id, wish, says, { listing, guard, entered, sale }) {
-    const saysForm = listing.form === 'offer' || Boolean(wish.bounty) || Boolean(sale) || await says.readsForm(); // an offer has no other order, nor has a bounty or a sale
+    const saysForm = listing.form === 'offer' || Boolean(wish.bounty || sale || wish.kind) || await says.readsForm(); // an offer has no other order, nor has a bounty or what isn't work
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
       sovguard.noteBought(entered);
-      const hire = await sealed.order({ ...(sale ? saleText(sale, { from: sealed.me.iAddress, to: wish.seller }) : { text: wish.text }), to: wish.seller, intakeKey: says.key, guard, line: {
+      const hire = await sealed.order({ ...(sale ? saleText(sale, { from: sealed.me.iAddress, to: wish.seller }) : textOf(wish)), to: wish.seller, intakeKey: says.key, guard, line: {
         service: wish.service, ...(saysForm && { form: listing.form }), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(satsOf(wish.amount))), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
         sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(), ...(wish.bounty && { bountyHash: wish.bounty }),
       } });
@@ -137,12 +146,12 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return { hire, job, requestId: id };
   }
 
-  /** What the seller says (seller-says.js), for an order of data or a skill and for the question what it costs. Throws where there can be none. */
-  async function sellerOfData(seller) {
-    const says = await sellerSays(seller, { kind: 'data' });
+  /** What the seller says (seller-says.js), for an order of this kind and for the question what data costs. Throws where there can be none. */
+  async function sellerOf(seller, kind) {
+    if (!(await kindsThere([TYPES[kind]], client()))(TYPES[kind])) throw new HireError('HIRE_KIND_NOT_YET'); // nothing that the seller does would help
+    const says = await sellerSays(seller, { kind });
     if (!says.isSealed) throw new HireError('NOT_SEALED');
     if (!await says.readsKind()) throw new HireError('SELLER_PROGRAM_TOO_OLD');
-    if (!(await kindsThere(['dataset'], client()))('dataset')) throw new HireError('HIRE_KIND_NOT_YET');
     return says;
   }
 
@@ -152,13 +161,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
   /**
    * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
    * `listing`, its text on the chain with the hash that is signed, and `order()`, which orders on those terms and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
-   * name on the chain, or the `id` of an offer; `deadline` in seconds or null. `sale`, in place of `text`: data or a skill (wishOf). `isForHelper`: it is for one of the hires that this dispatcher works on (src/helpers).
+   * name on the chain, or the `id` of an offer; `deadline` in seconds or null. `kind`: what is ordered (kinds.js), or `sale`, in place of `text`: data or a skill (wishOf). `isForHelper`: it is for one of the hires that this dispatcher works on (src/helpers).
    */
-  async function plan({ requestId = randomUUID(), isForHelper = false, ...o }) {
+  async function plan({ requestId = randomUUID(), isForHelper = false, kind = 'work', ...o }) {
     if (!requests.isId(requestId)) throw new HireError('HIRE_VALUE', { field: 'request-id' });
     let wish;
-    try { wish = wishOf({ deadline: null, ...o }); } catch { throw new HireError('HIRE_VALUE', { field: 'amount' }); }
-    const isReadable = Boolean(noted(requestId)?.order); // begun with this number, and `orderOnce` goes on with it: but not for a seller who takes sealed ones by now
+    try { wish = wishOf({ deadline: null, kind, ...o }); } catch { throw new HireError('HIRE_VALUE', { field: 'amount' }); }
+    const isReadable = Boolean(noted(requestId)?.order); // begun with this number, and `orderedBefore` goes on with it: but not for a seller who takes sealed ones by now
     const before = isReadable ? null : madeBefore(requestId, wish);
     if (before) {
       const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = before.facts();
@@ -168,7 +177,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
         async order() {
           try { return { ...await send(before, requestId), isAgain: true }; } catch (e) {
             if (e.code !== 'HIRE_ORDER_NOT_TAKEN' || e.why !== 'INVALID_TIMESTAMP') throw e;
-            const anew = await plan({ requestId, isForHelper, ...o }); // it never got there, and is too old by now
+            const anew = await plan({ requestId, isForHelper, kind, ...o }); // it never got there, and is too old by now
             if (anew.listing && anew.listing.termsHash !== before.facts().termsHash) throw new HireError('OFFER_CHANGED');
             return anew.order();
           }
@@ -177,7 +186,8 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     }
     const { sale } = o;
     if (sale && wish.amount !== hireAmount(saleAmount(sale.terms))) throw new HireError('HIRE_VALUE', { field: 'amount' });
-    const says = sale ? await sellerOfData(wish.seller) : await sellerSays(wish.seller);
+    const its = sale ? 'data' : kind;
+    const says = its === 'work' ? await sellerSays(wish.seller) : await sellerOf(wish.seller, its);
     if (!says.isSealed) return { isSealed: false, requestId };
     if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep({ isNew: true });
@@ -193,10 +203,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const listing = await says.listing(wish.service);
     if (guard.kind === 'j41' && takesNoneOfOurs(listing.entry)) throw new HireError('SELLER_TAKES_NO_SOVGUARD');
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
-    if (!sale) { // a dataset's price stands in the seller's catalog
-      const asked = askedOf(listing.entry, wish.currency);
-      if (!asked || satsOf(wish.amount) < asked) throw new HireError('SELLER_PRICE');
-    }
+    if (!paysPrice(its, listing, wish)) throw new HireError(its === 'computer' ? 'SELLER_PRICE_TIME' : 'SELLER_PRICE'); // a dataset's stands in the seller's catalog
     const makeIt = () => make(requestId, wish, says, { listing, guard, entered: entered?.kind ?? null, sale });
     return {
       isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
@@ -243,7 +250,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
         const job = await viewOf(hire);
         checkShown(hire, job, { isToPay: Boolean(partsOf(job).accept) }); // before the seller has taken it there is no address yet
         if (await look(hire, job)) return job;
-        if (job.declined) throw new HireError('SELLER_DECLINED', { sentence: `${declinedLine(job.declined)} Nothing is paid` });
+        if (job.declined) throw new HireError('SELLER_DECLINED', { sentence: `${declinedLine(job.declined)} ${job.payment?.txid ? 'You have paid for it, and the seller owes you that back' : 'Nothing is paid'}` });
         if (job.status !== 'requested') throw new HireError('ACCEPT_NEVER');
         no = new HireError('ACCEPT_PENDING', { laterMs: everyMs });
       } catch (e) {
@@ -273,7 +280,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire && send(hire, id);
   }
 
-  return { plan, payable, find, look, view, madeAs, again, sellerOfData, forget, number };
+  return { plan, payable, find, look, view, madeAs, again, sellerOf, forget, number };
 }
 
 module.exports = { createOrders, checkShown, coinsOf };

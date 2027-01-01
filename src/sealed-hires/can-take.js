@@ -5,9 +5,10 @@
  */
 const { READS_ORDERS } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { PASSWORD_ONLY } = require('../rental-job');
+const { TYPES } = require('./kinds');
 
-/** Of these kinds, by what the listing says that it is. */
-const KINDS = Object.freeze({ computer: 'gpu-rental', model: 'api-endpoint' });
+/** Of these kinds. */
+const KINDS = Object.freeze({ computer: TYPES.computer, model: TYPES.model });
 const WORDS = Object.freeze(Object.keys(KINDS).map((kind) => READS_ORDERS[kind]));
 
 const WHAT = { computer: 'its computer', model: 'its model', data: 'its data' };

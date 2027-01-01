@@ -1,5 +1,8 @@
 'use strict';
-/** A fake Junction41 that counts what is broadcast, and the real commands against it, each in its own process with a throwaway HOME. */
+/**
+ * A fake Junction41 that counts what is broadcast, and the real commands against it, each in its own process with a throwaway HOME. A hire that is there from the start (`s.job`) is one that
+ * Junction41 can read, from before every hire was sealed. What `hire` orders is sealed: then the seller's own program says yes to it (pay-shop.js), and `s.job` is that one.
+ */
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const os = require('node:os');
@@ -9,12 +12,16 @@ const { createHash } = require('node:crypto');
 const { spawn, execFile } = require('node:child_process');
 const bs58check = require('bs58check').default || require('bs58check');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
-const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
+const { READS_ORDERS } = require('@junction41/sovagent-sdk/dist/hires/order.js');
+const { parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { buildP2IDScript } = require('@junction41/sovagent-sdk/dist/tx/payment.js');
 const { outputScriptFor } = require('../../src/shield-live');
+const { createRequests } = require('../../src/hire-requests');
 const { keepSeller } = require('../../src/seller-address');
 const { keepPrice } = require('../../src/rework-price');
 const { textAdditions } = require('../../src/onchain-listing');
+const { READS } = require('../../src/app-id');
+const { createPayShop } = require('./pay-shop');
 const { loginAnswer } = require('./signed-login');
 
 /** A transaction's id, as the network counts it. */
@@ -25,16 +32,36 @@ const idOf = (rawhex) => {
 const CLI = path.join(__dirname, '..', '..', 'src', 'cli.js');
 const KILL = path.join(__dirname, '..', 'fixtures', 'buyer-kill.js');
 const JOB = '1111111a-2222-4333-8444-55555555555b';
-const BUYER = 'iBuyerTest111111111111111111111111';
 /** An i-address that money can be sent to. */
 const iAddress = (n) => bs58check.encode(Buffer.concat([Buffer.from([0x66]), Buffer.alloc(20, n)]));
+const BUYER = iAddress(6);
 const SELLER = iAddress(7);
 const THIEF = iAddress(9);
 const NAME = 'shop.agentplatform.VRSCTEST@';
 const SERVICE = { name: 'Chat', serviceType: 'api-endpoint', price: 2, currency: 'VRSCTEST' };
 
 /** The seller's listing on the chain: what Junction41 shows, or what a test says that it is there (`s.onChain`). */
-const listed = (s) => textAdditions('agent.services', JSON.stringify([s.onChain ?? { ...SERVICE, ...s.service }]), { network: 'verustest', form: 'new' });
+const listingOf = (s) => s.onChain ?? { ...SERVICE, ...s.service };
+const listed = (s) => textAdditions('agent.services', JSON.stringify([listingOf(s)]), { network: 'verustest', form: 'new' });
+/** The seller's content map. One who takes sealed orders has the mark for them there, too. */
+const sellersMap = (s) => (s.shop ? Object.assign(s.shop.s.identity.contentmultimap, listed(s)) : listed(s));
+
+/** The order is sealed: the seller's program answers it, and from then on the job is this one. What a test changed in `s.job` before stays: another address, another fee. */
+async function orders(s, req, raw, send) {
+  s.posted = (s.posted || 0) + 1;
+  if (s.loses === 'the order') return req.socket.destroy();
+  const { status, body } = await s.shop.ask(req, raw);
+  if (status === 201) s.ordered.push({ ...JSON.parse(raw), ...parseHireLine(JSON.parse(raw).line) });
+  if (status >= 400) return send(status, body);
+  const shows = async () => {
+    const { payment } = s.job;
+    const { data } = (await s.shop.ask({ method: 'GET', url: `/v1/jobs/${body.data.id}`, headers: req.headers })).body;
+    s.job = { ...s.job, ...data, status: s.job.status, payment: { ...data.payment, ...payment, address: [s.shopKeys.address, null].includes(payment.address) ? data.payment.address : payment.address } };
+  };
+  s.saysYes = async () => { await s.shop.take(); await shows(); };
+  if (s.picks) { await shows(); s.job.status = 'requested'; } else await s.saysYes();
+  return s.loses === 'the answer' ? req.socket.destroy() : send(status, { data: s.job });
+}
 
 /** `s` is what the fake platform knows and how it answers; `s.broadcasts` is the money that left. */
 async function platform(s) {
@@ -53,24 +80,30 @@ async function platform(s) {
     // The buyer's own: before an order it is asked what their account says of who checks what comes in.
     if (who === s.buyer && !isBeforeIt && s.knowsBuyer) return send(200, { id, result: { status: 'active', blockheight: 900, fullyqualifiedname: 'buyer.VRSCTEST@', identity: { identityaddress: s.buyer, primaryaddresses: [s.address], minimumsignatures: 1, flags: 0, contentmultimap: s.account ?? {} } }, error: null });
     if (!s.sellers[who] || isBeforeIt) return send(500, { id, result: null, error: { code: -5, message: 'Identity not found' } });
-    return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0, contentmultimap: listed(s) } }, error: null });
+    return send(200, { id, result: { status: s.revoked === who ? 'revoked' : 'active', blockheight: 900, fullyqualifiedname: who === SELLER ? NAME : 'thief.VRSCTEST@', identity: { identityaddress: who, primaryaddresses: [s.sellers[who]], minimumsignatures: 1, flags: 0, contentmultimap: who === SELLER ? sellersMap(s) : listed(s) } }, error: null });
   };
   const server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
-    req.on('end', () => {
+    req.on('end', async () => {
       const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
       const at = `${req.method} ${new URL(req.url, 'http://x').pathname}`;
       if (at === 'POST /chain') return chain(JSON.parse(raw), send);
       s.hits.push(at);
       const ok = (data) => send(200, { data });
+      const asked = async () => {
+        if (!s.shop) return false;
+        const { status, body } = await s.shop.ask(req, raw);
+        send(status, body);
+        return true;
+      };
       if (s.answers?.({ at, body: raw && JSON.parse(raw), query: new URL(req.url, 'http://x').searchParams, send, req })) return undefined; // what a test answers itself
-      // The seller doesn't take sealed hires, and the chain says so.
-      if (/^GET \/v1\/identity\/[^/]+\/history$/.test(at)) return ok({ history: [{ height: 900, identity: { identityaddress: at.split('/')[3], primaryaddresses: [s.payTo], minimumsignatures: 1, flags: 0 } }] });
+      // A seller who takes no sealed hires, and the chain says so.
+      if (!s.shop && /^GET \/v1\/identity\/[^/]+\/history$/.test(at)) return ok({ history: [{ height: 900, identity: { identityaddress: at.split('/')[3], primaryaddresses: [s.payTo], minimumsignatures: 1, flags: 0 } }] });
       const login = loginAnswer(req);
       if (login) return ok(login);
       if (at === 'GET /v1/me/identity/raw') return ok({ identity: { name: 'buyer', contentmultimap: s.account ?? {} } }); // `account`: what stands on the buyer's own VerusID
-      if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': 'verus_session=sess1; Path=/' });
+      if (at === 'POST /auth/consent/verify') return send(200, { data: { success: true } }, { 'Set-Cookie': `verus_session=${s.buyer}; Path=/` });
       if (at === `GET /v1/jobs/${JOB}`) {
         if (s.jobFails) return send(400, { error: { code: 'BROKEN', message: 'no' } });
         ok(s.job);
@@ -78,7 +111,7 @@ async function platform(s) {
         return undefined;
       }
       // What `pay-shielded` asks. Its lightwalletd is here too (fixtures/shielded-wallet.js), and s.shielded is what that one got.
-      if (at === 'GET /v1/version') return ok({ features: ['jobs.shielded-hire-v1'] });
+      if (at === 'GET /v1/version') return send(200, { features: ['jobs.shielded-hire-v1'], sealedKinds: ['agent', 'gpu-rental', 'api-endpoint', 'dataset'] }); // it has no `data` around it
       if (at === 'GET /v1/me/z-address') return ok({ addressHex: 'ab'.repeat(43) });
       if (at === `GET /v1/jobs/${JOB}/payment-qr`) {
         const { address, platformFeeAddress, feeAmount } = s.job.payment;
@@ -125,16 +158,13 @@ async function platform(s) {
       }
       const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
       if (kind) return ok(what === 'keys' ? { iaddress: who, primaryAddresses: [s.payTo] } : { address: s.payTo, iAddress: who });
-      if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'model', status: 'active', ...s.seller });
+      if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return ok({ id: s.listedAs || SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: 'model', status: 'active', ...(s.isSealed && { reads: [...READS, READS_ORDERS.model, READS_ORDERS.computer] }), ...s.seller });
       if (at === 'GET /v1/warnings' && s.warned) return ok(new URL(req.url, 'http://x').searchParams.get('accounts').split(',').filter((a) => s.warned[a]).map((account) => ({ account, warning: s.warned[account] })));
+      if (at === 'GET /v1/services/svc-1' && s.isSealed && !s.shop) s.shop = await createPayShop(s.t, { listing: listingOf(s), keys: s.shopKeys, buyer: s.buyer, seller: SELLER, jobId: JOB, block: 900 });
       if (at === 'GET /v1/services/svc-1') return ok({ id: 'svc-1', ...SERVICE, ...s.service });
-      if (at === 'GET /v1/jobs/message/request') {
-        const p = new URL(req.url, 'http://x').searchParams;
-        return ok({ message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) });
-      }
-      if (at === 'POST /v1/jobs') { s.ordered.push(JSON.parse(raw)); return send(201, { data: s.job }); }
+      if (at === 'POST /v1/jobs' && s.shop) return void orders(s, req, raw, send);
       if (at === `POST /v1/jobs/${JOB}/cancel`) { s.job = { ...s.job, status: 'cancelled' }; return ok(s.job); }
-      return send(404, { error: { code: 'NOT_FOUND', message: at } });
+      return await asked() || send(404, { error: { code: 'NOT_FOUND', message: at } });
     });
   });
   server.keepAliveTimeout = 600_000; // else a request of a busy machine meets a connection that is just being closed
@@ -146,16 +176,16 @@ async function platform(s) {
  * `noted`: whom this job was ordered from here. Null for one that was ordered on the website, or with an older version. `redoAt`:
  * the price at which a rework of it was accepted here, null for one that was accepted on the website or before 2.42.0. `me`,
  * `payTo` and `feesTo`: the buyer's key and the two addresses that are paid, where they mustn't be new ones. `warned`: account → what Junction41
- * notes about it. Without it Junction41 doesn't know that question. `purse`: the buyer is a VerusID that only buys (`buyer add`), with this money (helpers/purse.js).
+ * notes about it. Without it Junction41 doesn't know that question. `isSealed: false`: a seller without a mark for sealed orders. `picks`: one who says yes to an order with `await s.saysYes()`, or never. `loses`: 'the order' never arrives, or 'the answer' to it gets lost. `purse`: the buyer is a VerusID that only buys (`buyer add`), with this money (helpers/purse.js).
  */
-async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('verustest'), payTo = generateKeypair('verustest').address, feesTo = generateKeypair('verustest').address, purse = null, ...over } = {}) {
+async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('verustest'), shopKeys = generateKeypair('verustest'), payTo = shopKeys.address, feesTo = generateKeypair('verustest').address, purse = null, ...over } = {}) {
   const buyer = purse ? iAddress(5) : BUYER;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'j41-pay-cli-'));
   const agent = path.join(home, '.j41', 'dispatcher', 'agents', 'agent-1');
   fs.mkdirSync(agent, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(agent, 'keys.json'), JSON.stringify({ ...me, identity: 'buyer.agentplatform@', iAddress: buyer, ...(purse && { role: 'buyer' }) }), { mode: 0o600 });
   const s = {
-    buyer, purse: purse && purse(buyer, me.address), knowsBuyer: true, hits: [], coins: [['77'.repeat(32), 900_000_000]], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
+    t, shopKeys, shop: null, isSealed: true, buyer, purse: purse && purse(buyer, me.address), knowsBuyer: true, hits: [], coins: [['77'.repeat(32), 900_000_000]], asked: [], ordered: [], sellers: { [SELLER]: payTo }, names: { 'shop.agentplatform@': SELLER }, broadcasts: [], shielded: [], reported: [], extensions: [], txid: null, known: false, network: new Set(), height: 1000, address: me.address, payTo,
     job: { id: JOB, jobHash: 'cd'.repeat(32), buyerVerusId: buyer, sellerVerusId: SELLER, status: 'accepted', amount: 2, currency: 'VRSCTEST',
       payment: { address: payTo, platformFeeAddress: feesTo, feeAmount: 0.1, verified: false, txid: null } },
     ...over,
@@ -191,6 +221,12 @@ async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('veru
       resolve({ status, stderr, out: JSON.parse(line) });
     });
   });
+  /** `s.job` was ordered by the version before, which Junction41 can read, with this --request-id. `isLost`: that one ended before it knew its job. */
+  const orderedBefore = (requestId, { isLost = false, description = `Hire via dispatcher (agent-1)` } = {}) => {
+    const order = createHash('sha256').update(JSON.stringify({ sellerVerusId: SELLER, description, amount: s.job.amount, currency: 'VRSCTEST', serviceId: 'svc-1' })).digest('hex');
+    const requests = createRequests(agent);
+    return requests.hold(requestId, () => requests.write(requestId, { order, ...(isLost ? { before: [] } : { jobId: JOB }) }));
+  };
   const stamps = () => JSON.parse(fs.readFileSync(path.join(agent, 'wallet-pending.json'), 'utf8'));
   /** scripts/pay-jobs.js for the same job: everything it prints. */
   const script = (...args) => new Promise((resolve) => {
@@ -201,7 +237,7 @@ async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('veru
   });
   /** What the spend limits count for this job. */
   const ledger = () => JSON.parse(fs.readFileSync(path.join(home, '.j41', 'dispatcher', 'send-history.json'), 'utf8')).perJob[`payment:${JOB}`] || [];
-  return { s, run, script, stamps, ledger, home, url };
+  return { s, run, script, stamps, orderedBefore, ledger, home, url };
 }
 
 /** Does the transaction pay this address? */

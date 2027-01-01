@@ -84,7 +84,7 @@ function clientOfThen(o) {
 const buy = (world, flags, { reads, ...o } = {}) => ordersWith(buyData, world, flags, { client: clientOfThen({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1, ...(reads ? { reads } : {}) }), ...o });
 
 /** The sealed hires of a buyer who has none, at a Junction41 that takes none for data: whatever would be ordered anew ends with that. */
-const NO_HIRES = { me: {}, madeAs: () => null, sellerOfData: async () => { throw new HireError('HIRE_KIND_NOT_YET'); } };
+const NO_HIRES = { me: {}, madeAs: () => null, sellerOf: async () => { throw new HireError('HIRE_KIND_NOT_YET'); } };
 /** The same with the program of now: it goes on with what the one of then ordered. */
 const goOn = (world, flags, o = {}) => ordersWith(buyDataNow, world, flags, { client: new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1 }), sealed: NO_HIRES, ...o });
 

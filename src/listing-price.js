@@ -3,6 +3,7 @@
 const { chainPriceIn, listingPriceIn, sameCurrency } = require('@junction41/sovagent-sdk/dist/hires/price.js');
 const { formatVrsc } = require('./wallet');
 const { satsOf } = require('./dataset-price');
+const { junction41Number } = require('./junction41-rules');
 const { untrusted } = require('./untrusted.js');
 
 /** The coin of the chain: what a listing or a hire without a currency is in. */
@@ -31,6 +32,15 @@ const noPriceText = (why, currency) => `the listing ${WHY_NONE[why]} ${untrusted
  * than `pricing.currency` shows the listing's first price, whatever currency that is in.
  */
 const isPricedInJobCurrency = (job) => sameCurrency(job?.pricing?.currency, job?.currency || COIN);
+
+/**
+ * What a hire of a listing with this price costs at least. The calls of a model are paid as they are used, so one that names no price is hired for the least that Junction41 takes. Null
+ * for everything else without a price: that can't be hired.
+ */
+function leastOf(serviceType, price, currency) {
+  if (Number(price) > 0) return price;
+  return serviceType === 'api-endpoint' && sameCurrency(currency, COIN) ? junction41Number('hire-least') : null;
+}
 
 /** The price that a job was agreed at, or null where Junction41 doesn't say one in the job's currency. */
 function agreedPriceOf(job) {
@@ -88,7 +98,7 @@ function assertPaysListing({ serviceType, amount, listedPrice } = {}) {
       return {
         ok: false,
         code: 'LISTING_PRICE',
-        message: `This session is ${shownModel}. Pass --amount of at least that. A larger window can pay more, up to the 10x ceiling.`,
+        message: `This session is ${shownModel}. Pass --amount of at least that. More can be paid in advance.`,
       };
     }
     return { ok: true };
@@ -202,5 +212,5 @@ function acceptPriceGate({ job, services } = {}) {
 }
 
 module.exports = {
-  assertPaysListing, acceptPriceGate, serviceAmountCeiling, listingMarkup, listingPriceIn, chainPriceIn, agreedPriceOf, noPriceText,
+  assertPaysListing, acceptPriceGate, serviceAmountCeiling, listingMarkup, leastOf, listingPriceIn, sameCurrency, chainPriceIn, agreedPriceOf, noPriceText,
 };

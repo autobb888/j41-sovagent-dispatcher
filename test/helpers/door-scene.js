@@ -123,10 +123,10 @@ function openDoorFor(ends, x) {
   };
 }
 
-/** @param {object} [o] - as createCliScene's; `rules`: the buy list, by default one that allows each purchase up to 5 */
-async function createDoorScene(t, { rules = [once], ...o } = {}) {
+/** @param {object} [o] - as createCliScene's; `rules`: the buy list, by default one that allows each purchase up to 5. `world`: makes another one than that scene, as createWayCli does */
+async function createDoorScene(t, { rules = [once], world = createCliScene, ...o } = {}) {
   const ends = doorGoesFirst(t);
-  const x = await createCliScene(t, o);
+  const x = await world(t, o);
   const registry = createHarnessRegistry({ dir: x.dir });
   const { harness, token } = await registry.addHarness({ name: 'brain' });
   Object.assign(x, { registry, harness, token, log: '' });

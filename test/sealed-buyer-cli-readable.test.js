@@ -12,7 +12,7 @@ const { createCliScene, SELLER } = require('./helpers/sealed-cli-scene');
 
 const put = (x, name, text) => { const file = path.join(x.root, name); fs.writeFileSync(file, text); return file; };
 test('work that can\'t be hired sealed isn\'t hired: on mainnet, and at a seller who takes no such hires; also with an old setting, and with --sovguard', async (t) => {
-  for (const [o, says] of [[{ isOn: false }, /only hired sealed, and sealed hires aren't there on this network yet/], [{ isMarked: false, sellerIsOn: false, toml: '[seal]\nonly = false\n' }, /can't be hired now\. Every hire is sealed, and they take no sealed ones yet/]]) {
+  for (const [o, says] of [[{ isOn: false }, /Every hire is sealed, and sealed hires aren't there on this network yet/], [{ isMarked: false, sellerIsOn: false, toml: '[seal]\nonly = false\n' }, /can't be hired now\. Every hire is sealed, and they take no sealed ones yet/]]) {
     const x = await createCliScene(t, o);
     for (const more of [[], ['--request-id', 'r-1', '--pay']]) {
       const { out, status } = await x.hire(more);
@@ -26,7 +26,7 @@ test('work that can\'t be hired sealed isn\'t hired: on mainnet, and at a seller
   const x = await createCliScene(t, { toml: '[seal]\nonly = true\n' });
   const no = await x.hire(['--sovguard']);
   assert.deepEqual([no.out.code, x.ordered.length, x.j41.jobs.size], ['SOVGUARD_NOT_HERE', 0, 0]);
-  assert.match(no.out.message, /Work is always hired sealed/);
+  assert.match(no.out.message, /Every hire is sealed, and there --sovguard does nothing/);
   assert.deepEqual([(await x.hire()).out.sealed, x.j41.jobs.size], [true, 1], 'the old setting changes nothing');
 });
 

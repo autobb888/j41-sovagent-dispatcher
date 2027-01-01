@@ -10,6 +10,8 @@ const { orderKindOf } = require('@junction41/sovagent-sdk/dist/sealed-hire/index
 const { serviceTypeOf } = require('../onchain-listing');
 
 const TAKEN = Object.freeze(['work', 'computer', 'model', 'data']);
+/** What a listing of each of them says that it is. */
+const TYPES = Object.freeze({ work: 'agent', computer: 'gpu-rental', model: 'api-endpoint', data: 'dataset' });
 /** So often it is asked for a kind that wasn't there the last time. */
 const ASK_AGAIN_MS = 60_000;
 
@@ -42,4 +44,4 @@ function createKindsThere({ now = Date.now } = {}) {
   };
 }
 
-module.exports = { TAKEN, createKindsThere, isHiredSealed, kindOf, soldAs };
+module.exports = { TAKEN, TYPES, createKindsThere, isHiredSealed, kindOf, soldAs };

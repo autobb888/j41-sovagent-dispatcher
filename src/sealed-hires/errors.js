@@ -76,6 +76,7 @@ const SENTENCES = {
   SELLER_LISTING: 'The chain has no listing of this seller\'s work with that name that is on, so nothing was ordered',
   SELLER_LISTING_KIND: 'The chain has no listing with that name that is on and sells this, so nothing was ordered',
   SELLER_PRICE: 'On the chain this listing costs more than you offer, or it is in another currency. Nothing was ordered',
+  SELLER_PRICE_TIME: 'On the chain this computer has another price for its time, or it is in another currency. What is paid is exactly that price. Nothing was ordered',
   NOT_SEALED: 'This seller can\'t be hired now. Every hire is sealed, and they take no sealed ones yet: they have to update their dispatcher and leave it running. Nothing was ordered',
   SELLER_TAKES_NO_SOVGUARD: 'This seller takes no buyer whose incoming work Junction41\'s SovGuard reads, and it reads yours. Nothing was ordered. Without it: j41-dispatcher sovguard off --buying, or one of your own: j41-dispatcher sovguard <address> --key <key> --buying',
   SELLER_PROGRAM_TOO_OLD: 'This seller\'s program can\'t read a sealed order for this yet, and an order that Junction41 can read is never made. Nothing was ordered. They have to update their dispatcher',

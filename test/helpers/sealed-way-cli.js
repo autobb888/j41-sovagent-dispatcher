@@ -5,6 +5,8 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { READS_ORDERS } = require('@junction41/sovagent-sdk/dist/hires/order.js');
+const { READS } = require('../../src/app-id');
 const { keepSeller } = require('../../src/seller-address');
 const { createCliScene, BUYER, SELLER } = require('./sealed-cli-scene');
 
@@ -13,7 +15,9 @@ async function createWayCli(t, make, { kind, ...o } = {}) {
   const x = await createCliScene(t, { ...o, base: make });
   const { s, dir, agentDir } = x;
   fs.symlinkSync(agentDir, path.join(s.root, 'buyer'));
+  s.j41.programs.set(SELLER, [...READS, READS_ORDERS[kind === 'model' ? 'model' : 'computer']]); // as it says while it can give one (can-take.js)
   Object.assign(x, { sellerKind: kind, listing: { ...s.listing, price: Number(s.listing.price) } });
+  x.take = async () => { await s.program.poll(); await s.program.settled(); };
   /** Hired without the command `hire`, as far as the seller's program goes by itself. */
   x.has = async (its) => {
     const hired = await s.hired(its);

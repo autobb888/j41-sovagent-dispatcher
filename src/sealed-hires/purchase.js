@@ -58,7 +58,7 @@ async function askedOf(name, make, now) {
 async function priceOf({ buyer, client, network, record, question, now = Date.now }) {
   const { seller } = record;
   for (let isAgain = false; ; isAgain = true) {
-    const from = { kind: 'data', seller, network, intakeKey: (await buyer.sellerOfData(seller)).key };
+    const from = { kind: 'data', seller, network, intakeKey: (await buyer.sellerOf(seller, 'data')).key };
     if (question.buy === 'whole') return readSale({ from, item: record, question });
     const name = canonicalJson({ by: buyer.me.iAddress, seller, dataset: record.datasetId, edition: record.edition?.sha256 ?? null, question });
     const { send, keep } = await askedOf(name, () => askSale({ from, item: record, question }), now);

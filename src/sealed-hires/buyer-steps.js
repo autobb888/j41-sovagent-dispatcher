@@ -8,7 +8,7 @@
  */
 const { randomUUID } = require('node:crypto');
 const { buildDispute, hireAmount, jobRef, parseDeliver, parseDispute, parseHireLine } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { STEP_AT, stepAt = (step, kind) => STEP_AT[step === 'time' && kind === 'computer' ? 'budget' : step] } = require('@junction41/sovagent-sdk/dist/hires/places.js'); // SDK 2.27 has no `stepAt`
+const { STEP_AT, stepAt } = require('@junction41/sovagent-sdk/dist/hires/places.js');
 const { buildCompleteMessage, buildDisputeWithdrawMessage, buildReworkAcceptMessage, buildReworkYesV1 } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { HireError, codeOf } = require('./errors');
 const { heldError } = require('./look-at');

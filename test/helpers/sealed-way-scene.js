@@ -21,12 +21,30 @@ const { clearFolder } = require('./clear-folder');
 const { keyOf } = require('./key-of');
 const { testKey } = require('./real-identity');
 const { createSealedJ41 } = require('./sealed-j41');
-const { reader, sideOf, unlock, signedBy, BUYER, SELLER } = require('./sealed-scene');
+const { reader, sideOf, unlock, signedBy, BUYER: THE_BUYER, SELLER: THE_SELLER } = require('./sealed-scene');
 const { identityOf } = require('./sealed-seller-scene');
 
 const NETWORK = 'verustest';
 const clientAs = (url, who) => new J41Client({ app: APP, apiUrl: url, sessionToken: who, maxRetries: 1 });
 const wait = (ms) => new Promise((go) => { setTimeout(go, ms); });
+
+const shared = { dir: null, open: 0 };
+/** The one key file of the scenes that run side by side: there until the last of them is over. */
+function sharedKeys() {
+  shared.open += 1;
+  shared.dir ??= fs.mkdtempSync(path.join(process.env.HOME, 'sealed-keys-'));
+  unlock(shared.dir);
+  return {
+    done() {
+      shared.open -= 1;
+      if (shared.open) return;
+      keystore.lock();
+      keystore.setMasterKeyPath(null);
+      fs.rmSync(shared.dir, { recursive: true, force: true });
+      shared.dir = null;
+    },
+  };
+}
 
 /**
  * @param {object} o
@@ -37,15 +55,18 @@ const wait = (ms) => new Promise((go) => { setTimeout(go, ms); });
  * @param {(o: {note: string, keep: Function}) => {text: string|Function, keepToo?: Function}} o.orderOf - what `sealed.order` needs for one of this kind
  * @param {object} [o.service] - put in the place of what the service gets
  * @param {(s: object) => object} [o.program] - another program than the parts made here, with the same fields
+ * @param {object} [o.keys] - of the seller, and `buyer`, `seller`: other VerusIDs than these two
+ * @param {boolean} [o.areMany] - several of these scenes run side by side in one process, which has one key file at a time: they share it
  */
-async function createWayScene(t, { kind, type, listing, id, parts, orderOf, service = {}, program }) {
+async function createWayScene(t, { kind, type, listing, id, parts, orderOf, service = {}, program, keys = testKey(), buyer: BUYER = THE_BUYER, seller: SELLER = THE_SELLER, areMany = false }) {
   const root = fs.mkdtempSync(path.join(process.env.HOME, `sealed-${kind}-`));
-  unlock(root);
+  const keyFile = areMany ? sharedKeys() : null;
+  if (!keyFile) unlock(root);
   const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6 });
   Object.assign(j41, { sealedKinds: ['agent', type], signedSteps: true });
   j41.typeOf.set(listing.name, type);
-  const agent = { id, identity: `${id}@`, iAddress: SELLER, ...testKey() };
-  const identity = { ...identityOf([listing]), primaryaddresses: [agent.address] };
+  const agent = { id, identity: `${id}@`, iAddress: SELLER, ...keys };
+  const identity = { ...identityOf([listing], { iAddress: SELLER }), primaryaddresses: [agent.address] };
   j41.identities.set(SELLER, identity);
   fs.mkdirSync(path.join(root, agent.id), { recursive: true });
   const s = { root, j41, agent, identity, listing, keys: { wif: agent.wif, address: agent.address }, chain: { [SELLER]: identity }, lines: [], events: [] };
@@ -162,11 +183,14 @@ async function createWayScene(t, { kind, type, listing, id, parts, orderOf, serv
   t.after(async () => {
     await s.program.service.stop();
     await j41.close();
-    keystore.lock();
-    keystore.setMasterKeyPath(null);
+    if (keyFile) keyFile.done();
+    else {
+      keystore.lock();
+      keystore.setMasterKeyPath(null);
+    }
     await clearFolder(root);
   });
   return s;
 }
 
-module.exports = { createWayScene, signedBy, BUYER, SELLER };
+module.exports = { createWayScene, signedBy, BUYER: THE_BUYER, SELLER: THE_SELLER };
