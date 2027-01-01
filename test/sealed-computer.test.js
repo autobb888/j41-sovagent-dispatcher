@@ -14,6 +14,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createComputerScene, KEYS } = require('./helpers/sealed-computer-scene');
 const { noAwardAndNoHelpers } = require('./helpers/no-award');
+const { sentenceOf } = require('../src/sealed-hires/errors');
 
 const HOUR = 3600_000;
 const near = (ms, wanted) => assert.ok(Math.abs(ms - wanted) < 60_000, `${ms} isn't about ${wanted}`);
@@ -244,6 +245,7 @@ test('more time that was paid for, and the computer was taken back before it cou
     await s.ends(hired);
     assert.deepEqual(await s.wrote(hired), [], 'nobody has paid that yet');
     if (isOff) await s.program.service.stop();
+    late.agentTxid = 'c'.repeat(64);
     s.paid(hired, late);
     if (isOff) await s.restart();
     for (let i = 0; i < 3; i++) await s.look(hired);
@@ -252,10 +254,11 @@ test('more time that was paid for, and the computer was taken back before it cou
     assert.deepEqual([s.docker.containers.length, hired.job.status, s.said(hired).code], [1, 'delivered', null], String(isOff));
     const [words, ...more] = await s.wrote(hired);
     assert.deepEqual(more, []);
-    assert.match(words, /You paid 1 VRSCTEST for more time, and no time could be given for it.*You can ask for that money back: .*open a dispute/);
+    assert.match(words, /You paid 1 VRSCTEST for more time, and no time could be given for it.*All of it goes back to you once the seller says yes: .*you don't have to ask for it\..*open a dispute/);
     const heard = s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_LATE'));
     assert.equal(heard.length, 1);
-    assert.match(heard[0], /paid 1 VRSCTEST .*No other computer is started for that.*there you can give money back: j41-dispatcher respond-dispute/i);
+    assert.match(heard[0], /paid 1 VRSCTEST .*No other computer is started for that.*its refund waits for your yes: j41-dispatcher refunds list/);
+    assert.deepEqual(s.givenBack.map(([, jobId, { id, price, txid }]) => [jobId, id, price, txid]), [[hired.job.id, late.id, '1', late.agentTxid]], 'once, whole, and by its own payment');
   }
 });
 
@@ -326,13 +329,23 @@ test('a dispute starts no computer that nobody paid for: to do it again is no an
 });
 
 test('a payment that dies takes the computer away. Paid once more, the buyer gets another one, with all that was paid for', async (t) => {
-  const s = await createComputerScene(t);
+  let isSeen = true;
+  const s = await createComputerScene(t, { service: { checkPayment: async () => (isSeen ? { ok: true } : { ok: false, code: 'HIRE_PAYMENT_NOT_THERE', message: 'the node doesn\'t show the payment', isQuiet: true }) } });
   const hired = await s.hired();
   const row = await s.more(hired, 0.5);
   Object.assign(hired.job, { status: 'failed', paid: false });
   await s.program.poll();
   assert.equal(s.box().isRemoved, true);
+  await s.look(hired);
+  await s.restart();
+  await s.look(hired);
+  assert.deepEqual(await s.wrote(hired), [], 'nobody paid for that time any more, so nothing was taken from the buyer');
+  isSeen = false; // Junction41 calls it paid again, and the node here doesn't show that payment yet
   s.j41.pay(hired.job.id);
+  for (let i = 0; i < 2; i++) await s.look(hired);
+  assert.deepEqual([hired.job.status, await s.wrote(hired), s.lines.filter((line) => line.includes('HIRE_COMPUTER_GONE'))], ['in_progress', [], []], 'it is no computer that is gone before its time');
+  isSeen = true;
+  await s.look(hired);
   await s.until(() => hired.job.deliveries === 2);
   const [was, is] = await s.told(hired);
   assert.notEqual(is.hostKey, was.hostKey);
@@ -362,6 +375,74 @@ test('more time is agreed to for a computer that runs, and for as much as a whol
   const [small, whole] = [await s.more(hired, 0.4, { isPaid: false }), await s.more(hired, 0.5, { isPaid: false })];
   assert.deepEqual([small.status, whole.status], ['rejected', 'approved']);
   assert.equal(s.program.rentals.mayExtend('of-one-that-starts', '0.5'), 'later');
+});
+
+test('more time for less than one period costs: its owner can\'t agree to it either, so nobody pays for nothing', async (t) => {
+  const s = await createComputerScene(t, { isStrict: true });
+  const hired = await s.hired();
+  const row = await s.more(hired, 0.4, { isPaid: false });
+  row.status = 'pending'; // as while the computer is started: then it waits, and its owner can answer
+  const hire = s.program.service.of(s.program.sovagent).sealed.byJob(hired.job.id);
+  const { seller } = s.program.service.of(s.program.sovagent);
+  await assert.rejects(seller.decideAsk(hire, row.id, true), (e) => e.code === 'HIRE_COMPUTER_NO_PERIOD' && /buys no whole period.*Say no to it/.test(sentenceOf(e)));
+  assert.equal(row.status, 'pending');
+  await seller.decideAsk(hire, row.id, false);
+  assert.equal(row.status, 'rejected');
+});
+
+test('more time whose payment can\'t be seen once the computer is gone: nothing is said while it is still looked for, and its refund is filed again where that failed. Time that was given stays given', async (t) => {
+  const missing = { ok: false, code: 'HIRE_PAYMENT_NOT_THERE', message: 'the node doesn\'t show the payment' };
+  let isQuiet = true;
+  const filed = [];
+  let isFull = true;
+  const giveBack = (_, jobId, { id, price }) => { if (isFull) throw Object.assign(new Error('no room'), { code: 'HIRE_DISK' }); filed.push([jobId, id, price]); };
+  const s = await createComputerScene(t, { rentals: { giveBack }, service: { checkPayment: async (a, job, { part }) => (part ? { ...missing, part, ...(isQuiet && { isQuiet }) } : { ok: true }) } });
+  const hired = await s.hired();
+  const [given, row] = [await s.more(hired, 0.5), await s.more(hired, 1)];
+  assert.equal(require('../src/rental-worker').applyRentalExtension({ state: s.program.state, jobId: hired.job.id, extensionId: given.id, amount: 0.5, isPaid: true }).extended, true); // on Junction41's word, as for a small amount
+  await s.ends(hired);
+  for (let i = 0; i < 2; i++) await s.look(hired);
+  assert.deepEqual([await s.wrote(hired), filed], [[], []]);
+  isQuiet = false;
+  for (let i = 0; i < 2; i++) await s.look(hired);
+  assert.deepEqual([filed, s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_'))], [[], []]);
+  isFull = false;
+  for (let i = 0; i < 2; i++) await s.look(hired);
+  const words = await s.wrote(hired);
+  assert.equal(words.length, 1, words.join('\n'));
+  assert.match(words[0], /^You paid 1 VRSCTEST /);
+  assert.deepEqual([filed, s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_UNSEEN')).length], [[[hired.job.id, row.id, '1']], 1]);
+});
+
+test('more time that was paid for and buys no whole period: both sides hear it once while the computer runs on, it isn\'t tried again, and what buys one counts as before', async (t) => {
+  const s = await createComputerScene(t, { isStrict: true });
+  const hired = await s.hired();
+  const was = s.lease(hired).expiresAt;
+  const row = await s.more(hired, 0.4, { isPaid: false });
+  const hire = s.program.service.of(s.program.sovagent).sealed.byJob(hired.job.id);
+  await hire.change((kept) => { Object.values(kept.asks).find((ask) => ask.rowId === row.id).said = 'yes'; }); // an older version let its owner agree
+  s.paid(hired, row);
+  for (let i = 0; i < 3; i++) await s.look(hired);
+  await s.restart();
+  for (let i = 0; i < 2; i++) await s.look(hired);
+  const words = await s.wrote(hired);
+  assert.equal(words.length, 1, words.join('\n'));
+  assert.match(words[0], /^You paid 0\.4 VRSCTEST for more time, and no time could be given for it: it buys no whole period\. One period of this computer costs 0\.5 VRSCTEST\. Your computer runs on.*All of it goes back to you once the seller says yes: /);
+  const heard = s.lines.filter((line) => /HIRE_COMPUTER_(PAID|NO)_/.test(line));
+  assert.equal(heard.length, 1, heard.join('\n'));
+  assert.match(heard[0], /HIRE_COMPUTER_PAID_SHORT: the buyer paid 0\.4 VRSCTEST .*All of that money has to go back, and its refund waits for your yes: j41-dispatcher refunds list/);
+  assert.deepEqual(s.givenBack.map(([, jobId, { id, price }]) => [jobId, id, price]), [[hired.job.id, row.id, '0.4']]);
+  assert.deepEqual([s.said(hired).code, hired.job.status, s.docker.containers.length], [null, 'delivered', 1]);
+  near(s.lease(hired).expiresAt, was);
+  await s.more(hired, 0.5);
+  await s.look(hired);
+  near(s.lease(hired).expiresAt, was + 2 * HOUR);
+
+  const more = await s.more(hired, 0.5, { isPaid: false }); // this one buys a period, and the computer is taken back just now
+  s.program.state.computeSupply.recordLease({ ...s.lease(hired), state: 'release-pending' }, undefined, s.agent.id);
+  s.paid(hired, more);
+  await s.look(hired);
+  assert.deepEqual([s.said(hired).code, (await s.wrote(hired)).length], ['HIRE_COMPUTER_NO_MORE', 1]);
 });
 
 test('a computer that can only be reached with a password is offered to nobody, and the seller reads why: in the order, at the set-up and in the doctor', async (t) => {

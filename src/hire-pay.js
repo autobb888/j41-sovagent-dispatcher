@@ -1,7 +1,7 @@
 'use strict';
 
 const { SWEEP_PENDING_BACKSTOP_MS } = require('./fee-tank');
-const { isSealedSale } = require('./job-payment');
+const { isSealedSale, jobPaymentReady } = require('./job-payment');
 const { untrusted } = require('./untrusted');
 
 /** Of a hire that Junction41 can't read, to every other way of paying: its numbers are in what both sides signed. */
@@ -103,6 +103,15 @@ function whyNotPayable(job, record) {
   if (status === 'failed' && (p.retryUsed || !RETRY_REASONS.has(job.failureReason))) return { code: 'PAY_NOT_PAYABLE', message: 'This job has failed and takes no payment any more.' };
   if (p.platformFeeTxid && !p.txid) return feeAlreadyPaid('job');
   return null;
+}
+
+/** The seller has taken this order, and nobody has paid it. None whose payment is under way, or that costs nothing. */
+const waitsForPay = (job) => job?.status === 'accepted' && Number(job.amount) > 0 && !job.payment?.txid && !jobPaymentReady(job)
+  && (isSealedSale(job) ? job.sale.stage === 'sealed' : whyNotPayable(job) === null);
+/** Until when Junction41 keeps such an order, or null: it doesn't say so (one from before doesn't), or that is over. */
+function payUntil(job, now = Date.now()) {
+  const at = (isSealedSale(job) ? job.sale.payBy : job.payment?.payBy) ?? null;
+  return Date.parse(at) > now ? at : null;
 }
 
 /** The last look before the money goes: the transaction Junction41 has for the job by now, or null. Throws when the job takes no payment any more. */
@@ -216,4 +225,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { isoOr, PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, declinedLine, feeAlreadyPaid, paidByNow, paymentSeen, paymentsWaiting, unplacedOf, unplacedShown, unplacedWords, lastLook, dualPayTxids, sendOutcome };
+module.exports = { isoOr, PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, waitsForPay, payUntil, declinedLine, feeAlreadyPaid, paidByNow, paymentSeen, paymentsWaiting, unplacedOf, unplacedShown, unplacedWords, lastLook, dualPayTxids, sendOutcome };

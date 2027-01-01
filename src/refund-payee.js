@@ -73,6 +73,18 @@ function wentBack(dir, txids, except = null) {
   return [...refunds].map(([key, sats]) => ({ key, sats }));
 }
 
+/** Does this refund return one payment, and not what was paid for a whole job? */
+const isOfOnePayment = (key) => /^(?:extra|stranded):/.test(key);
+/** What was paid on top of a hire can stand on the list under two names: this program's own, and Junction41's once that says too that it goes back. Null: it has one name. */
+function otherNameOf(key) {
+  const [, by, id] = /^(extra|stranded:ext):(.+)$/.exec(key) ?? [];
+  return id ? `${by === 'extra' ? 'stranded:ext' : 'extra'}:${id}` : null;
+}
+/** Was this refund sent, or is it about to be? */
+function isNoted(dir, key) {
+  try { return fs.readdirSync(backDir(dir)).some((name) => name.endsWith(`-${keyHash(key)}.json`)); } catch (e) { if (isMissing(e)) return false; throw e; }
+}
+
 /** Null, or why `sats` more can't go back. `got` null: nobody could look the payments up. */
 function whyTooMuch(others, sats, got) {
   if (got === null) return others.length ? `the refund ${others[0].key} returns the same payment` : null;
@@ -81,13 +93,24 @@ function whyTooMuch(others, sats, got) {
   return `the Verus node that this computer asks shows that you received ${coins(got)} for this job${back ? `, and ${coins(back)} of it is in another refund (${others[0].key})` : ''}: this refund asks for ${coins(sats)}`;
 }
 
+// The next two hold at the seller's word too, which says who paid and who is paid back, and not that somebody gets it twice.
+/** Null, or the other name under which the same goes back already. */
+function whyAgain(dir, key) {
+  const other = otherNameOf(key);
+  return other && isNoted(dir, other) ? `the refund ${other} returns the same payment` : null;
+}
+/** Null, or why those that each return this one payment would give back more than it was (`own`), whatever else was paid for the job. */
+function whyTwice(dir, key, txids, sats, own) {
+  return isOfOnePayment(key) && own !== null ? whyTooMuch(wentBack(dir, txids, key).filter((o) => isOfOnePayment(o.key)), sats, own) : null;
+}
+
 /**
  * Notes a refund with the payments it returns, just before it is sent. Null, or why it can't be sent now. Each refund writes its
  * note first and then looks for others, so of two at the same moment both may wait, but never both go.
- * @param {{jobId?: string, txids?: string[], all?: string[], got?: bigint|null}} seen - what refundPayeeHold found: the payments that
- *   it returns, and `all` that `got` was counted from, where those are more. Without any it is noted under the job
+ * @param {{jobId?: string, txids?: string[], all?: string[], got?: bigint|null, own?: bigint|null}} seen - what refundPayeeHold found: the payments that
+ *   it returns, and `all` that `got` was counted from, where those are more; `own`: what those that it returns were. Without any it is noted under the job
  */
-function notePaidBack(dir, key, { jobId = key, txids = [], all = txids, got = null }, amount, { isOwnersWord = false } = {}) {
+function notePaidBack(dir, key, { jobId = key, txids = [], all = txids, got = null, own = got }, amount, { isOwnersWord = false } = {}) {
   try {
     const sats = BigInt(amountSats(amount));
     makeFolder(backDir(dir));
@@ -95,7 +118,7 @@ function notePaidBack(dir, key, { jobId = key, txids = [], all = txids, got = nu
       const file = path.join(backDir(dir), `${name}-${keyHash(key)}.json`);
       replace(file, JSON.stringify({ key, sats: String(sats) }), { tmp: ownTmp(file) });
     }
-    return isOwnersWord ? null : whyTooMuch(wentBack(dir, [...all, unnamedOf(jobId)], key), sats, got);
+    return whyAgain(dir, key) ?? (isOwnersWord ? null : whyTooMuch(wentBack(dir, [...all, unnamedOf(jobId)], key), sats, got)) ?? whyTwice(dir, key, txids, sats, own);
   } catch (e) {
     return `what goes back couldn't be noted (${e.message})`;
   }
@@ -197,6 +220,9 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
     }
     if (got === null && !noted) hold('this computer has no note of whose order this was, and no Verus node says who paid for it');
     seen.got = got;
+    if (isLeg) seen.own = got;
+    const again = whyAgain(dir, key);
+    if (again) return again;
     const others = wentBack(dir, [...txids, unnamedOf(jobId)], key);
     if (!isLeg || got === null || !others.length) return whyTooMuch(others, BigInt(sats), got);
     if (BigInt(sats) > got) return whyTooMuch([], BigInt(sats), got); // more than its own payment
@@ -208,7 +234,7 @@ async function refundPayeeHold({ dir, source, client, height, key, entry, own, j
         if (!(e instanceof Held) || run.down) throw e; // one that doesn't fit counts for nothing
       }
     }
-    return whyTooMuch(wentBack(dir, [...seen.all, unnamedOf(jobId)], key), BigInt(sats), seen.got);
+    return whyTooMuch(wentBack(dir, [...seen.all, unnamedOf(jobId)], key), BigInt(sats), seen.got) ?? whyTwice(dir, key, txids, BigInt(sats), got);
   }
 
   /** The job by Junction41, and every transaction that it names as a payment for it. */

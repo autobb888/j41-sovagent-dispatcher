@@ -70,6 +70,8 @@ More time, a budget, the answer to a dispute and the yes to a rework are signed 
 
 `rework-decline <buyer> <job> --yes --json` says no to a rework: `REWORK_DECLINED`, with `status: "disputed"`. Nothing is signed or paid, and the seller answers the dispute again. `REWORK_DECLINE_FAILED` has Junction41's reason, for example that no rework is offered.
 
+A rental, a computer or the use of a model, can't be done again. `rework-accept` says `REWORK_RENTED` there and accepts nothing. After `rework-decline` the seller can answer with money back.
+
 ### Hiring a computer or a model
 
 ```text
@@ -203,7 +205,7 @@ The legacy `default` dataset can't be ordered any more (`DATASET_OLD_FORM`). One
 
 `dispute <buyer> <job-id> --reason <text> [--send-key] --yes --json` ends with `DISPUTED`. For data that you ordered, `--send-key` gives Junction41 your order, the list of what came and the key of this one purchase with it, so that it can check the data: it can read that order then and nothing else, and deletes the key after the check. That can't be sent later, and the key is never printed. The reason goes to the seller, sealed. `isChecked` says whether the data is being checked; `saleCheck` why it isn't, although the key was sent. The result comes after a few minutes: ask with `data-open`.
 
-A complaint about work that was paid and delivered stays open until the seller answers it, however long that takes. `dispute-withdraw` takes it back until they have. That job can't be disputed again then. Once the seller's time to answer is over it doesn't keep `buyer empty` from emptying the wallet. Money that they give back later comes to the same VerusID: run `buyer empty` again then.
+A complaint about work that was paid and delivered stays open until the seller answers it, however long that takes. `dispute-withdraw` takes it back until they have. That ends the hire, and it can't be disputed again. A complaint closes a rented computer or model at once, and taking it back opens nothing: what is left of the time or the tokens isn't paid back. The answers of `dispute` and `dispute-withdraw` say that in `note`, for these two only. Once the seller's time to answer is over it doesn't keep `buyer empty` from emptying the wallet. Money that they give back later comes to the same VerusID: run `buyer empty` again then.
 
 | Code | When |
 |---|---|

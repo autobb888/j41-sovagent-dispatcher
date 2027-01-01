@@ -5,6 +5,7 @@
  * and the next one goes on from there.
  */
 const { unwrapDispute } = require('../dispute-sweep');
+const { payUntil, waitsForPay } = require('../hire-pay');
 const { readPages } = require('../job-pages');
 const { isLate, promisedIn } = require('../promised-work');
 const { listHeldHires } = require('../held-hires');
@@ -98,7 +99,7 @@ function createRunning({ state, sessionOf, book = () => null, hiresNow = async (
     if (selling.hasMore || buying.hasMore) notAsked.push({ what: `older disputes of ${id}`, why: `only the newest ${selling.hasMore ? selling.jobs.length : buying.jobs.length} are read` });
     const { answerOf, why } = await answersOf(id, client, [...selling.jobs, ...bought]);
     if (why) notAsked.push({ what: `the disputes of ${id}`, why });
-    const add = (is, job, more) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, amount: job.amount, currency: job.currency, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, isSealed: Boolean(job.sealed), ...more });
+    const add = (is, job, more) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, amount: job.amount, currency: job.currency, serviceType: job.serviceType ?? null, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, isSealed: Boolean(job.sealed), ...more });
     const lateSince = (job, d) => {
       const { disputeFrom = null } = promisedIn(job, d);
       return isLate(disputeFrom, now()) ? disputeFrom : null;
@@ -140,30 +141,42 @@ function createRunning({ state, sessionOf, book = () => null, hiresNow = async (
     };
   }
 
-  /** The same answer for a minute. */
-  function keptFor(look) {
-    let kept = null;
-    return () => {
-      if (!kept || now() - kept.at > KEEP_MS) kept = { at: now(), is: look() };
-      return kept.is;
-    };
+  const orderOf = ({ id: jobId, ...job }, more) => ({
+    jobId, serviceType: job.serviceType ?? null, amount: job.amount, currency: job.currency ?? null, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, since: job.timestamps?.accepted ?? null, until: payUntil(job, now()), ...more,
+  });
+  /** What this sovagent ordered, its seller has taken and nobody has paid. What the owner's programs order the local door pays. */
+  async function unpaidOf(id) {
+    const programs = new Set((book()?.list() ?? []).map((p) => p.jobId));
+    const { jobs } = await allOf(id, { role: 'buyer', status: 'accepted' });
+    return { found: jobs.filter((job) => waitsForPay(job) && !programs.has(job.id)).map((job) => orderOf(job, { is: 'ordered', agentId: id })), notAsked: [] };
   }
 
-  async function lookAtDisputes() {
+  /** Asks for each sovagent, some at a time. One that can't be asked hides no other. */
+  async function each(what, of) {
     const items = [];
     const notAsked = [];
     const todo = agents().map((a) => a.id);
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
       for (let id = todo.shift(); id; id = todo.shift()) {
         try {
-          const is = await disputesOf(id);
+          const is = await of(id);
           items.push(...is.found);
           notAsked.push(...is.notAsked);
-        } catch (e) { notAsked.push({ what: `the disputes of ${id}`, why: untrusted(e.message, 200) }); }
+        } catch (e) { notAsked.push({ what: `${what} of ${id}`, why: untrusted(e.message, 200) }); }
       }
     }));
     return { items, notAsked };
   }
+  /** What was asked counts for a minute. */
+  function kept(look) {
+    let last = null;
+    return () => {
+      if (!last || now() - last.at > KEEP_MS) last = { at: now(), is: look() };
+      return last.is;
+    };
+  }
+
+  const ordered = kept(() => each('the unpaid orders', unpaidOf));
 
   return {
     /** One that has been away for a while needs somebody, whatever the reason (node-gate.js). */
@@ -176,8 +189,14 @@ function createRunning({ state, sessionOf, book = () => null, hiresNow = async (
       ...listHeldHires(state, now()),
       ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'declined', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null, ...untilOf(h) })),
     ],
-    disputes: keptFor(lookAtDisputes),
-    notOrdered: keptFor(lookAtOrders),
+    disputes: kept(() => each('the disputes', disputesOf)),
+    notOrdered: kept(lookAtOrders),
+    /** Orders that were taken and that nobody has paid: what was ordered from here, and what a computer here is kept for. */
+    async unpaid() {
+      const { items, notAsked } = await ordered();
+      const computers = (state.sealedHires?.keptUnpaid() ?? []).map(({ agentId, job }) => orderOf(job, { is: 'kept', agentId }));
+      return { items: [...items, ...computers], notAsked };
+    },
   };
 }
 

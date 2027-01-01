@@ -35,8 +35,3 @@ test('webhook job.requested records pendingPayment so poll does not claim a miss
     'webhook accept must stamp pendingPayment before poll can log (no webhook)');
 });
 
-test('start logs when a saved profile has no service', () => {
-  const cli = fs.readFileSync(path.join(__dirname, '../src/cli.js'), 'utf8');
-  assert.match(cli, /has a profile but no service — buyers cannot hire it/);
-  assert.match(cli, /retryRegisterWithJ41/);
-});

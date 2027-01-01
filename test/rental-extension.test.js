@@ -66,14 +66,15 @@ async function bootRental({ jobTimeoutMin, amount = 2, periodPrice = amount, now
 
 test('the lease honours the SELLER-CONFIGURED period, not a hardcoded hour', async () => {
   const { lease, deliverable } = await bootRental({ jobTimeoutMin: 180 });
-  assert.equal(lease.expiresAt, NOW + 180 * MIN, 'a 180-minute rental must expire 180 minutes out');
+  assert.equal(lease.expiresAt, lease.deliveredAt + 180 * MIN, 'a 180-minute rental must expire 180 minutes after its delivery');
+  assert.ok(lease.deliveredAt >= NOW && lease.deliveredAt < NOW + MIN);
   assert.equal(lease.rentalPeriodMin, 180);
   assert.match(deliverable.disclosure, /up to 3 hours/);
 });
 
 test('four listing hours expire four hours out and the next extension is another four', async () => {
   const { lease, deliverable } = await bootRental({ jobTimeoutMin: 240, amount: 0.001 });
-  assert.equal(lease.expiresAt, NOW + 240 * MIN);
+  assert.equal(lease.expiresAt, lease.deliveredAt + 240 * MIN);
   assert.equal(lease.rentalPeriodMin, 240);
   assert.match(deliverable.disclosure, /up to 4 hours/);
   assert.doesNotMatch(deliverable.disclosure, /1 hour/);
@@ -85,7 +86,7 @@ test('four listing hours expire four hours out and the next extension is another
 
 test('the period falls back to 60 minutes only when the caller supplies none', async () => {
   const { lease } = await bootRental({});
-  assert.equal(lease.expiresAt, NOW + 60 * MIN);
+  assert.equal(lease.expiresAt, lease.deliveredAt + 60 * MIN);
 });
 
 test('the period price is the listed price handed in at hire', async () => {

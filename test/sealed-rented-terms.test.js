@@ -4,6 +4,7 @@
  * is what stands on the chain (`lists`), which may change between the moment when a person reads it and the one when it is ordered.
  */
 process.env.NODE_ENV = 'test';
+require('./helpers/own-home');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');

@@ -73,8 +73,8 @@ async function startWith(job) {
 
 test('startRentalJob leases for the job\'s lease hours (4 h); the listing period stays the extension unit; no lease hours is one listing period', async () => {
   const lease = await startWith({ id: 'j-lh4', leaseHours: 4 });
-  assert.equal(lease.expiresAt, 1000 + 240 * 60000);
+  assert.equal(lease.expiresAt, lease.deliveredAt + 240 * 60000);
   assert.equal(lease.rentalPeriodMin, 60);
   const plain = await startWith({ id: 'j-nolh' });
-  assert.equal(plain.expiresAt, 1000 + 60 * 60000);
+  assert.equal(plain.expiresAt, plain.deliveredAt + 60 * 60000);
 });

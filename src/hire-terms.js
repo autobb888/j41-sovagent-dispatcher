@@ -113,6 +113,28 @@ function whyNotAgain({ serviceType, kind: listed } = {}, kind = null) {
   return kind === 'model' || serviceType === 'api-endpoint' || listed === 'model' ? 'HIRE_MODEL_NO_REWORK' : null;
 }
 
+/** What is rented in this hire: 'computer', 'model', or null for anything else. */
+const rentedAs = (job, kind = null) => ({ HIRE_COMPUTER_NO_REWORK: 'computer', HIRE_MODEL_NO_REWORK: 'model' }[whyNotAgain(job ?? {}, kind)] ?? null);
+/**
+ * A complaint closes what is rented, and taking it back opens nothing: that ends the hire. The buyer has to read that before their yes. `complaint`: what a complaint does, `withdraw`: what
+ * taking it back does. Null where nothing is rented.
+ */
+function whatCloses(job, kind = null) {
+  return {
+    computer: {
+      complaint: 'The connection to the computer ends at once. Taking the complaint back later doesn\'t open it again: that ends the hire, and what is left of the time isn\'t paid back.',
+      withdraw: 'Taking the complaint back ends the hire: the way in to the computer doesn\'t open again, and what is left of the time isn\'t paid back.',
+    },
+    model: {
+      complaint: 'The model answers no more of your calls from then on. Taking the complaint back later doesn\'t change that: it ends the hire, and what is left of the tokens isn\'t paid back.',
+      withdraw: 'Taking the complaint back ends the hire: the model answers no more of your calls, and what is left of the tokens isn\'t paid back.',
+    },
+  }[rentedAs(job, kind)] ?? null;
+}
+
+/** To the buyer of such a hire, whose seller offered it all the same: a yes would bring them nothing. With their no the seller can answer once more. */
+const sayNoToAgain = (buyerAgentId, jobId) => `What is rented, a computer or the calls of a model, can't be done again, so a yes brings you nothing. Say no, and the seller can answer with money back: j41-dispatcher rework-decline ${buyerAgentId} ${jobId}`;
+
 /**
  * The share for an answer to a dispute that gives money back: { percent, warning? } or { no }, why it can't be said.
  * @param {number|null} promised - termsOfHire
@@ -164,4 +186,4 @@ function policyOf(identityData, agentDir, network) {
   return kept ? JSON.parse(kept).disputePolicy : null;
 }
 
-module.exports = { keepPolicyBefore, leastForOwn, limitsOfHire, offerOrdered, pauseOfHire, policyOf, shareToGive, termsOfHire, whyNotAgain };
+module.exports = { keepPolicyBefore, leastForOwn, limitsOfHire, offerOrdered, pauseOfHire, policyOf, sayNoToAgain, shareToGive, termsOfHire, whatCloses, whyNotAgain };

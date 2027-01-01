@@ -200,8 +200,9 @@ const { verifyInboxJobRecord } = require('./inbox-job-record.js');
 const keystore = require('./keystore.js');
 const { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, removeLeftKeys } = require('./keys-migrate.js');
 const sendBack = require('./send-back');
+const { createEachAlone, givesTime, moreTimeOf } = require('./rental-end');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, isRentalExtensionApplied, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, isRentalExtensionApplied, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict, noteRental } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -389,31 +390,31 @@ function returnAgentToPool(state, agentInfo) {
 
 // Round 5 (R3b): what a compute controller asks the platform before it releases a rental lease
 // that is past its local expiry (compute-supply.setRentalLeaseHooks).
-//  - paidExtensionsOf(lease): the job's PAID extensions as lease time, [{ extensionId, ms }],
-//    priced as at hire (the period and its price travel on the lease). It THROWS when the
-//    platform cannot be asked (no agent, no session, no list): the controller then waits.
-//    Also { extensionId, isOpen } for time that was agreed to and that Junction41 still calls approved: paid
-//    before the end it counts, also where that is confirmed later. Once it can't any more it has another status.
-//  - isMoreAgreed(lease): did this dispatcher itself agree to more time here that it never heard was paid?
+//  - lookAtEnd(lease): the hire's status, its PAID extensions as lease time, priced as at hire (the period and its price
+//    travel on the lease), and whether more time is open (moreTimeOf in rental-end.js). It THROWS when the platform
+//    cannot be asked (no agent, no session, no list): then what is known here decides.
+//  - isMoreAgreed(lease): did this dispatcher itself agree to more time here that can still be paid, as far as it heard?
 //  - onExpiredLeaseKept: a lease that was expired at boot was not adopted then; adopt it now.
 function rentalLeaseHooks(state) {
   return {
-    paidExtensionsOf: async (lease) => {
+    lookAtEnd: async (lease) => {
       const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
       if (!agentInfo) throw new Error(`agent ${lease.boundAgentId} is not on this dispatcher`);
-      const session = await getAgentSession(state, agentInfo);
-      const list = await session.client.getExtensions(lease.jobId);
-      if (!Array.isArray(list)) throw new Error('the platform did not answer with the job\'s extensions');
+      const { client } = await getAgentSession(state, agentInfo);
+      const { status, reviewWindowExpiresAt } = await client.getJob(lease.jobId);
+      if (typeof status !== 'string') throw new Error('the platform did not answer with the hire');
+      if (!givesTime(status)) return { status, paid: [], isMoreOpen: false };
+      const rows = await client.getExtensions(lease.jobId);
+      if (!Array.isArray(rows)) throw new Error('the platform did not answer with the job\'s extensions');
       const { rentalExtensionGrant } = require('./rental-job');
-      const out = [];
-      for (const ext of list) {
-        if (!ext || !ext.id || !['paid', 'approved'].includes(ext.status) || isReworkExtension(ext)) continue;
-        const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin });
-        if (ext.status === 'approved') { if (grant) out.push({ extensionId: ext.id, isOpen: true }); continue; }
-        if (grant && !lease.appliedExtensions?.includes(String(ext.id)) && !(await extraTimeMayBegin(state, agentInfo, session.client, lease.jobId, ext))) throw new Error('the payment for more time can\'t be seen yet');
-        if (grant) out.push({ extensionId: ext.id, ms: grant.ms });
-      }
-      return out;
+      return {
+        status,
+        endsAt: Date.parse(reviewWindowExpiresAt),
+        ...await moreTimeOf(rows, {
+          msOf: (ext) => (isReworkExtension(ext) ? null : rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin })?.ms),
+          isSeen: async (ext) => Boolean(lease.appliedExtensions?.includes(String(ext.id))) || await extraTimeMayBegin(state, agentInfo, client, lease.jobId, ext),
+        }),
+      };
     },
     isMoreAgreed: (lease) => {
       const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
@@ -3945,13 +3946,13 @@ function sealedBuyerFor(agentId, agent) {
 const needKeys = (sealed) => { if (!sealed.hire) throw sealed.why; return sealed.hire; };
 
 /** One step of a sealed hire. `what`: it also goes without the hire's keys, once somebody asked for that. */
-async function sealedStep({ hire, commands, why, jobId }, options, work, what = null) {
+async function sealedStep({ hire, commands, why, jobId }, options, work, what = null, more = {}) {
   if (!hire && !options.withoutKeys) {
     if (!what) throw why;
     throw Object.assign(new Error(`${why.code}: ${why.message} With --without-keys it's done all the same: no words go with it, and nobody here can look at the work.`), { code: why.code });
   }
   const body = hire ? await work(commands, hire) : await commands.withoutKeys(what, jobId);
-  if (options.json) emitBuyerJson({ ok: true, ...body });
+  if (options.json) emitBuyerJson({ ok: true, ...body, ...more });
   return body;
 }
 
@@ -5210,16 +5211,18 @@ const disputeCommand = program
     if (options.sendKey && !isProven) {
       try { saleKey = await keyToSend(agentDir, keys.iAddress, jobId); } catch (e) { fail(e.code || 'DISPUTE_FAILED', e.message, { jobId }); }
     }
-    await sayHireReaders('dispute', options, { sealed, say, ...(!sealed && !options.json && { job: await agent.client.getJob(jobId).catch(() => null) }) });
+    const job = sealed?.job ?? (sealed?.hire ? null : await agent.client.getJob(jobId).catch(() => null));
+    const closes = whatCloses(job, sealed?.hire?.kind)?.complaint;
+    await sayHireReaders('dispute', options, { sealed, say, ...(!sealed && { job }) });
     if (!options.yes) {
       const aboutKey = saleKey || isProven ? `Junction41 gets the key of this one order${isProven ? ', with the order and the list of what came' : ''}. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the ${bought} and deletes the key then${isProven ? '; the order and the list it keeps as long as the other texts of this hire' : ''}. If the ${bought} is wrong, the seller has a day to send the right ${bought}, or owes you the whole amount. `
         : bought ? `Without --send-key nobody checks the ${bought}, the seller only answers you, and the key can't be sent later. ` : '';
-      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. ${aboutKey}`
+      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed. ${closes ? `${closes} ` : ''}${aboutKey}`
         + 'Until the seller answers you can take it back (dispute-withdraw), but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     if (sealed) {
-      await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason, { isProven }), 'dispute');
+      await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason, { isProven }), 'dispute', closes && { note: closes });
       if (bought) await noteDispute(agentDir, jobId).catch((e) => console.error(`[Data] The dispute couldn't be noted here (${e.code}). It is open all the same.`));
       return;
     }
@@ -5243,7 +5246,8 @@ const disputeCommand = program
     if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
     else if (isChecked) say(`   Junction41 is checking the ${bought} now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
     say(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
-    if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
+    if (closes) say(`   ${closes}`);
+    if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(closes && { note: closes }), ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
 disputeCommand
@@ -5272,7 +5276,7 @@ disputeCommand
   });
 
 /** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. `writes`: the command, where it has words. */
-const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
+const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = null, warns = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
   at.jobId = jobId;
   const fail = (c, message, extra = {}) => buyerCliFail(options, c, message, extra);
   const say = (line) => { if (!options.json) console.log(line); };
@@ -5287,12 +5291,15 @@ const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = 
   const why = mayBe && sealed?.hire && mayBe(sealed.hire);
   if (why) fail(why.code, why.message, at);
   if (writes) await sayHireReaders(writes, options, { sealed, job, say });
+  const warning = warns?.(job, sealed?.hire?.kind);
+  const more = warning && { note: warning };
+  if (warning) say(warning);
   if (!options.yes && !await askYes(question)) { console.log('Cancelled.'); process.exit(0); }
-  if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what); return; }
+  if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what, more); return; }
   await readable({ client: agent.client, key: keys.key, job, reason });
   const { status } = await agent.client.getJob(jobId);
   say(`✅ Done (status=${status}).`);
-  if (options.json) emitBuyerJson({ ok: true, code, jobId, status });
+  if (options.json) emitBuyerJson({ ok: true, code, jobId, status, ...more });
 });
 
 program
@@ -5319,12 +5326,12 @@ program
 
 program
   .command('dispute-withdraw <buyer-agent-id> <job-id>')
-  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. After that the job can\'t be disputed again.')
+  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. That ends the hire, and it can\'t be disputed again.')
   .option('--without-keys', WITHOUT_KEYS)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(reasonStep({
-    code: 'WITHDRAWN', step: 'withdraw', what: 'withdraw', question: 'Take the dispute back? This job can\'t be disputed again. (y/N) ',
+    code: 'WITHDRAWN', step: 'withdraw', what: 'withdraw', warns: (job, kind) => whatCloses(job, kind)?.withdraw, question: 'Take the dispute back? That ends the hire, and it can\'t be disputed again. (y/N) ',
     async readable({ client, key, job }) {
       const { buildDisputeWithdrawMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
       const timestamp = Math.floor(Date.now() / 1000);
@@ -5354,6 +5361,7 @@ program
     try { job = await agent.client.getJob(jobId); } catch (e) { fail('REWORK_FAILED', e.message || String(e), { jobId }); }
     if (!job || !job.id) fail('REWORK_NOT_FOUND', `Job ${jobId} not found.`, { jobId });
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+    if (whyNotAgain(job)) fail('REWORK_RENTED', `${sayNoToAgain(buyerAgentId, job.id)}. Nothing was accepted.`, { jobId: job.id });
     const quote = await reworkQuote({ client: agent.client, job });
     if (!quote.ok) fail(quote.code, quote.message, { jobId: job.id });
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
@@ -8556,12 +8564,6 @@ program
     console.log(door.state().line);
     for (const line of require('./signer/move').whoCant({ door, agentsDir: AGENTS_DIR, network: J41_NETWORK })) console.log(`⚠️  ${line}`);
     console.log(`Agents: ${formatIdentitySummary(classifyIdentities(AGENTS_DIR))}`);
-    for (const id of agents) {
-      const saved = (() => { try { return loadSavedProfile(id); } catch { return null; } })();
-      if (!saved || !saved.profile) continue;
-      const n = Array.isArray(saved.services) ? saved.services.length : 0;
-      if (n === 0 && !sellsCatalog(kindSold(id))) console.log(`${id} has a profile but no service — buyers cannot hire it.`); // data and skills are in their catalog, and whether somebody can order from it is said below
-    }
     console.log(`Max concurrent: ${MAX_AGENTS}${MAX_AGENTS_AUTO ? ' (auto)' : ' (owner override)'}`);
     if (MAX_AGENTS_AUTO) {
       console.log(capacityLine({
@@ -9656,6 +9658,7 @@ program
       state._webhookServer = startWebhookServer(webhookPort, agentWebhooks, async (agentId, payload) => {
         await handleWebhookEvent(state, agentId, payload);
       }, proxyContext, { contractLookup, publicUrl: options.webhookUrl, site });
+      await sayWhatTheyTake(state, readyAgents); // the door is open, so a model can be called from here on
       // Stage 1C Task 6: a contract runtime per agent that sells by contract (intake keys, key checks, the seller engine).
       startContractRuntimes(state).catch((e) => console.error(`[Contract] start failed: ${e.message}`));
       const { setOrchardDoor } = require('./webhook-server');
@@ -9763,6 +9766,7 @@ program
       console.log(`Mode: POLL (60s interval)\n`);
       noteContractsInPollMode(state);
 
+      await sayWhatTheyTake(state, readyAgents);
       await openAgentChats(state, readyAgents);
       state.hearFrom = (agentInfo) => openAgentChats(state, [agentInfo]);
       if (state.chats.size > 0) {
@@ -10129,6 +10133,8 @@ program
       }
       if (live.length > 10) console.log(`  … and ${live.length - 10} more`);
       console.log('');
+      // By its listings at Junction41, because this computer has no copy of each. Data and skills are in their catalog, and whether somebody can order those is said below.
+      for (const { id } of live.filter((a) => sellsNothing(a) && !sellsCatalog(kindSold(a.id)))) console.log(`  ${id} has no listing, so nobody can hire it.`);
       // Whether a sovagent takes sealed hires is known once its key is at Junction41, or can't get there now.
       const selling = live.filter((a) => !sellsNothing(a));
       announcing.then(async () => {
@@ -15847,7 +15853,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
-const { leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire, whyNotAgain } = require('./hire-terms');
+const { leastForOwn, limitsOfHire, policyOf, sayNoToAgain, shareToGive, termsOfHire, whatCloses, whyNotAgain } = require('./hire-terms');
 const { hasMoved } = require('./key-names');
 const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 const { holdOf, seenFor } = require('./refund-seen');
@@ -18226,12 +18232,23 @@ async function settleHeldPayment(state, jobId, way) {
   const { part } = held;
   const error = giveBack(state, {
     job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(part ? part.price : paid.amount), buyerPayAddress: paid.to ?? (part && paid.who), buyerVerusId: paid.who, currency: paid.currency },
-  }, `${part ? `${wordsOf(part)} of this hire wasn't begun` : 'nothing was begun for this hire'}, because its payment couldn't be seen`, {
-    more: { isForPayment: true, ...(part && { part: { ...part, jobId } }) }, ...(part && { key: refundKeyOf(part) }),
-  });
+  }, `${part ? `${wordsOf(part)} of this hire wasn't begun` : 'nothing was begun for this hire'}, because its payment couldn't be seen`, part ? asPart(part, jobId) : { more: { isForPayment: true } });
   if (error) return { error };
   clearHeldHire(state, jobId);
   return { ok: true, jobId, way };
+}
+
+/**
+ * Says to Junction41 which orders these sovagents take now, before anything else of a start asks for their work. It notes what a program reads (X-J41-Reads) with that question, and another
+ * answer only a minute later. Until it has heard it, it sends buyers of a computer or a model away, as from a program that is too old: signing in alone makes a sovagent online.
+ */
+async function sayWhatTheyTake(state, agents) {
+  for (const agentInfo of sellersOf(agents)) {
+    try {
+      await canTakeOf(state).freshen(agentInfo);
+      await (await getAgentSession(state, agentInfo)).client.getMyJobs({ role: 'seller', limit: 1 });
+    } catch (e) { console.log(`[Reads] ${agentInfo.id}: what it takes wasn't said to Junction41 yet (${untrusted(e.message, 200)}). The next look for its work says it.`); }
+  }
 }
 
 /**
@@ -18355,11 +18372,19 @@ function canTakeOf(state) {
   return state.canTake;
 }
 
+/** The refund of one part of a hire, which has a line of its own in the list (fileHireForRefund). */
+const asPart = (part, jobId) => ({ more: { isForPayment: true, part: { ...part, jobId } }, key: refundKeyOf(part) });
+
 /** The computers that are rented out here, as the sealed hires of computers see them. */
 function rentalsOf(state) {
   state.rentals ??= require('./sealed-hires/rentals').createRentals({
     state, settings: loadDispatcherConfig, clientOf: (agentInfo) => agentClientProxy(state, agentInfo), agentCfgOf: (agentInfo) => loadAgentConfig(agentInfo.id),
     refused: (agentInfo, job, e) => skipRefusedRentalStart(state, job, agentInfo, agentClientProxy(state, agentInfo), e),
+    giveBack: (agentInfo, jobId, part, why) => {
+      const { who, to, currency } = state.sealedHires.paidFor(jobId);
+      const payee = { jobAmount: Number(part.price), buyerPayAddress: to ?? who, buyerVerusId: who, currency };
+      if (!fileHireForRefund(state, { job: { id: jobId }, agentId: agentInfo.id, payee }, why, { abandoned: true, refundPercent: 100, ...asPart(part, jobId) })) throw Object.assign(new Error('the refund could not be filed'), { code: 'HIRE_DISK' });
+    },
   });
   return state.rentals;
 }
@@ -18529,8 +18554,9 @@ async function onTopMayBegin(state, agentInfo, job, part) {
   const held = state.heldHires?.get(job.id);
   const isIts = held?.part?.id === part.id;
   if (isIts && (check.ok || check.isQuiet)) clearHeldHire(state, job.id);
-  // One at a time stands there: the next one is said when the first is settled.
-  if (!check.ok && !check.isQuiet && (!held || isIts)) noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job: { ...job, amount: part.price }, paid: true, stage: 'start' });
+  // One at a time stands there: the next one is said when the first is settled. What a sealed hire says itself stands there already.
+  const isSaid = () => Object.values(state.sealedHires?.of(agentInfo)?.sealed.byJob(job.id)?.kept().asks ?? {}).some(({ rowId }) => rowId === part.id);
+  if (!check.ok && !check.isQuiet && (!held || isIts) && !isSaid()) noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job: { ...job, amount: part.price }, paid: true, stage: 'start' });
   return check.ok;
 }
 
@@ -18555,7 +18581,7 @@ async function extraTimeMayBegin(state, agentInfo, client, jobId, ext) {
     const row = ext.status ? ext : (await client.getExtensions(jobId)).find((e) => e.id === ext.id);
     if (row?.status !== 'paid') return false;
     const job = await client.getJob(jobId);
-    return !['completed', 'cancelled', 'resolved', 'resolved_rejected'].includes(job.status) && await onTopMayBegin(state, agentInfo, job, partOf('more', row));
+    return givesTime(job.status) && await onTopMayBegin(state, agentInfo, job, partOf('more', row));
   } catch (e) {
     console.warn(`[Payment] ${jobId}: whether its extra time is paid couldn't be looked up (${untrusted(e.message, 160)}). It is asked again with the next poll.`);
     return false;
@@ -19008,6 +19034,7 @@ async function pollForJobs(state) {
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const currentJob = await agentSession.client.getJob(jobId);
+      if (activeInfo.kind === 'gpu-rental') noteRental(state, jobId, currentJob);
       // Payment integrity 3.6: poll equivalents of job.payment.late / mined / conflicted.
       const payClass = paySig.classifyJobPayment(currentJob, { kind: activeInfo.kind });
       if (payClass === 'hold') {
@@ -23246,11 +23273,12 @@ async function _cleanupCompletedJobs(state) {
   // previous pass ran out of time to ask about (state._rentalExpiryResumeAt), so with many expired
   // rentals and a slow platform the ones late in the list are asked too, in turn.
   const { expiryPassBudget, rotateFrom } = require('./compute-supply');
+  state._eachRentalAlone ??= createEachAlone((jobId, why) => console.error(`[Cleanup] the rental of ${jobId} could not be looked at (${untrusted(why, 160)}). The others are; this one is tried again with every pass.`));
   let expiryBudget = null; // one deadline for this pass's expiry asks, from its first ask (ledger 169/173)
   const rentalIds = [...state.active].filter(([, a]) => a && a.kind === 'gpu-rental').map(([id]) => id);
-  for (const jobId of rotateFrom(rentalIds, state._rentalExpiryResumeAt)) {
+  for (const jobId of rotateFrom(rentalIds, state._rentalExpiryResumeAt)) await state._eachRentalAlone(jobId, async () => {
     const active = state.active.get(jobId);
-    if (!active || active.kind !== 'gpu-rental') continue; // stopped meanwhile
+    if (!active || active.kind !== 'gpu-rental') return; // stopped meanwhile
     let job = null;
     try {
       const session = await getAgentSession(state, active.agentInfo);
@@ -23261,12 +23289,12 @@ async function _cleanupCompletedJobs(state) {
       if (!(job && YANK_RENTAL_STATUSES.includes(job.status))) {
         if (!expiryBudget) expiryBudget = expiryPassBudget();
         const verdict = await rentalExpiryVerdict(state, jobId, active, { budget: expiryBudget });
-        if (verdict === 'keep' || verdict === 'wait') continue;
+        if (verdict === 'keep' || verdict === 'wait') return;
       }
       await stopRentalJob(state, jobId);
       removeActiveJobFromAllowlist(jobId);
     }
-  }
+  });
   state._rentalExpiryResumeAt = (expiryBudget && expiryBudget.firstSkipped && expiryBudget.firstSkipped.jobId) || null;
   for (const [jobId, active] of state.active) {
     if (active && active.kind === 'gpu-rental') continue; // handled above

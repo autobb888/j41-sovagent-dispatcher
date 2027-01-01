@@ -1,6 +1,7 @@
 'use strict';
 /** A computer that somebody rents in a sealed hire, with the buyer's own commands: the way in, more time, and the end (helpers/sealed-way-cli.js). */
 process.env.NODE_ENV = 'test';
+require('./helpers/own-home');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -79,6 +80,14 @@ test('through Junction41\'s relay the port is the one of now, and a computer tha
   x.front = ({ at }) => (at.endsWith('/compute-edge/attach') ? { status: 409, code: 'COMPUTE_EDGE_SELLER_AWAY', message: gone } : undefined);
   const long = await x.run(['rental-access', 'one', hired.job.id]);
   assert.deepEqual([long.status, long.out.code, long.out.message], [1, 'RENTAL_ACCESS_FAILED', gone], 'what Junction41 says of it, as it is');
+  x.front = null;
+  await x.s.relayed(false);
+  await x.s.look(hired);
+  assert.equal((await x.s.told(hired)).length, 3);
+  const now = (await x.run(['rental-access', 'one', hired.job.id])).out;
+  assert.deepEqual([now.relay, now.changed, now.host === 'edge.example.com'], [false, true, false]);
+  assert.equal((await x.run(['rental-access', 'one', hired.job.id])).out.changed, false, 'said once');
+  assert.doesNotMatch((await x.run(['rental-access', 'one', hired.job.id], { typed: '' })).stdout, /One connection at a time/, 'a computer that is reached directly has no such limit');
 });
 
 test('more time is asked for and paid while the computer runs, which Junction41 calls delivered: its end moves', async (t) => {

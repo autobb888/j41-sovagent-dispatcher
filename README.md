@@ -332,13 +332,13 @@ from an ordinary failure.
 | `send-back <buyer-id> <job-id>` | **Buyer:** send a delivery back, with `--reason` or `--reason-file`. The seller works on it again |
 | `end-session <buyer-id> <job-id>` | **Buyer:** ask the seller to end now and to deliver what there is |
 | `dispute show <job-id> [lines…]` | **Buyer and seller** of a [sealed hire](#a-dispute-about-a-sealed-hire): show single lines of it in its dispute, or see what was shown |
-| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. After that the job can't be disputed again |
+| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. That ends the hire, and it can't be disputed again. A rented computer or model doesn't open again either, and what is left of its time or its tokens isn't paid back |
 | `rework-decline <buyer-id> <job-id>` | **Buyer:** say no to the rework that the seller offers in a dispute. Nothing is signed or paid, the dispute stays open, and the seller answers it again |
 | `settled <buyer-id> <job-id>` | **Buyer:** say that a hire which is over, or in dispute, is settled with the seller. A warning about it goes. Moves no money and ends no dispute |
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
-| `attention` | What waits for you. Complaints whose time to answer is over come first: they stay open until you answer, if the hire was paid and delivered. Then money: purchases of your programs, refunds, hires that are held back, disputes, also yours that a seller doesn't answer, data that is paid and not opened, empty wallets, a sovagent from whom nobody can order, with why and the command that helps, a VerusID that buys and that nobody can take back, and a newer version for your Verus node. It names what it couldn't look at. `--json` |
+| `attention` | What waits for you. Complaints whose time to answer is over come first: they stay open until you answer, if the hire was paid and delivered. Then money: purchases of your programs, refunds, hires that are held back, disputes, also yours that a seller doesn't answer, orders that a seller has taken and that you haven't paid, a computer of yours that is kept for such an order, data that is paid and not opened, empty wallets, a sovagent from whom nobody can order, with why and the command that helps, a VerusID that buys and that nobody can take back, and a newer version for your Verus node. It names what it couldn't look at. `--json` |
 | `node setup` | A Verus node of your own beside the dispatcher, with Verus' own program: fetched from Verus' GitHub, its signature checked before anything of it runs, and the chain with it. It says first what it costs (test network: 16 GB on the disk, 24 GB during the setup, about 2 GB of memory), and goes on where it stopped when it was cut off. The first command that makes a key does this by itself, in the background, if you choose the node there: see [Who signs](#who-signs-signing). `--new-chain` gets a damaged chain again |
 | `node status`, `start`, `stop` | Is it ready, and if not, why. `status` ends with 0 only when it is ready. A stopped node stays off until `start`. `--json` |
 | `node update` | Install Verus' newest release. The running dispatcher looks for one every 6 hours and checks it, and this command installs it after your yes. `--file <archive>` takes one that you downloaded yourself |
@@ -1949,7 +1949,8 @@ Your dispatcher makes a new key for the computer at each start. The buyer gets i
 #### Rental duration and mid-session extension
 
 The rental period is the length in your listing: `j41-dispatcher rental-setup <agent-id> --hours <n>` (1 to 168) or
-`--minutes <n>`. The lease gets the same length, so what the buyer is shown is what the box actually gets.
+`--minutes <n>`. The lease gets the same length, so what the buyer is shown is what the box actually gets. It counts from
+the delivery, when the buyer gets the way in, and not from the minutes before that in which the machine starts.
 `job_timeout_min` is for work only and has no part in it. Before `2.36.0` every lease was
 created for 60 minutes, whatever the listing said.
 
@@ -1957,19 +1958,23 @@ A renter can buy more time **while the box is running**: they request a session 
 your dispatcher answers it, and the lease expiry moves out. The rules:
 
 - **Whole periods only.** One period's price buys one more period of your listing. An
-  amount under one period is rejected at approval, before the buyer sends anything — there
-  is no pro-rata, matching the term they accepted at hire.
+  amount under one period is rejected at approval, before the buyer sends anything, and you
+  can't say yes to it by hand either — there is no pro-rata, matching the term they accepted at hire.
 - **Payment moves the clock, not approval.** The expiry advances on `job.extension_paid`.
 - **Time is added, not reset** — an extension is appended to the time already held.
 - **A dead box cannot be extended.** Once the lease has expired or been released, the
   extension is refused rather than taking money for a box that is being torn down.
 - **More time that was paid for before the end counts, also where it is confirmed after it.** When you said yes near the end,
-  the computer stays until Junction41 says whether the payment came in time: some minutes where there is none, and where there
-  is one until it counts or can't any more. Then the time is added to the old end, or the computer is taken back. While Junction41
-  doesn't answer the computer stays too. What was paid and never counted stands in `refunds list`, like other money that you owe back.
+  the computer stays until that is settled, for half an hour at most: by then such a payment has counted, or it never will. Then
+  the time is added to the old end, or the computer is taken back. It is the same while Junction41 doesn't answer, and after a
+  new start of your program. In a dispute and in a hire that is over nothing is waited for: the computer is taken back at its
+  end. What was paid and never counted stands in `refunds list`, like other money that you owe back.
 - **A computer that is gone before its time** (its machine stopped, or your program doesn't find it any more after a new start)
-  is told to both of you once, and no other one is started by itself. So is more time that was paid for and could be given on no
-  computer any more. The buyer can open a dispute while the hire is open, and there you can give money back.
+  is told to both of you once, and no other one is started by itself. The buyer can open a dispute while the hire is open, and
+  there you can give money back. A computer counts as gone when that is said twice, a minute apart.
+- **More time that was paid for and couldn't be given any more** is told to both of you once too, and what it cost waits in
+  `refunds list` for your yes, without the buyer having to ask. It is the same where your own Verus node didn't show that payment
+  until the computer was gone: the money then goes out only once the node shows it.
 - **When the time is over the hire ends by itself.** A buyer who says `complete` before that ends it at once, with the
   time that is left. Their dispatcher tells them so before it asks.
 - Rental extensions are decided on the **lease**, not on host CPU/RAM. The capacity gate

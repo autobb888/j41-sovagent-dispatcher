@@ -608,6 +608,12 @@ test('a rework: only with the buyer\'s signature, at the price that was offered,
   s.pass(31 * MIN);
   await s.program.poll();
   assert.equal(stateOf(s, h.job).code, 'HIRE_REJECTION_UNPROVEN');
+  // The buyer's yes may be on its way: that it isn't here is said at the next look, and not at the first.
+  const isSaid = () => s.lines.some((l) => l.includes('HIRE_REJECTION_UNPROVEN'));
+  assert.equal(isSaid(), false);
+  s.pass(MIN);
+  await s.program.poll();
+  assert.equal(isSaid(), true);
   const ts = Math.floor(s.clock.at / 1000);
   await s.asBuyer(h.job, 'dispute/rework-accept', { timestamp: ts, signature: signedBy(BUYER, `J41-REWORK-ACCEPT|Job:${h.buyer.ref}|Ts:${ts}`) });
   h.job.reworkCost = 0.1; // Junction41 took less from the buyer

@@ -103,7 +103,10 @@ const BUYERS = [
   [['review-session', 'agent-1', SELLER, '--rating', '4'], {}, `Send a rating of 4 for your last session with ${SELLER}? It can't be changed later.`],
   [['inbox', 'agent-1'], {}, 'Publish pending job_record, review, and attestation items for agent-1? This spends identity-update fees. Leave it running until the write confirms.'],
   [['cancel', 'agent-1', JOB], { status: 'requested' }, `Cancel job ${JOB}? That can't be undone, and coins already paid don't come back by themselves.`],
-  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed, and a rental's connection ends at once. Until the seller answers you can take it back (dispute-withdraw), but then you can't dispute this job again. No coins come back by themselves.`],
+  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed. Until the seller answers you can take it back (dispute-withdraw), but then you can't dispute this job again. No coins come back by themselves.`],
+  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'delivered', serviceType: 'gpu-rental' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed. The connection to the computer ends at once. Taking the complaint back later doesn't open it again: that ends the hire, and what is left of the time isn't paid back. Until the seller answers you can take it back (dispute-withdraw), but then you can't dispute this job again. No coins come back by themselves.`],
+  [['dispute', 'agent-1', JOB, '--reason', 'late'], { status: 'in_progress', serviceType: 'api-endpoint' }, `Open a dispute on job ${JOB}? The seller gets your reason, signed. The model answers no more of your calls from then on. Taking the complaint back later doesn't change that: it ends the hire, and what is left of the tokens isn't paid back. Until the seller answers you can take it back (dispute-withdraw), but then you can't dispute this job again. No coins come back by themselves.`],
+  [['dispute-withdraw', 'agent-1', JOB], { status: 'disputed' }, `Take the dispute back? That ends the hire, and it can't be disputed again.`],
   [['rework-accept', 'agent-1', JOB], { status: 'disputed' }, `Accept the seller's offer to redo job ${JOB}? That can't be taken back. It comes on top of what you paid, and costs 1 VRSCTEST + 0.05 platform fee = 1.05 VRSCTEST, to be paid within 24h (\`j41-dispatcher pay-rework agent-1 ${JOB}\`).`],
 ];
 
@@ -136,6 +139,22 @@ test('to do it again is no answer to a dispute about a computer or the calls of 
     assert.match(stdout + stderr, says, serviceType);
     assert.deepEqual([code === 0, writes()], [false, []], serviceType);
   }
+});
+
+test('a dispute about what is rented, also in a hire from before: with --yes too the buyer reads that it closes at once, and nobody else reads that', async (t) => {
+  const { s, run, writes } = await setUp(t);
+  s.answers = ({ at, send }) => at === `POST /v1/jobs/${JOB}/dispute` && (send(200, { data: { id: JOB, status: 'disputed' } }), true);
+  for (const [serviceType, says] of [['gpu-rental', /The connection to the computer ends at once\. Taking the complaint back later doesn't open it again/], ['api-endpoint', /The model answers no more of your calls from then on\./], ['agent', null]]) {
+    s.job = { status: 'delivered', serviceType, jobHash: 'ab'.repeat(32) };
+    const { code, stdout, stderr } = await run(['dispute', 'agent-1', JOB, '--reason', 'late', '--yes']);
+    assert.equal(code, 0, stdout + stderr);
+    if (says) assert.match(stdout, says);
+    else assert.doesNotMatch(stdout, /at once|from then on/);
+    const { note = '' } = JSON.parse((await run(['dispute', 'agent-1', JOB, '--reason', 'late', '--yes', '--json'])).stdout);
+    if (says) assert.match(note, says);
+    else assert.equal(note, '');
+  }
+  assert.equal(writes().length, 6);
 });
 
 /** The commands of the owner that want a terminal: what didn't happen, and what a no says. */

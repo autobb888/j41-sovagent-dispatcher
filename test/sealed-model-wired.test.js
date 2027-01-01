@@ -40,7 +40,7 @@ async function dispatcher(s) {
     agents: [sovagent], active: new Map(), seen: new Map(), queue: [], available: [sovagent], pendingPayment: new Map(), retries: new Map(), capabilities: new Map([[s.id, { services: [{ serviceType: 'api-endpoint' }] }]]),
     emitEvent: (event, data) => { s.events.push([event, data]); }, chainSource: { describe: () => ({ state: 'configured' }), getIdentityNow: async (who) => (who === SELLER ? { iAddress: SELLER, identity: s.identity } : null) },
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], proxyContext: { agentConfigs: s.door },
-    _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client }, _sealedHiresOn: true, hireChecks: { ...AS_SIGNED, ofBuyer: async () => ({ ok: true }), signedBy: async () => true }, paymentLook: AS_PAID,
+    _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client }, _sealedHiresOn: true, warnings: { of: async () => new Map() }, hireChecks: { ...AS_SIGNED, ofBuyer: async () => ({ ok: true }), signedBy: async () => true }, paymentLook: AS_PAID,
   };
   const service = cli.sealedHiresOf(state);
   const p = { sovagent, client, state, service, said: () => service.of(sovagent).seller.list() };

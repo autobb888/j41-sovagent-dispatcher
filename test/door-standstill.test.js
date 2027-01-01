@@ -269,6 +269,15 @@ test('the owner\'s list says in words why work isn\'t here: at once, and after h
   assert.equal(by.node.do, 'j41-dispatcher purchases show node');
 });
 
+test('the owner complained about a rental, and its seller offers to do that again: the owner reads that only a no helps, and the command for it', async (t) => {
+  const of = (id, kind) => ({ id, kind, seller: 'iSeller', offer: { sellerName: 'shop@' }, buyerAgent: 'one', jobId: `job-${id}`, state: 'needs_owner', reason: 'owners_complaint', spent: '1.05000000', paid: [], updatedAt: ago(1), asks: [{ id: 'rework', what: 'rework', amount: '0.50000000' }] });
+  const { items } = await attention.collect({ dir: folder(t), running: { book: () => ({ list: () => [of('box', 'compute'), of('llama', 'model'), of('text', 'agent')], damaged: () => [] }), held: () => [], disputes: async () => ({ items: [], notAsked: [] }), unpaid: async () => ({ items: [], notAsked: [] }) } });
+  const by = Object.fromEntries(items.map((i) => [i.id, i]));
+  assert.deepEqual(['box', 'llama', 'text'].map((id) => by[id].do), ['j41-dispatcher rework-decline one job-box', 'j41-dispatcher rework-decline one job-llama', 'j41-dispatcher rework-accept one job-text']);
+  assert.match(by.box.text, /^You complained about the use of a computer from shop@, and the seller offers to do it again\. What is rented.* a yes brings you nothing\. Say no/);
+  assert.match(by.llama.text, /about the use of a model from/);
+});
+
 test('SovGuard doesn\'t answer while the work is delivered: the command in the owner\'s list lets it through, message by message and file by file', async (t) => {
   const guard = await madeUpSovguard(t);
   const x = await createDoorScene(t, { toml: guard.toml(`selling = "off"\nbuying = "${guard.address}"\non_down = "hold"`) });

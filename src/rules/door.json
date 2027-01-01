@@ -12,7 +12,7 @@
   "disputed": {
     "isOver": false,
     "what": "The seller has to answer, or to pay back: see `reason`.",
-    "whatRented": "The seller has to answer, or to pay back: see `reason`. Meanwhile nobody gets in. `withdraw` doesn't open it again: it ends the purchase, and what is left of its time or its tokens isn't paid back."
+    "whatRented": "The seller has to answer, or to pay back: see `reason`. Meanwhile nobody gets in. `withdraw` doesn't open it again: it ends the purchase, and what is left of its time or its tokens isn't paid back, so that call needs `endNow`."
   },
   "needs_owner": { "isOver": false, "what": "Only the owner can go on: see `reason`." },
   "completed": { "isOver": true, "what": "Done." },

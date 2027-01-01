@@ -1,7 +1,7 @@
 'use strict';
 /**
  * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
- * data that is paid and not opened, wallets that are empty, sovagents from whom nobody can order, VerusIDs that buy and that nobody can take back, and the Verus node. Complaints whose time to
+ * orders that nobody has paid, data that is paid and not opened, wallets that are empty, sovagents from whom nobody can order, VerusIDs that buy and that nobody can take back, and the Verus node. Complaints whose time to
  * answer is over come first (`isOverdue`), then money that waits, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
@@ -18,6 +18,7 @@ const { idOf: reviewIdOf } = require('../door/reviews');
 const { createRuleSpend } = require('../harness-buylist');
 const { guestIn } = require('../hosting/guest');
 const { doorTime, junction41Number } = require('../junction41-rules');
+const { sayNoToAgain, whatCloses } = require('../hire-terms');
 const { createPacksStore } = require('../orders/packs-store');
 const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { NOT_REDONE, adviceFor } = require('../send-back');
@@ -79,6 +80,7 @@ function aboutPurchase(p, now) {
     const cost = p.asks.find((a) => a.id === 'rework')?.amount;
     const isFree = !(Number(cost) > 0);
     const hire = `${p.buyerAgent} ${p.jobId}`;
+    if (isRented(p.kind)) return { amount: null, isMoney: true, text: `You complained about ${what}, and the seller offers to do it again. ${sayNoToAgain(p.buyerAgent, p.jobId)}`, do: `j41-dispatcher rework-decline ${hire}` };
     return { amount: isFree ? null : feeOn(cost), isMoney: true, text: `You complained about ${what}, and the seller offers to do it again, ${isFree ? 'for nothing' : 'for that price'}. Your program can't answer that. No: j41-dispatcher rework-decline ${hire}`, do: `j41-dispatcher rework-accept ${hire}` };
   }
   // Junction41 has the work as delivered, and it couldn't be had here: the time to complain runs all the same.
@@ -220,7 +222,7 @@ function heldHires(list) {
 }
 
 /** What a dispute asks of whoever runs this sovagent: see running.js for `is`. `isGuest`: they run it for somebody else, who alone can give money back (hosting/commands.js). */
-function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen, endedAt, since }, isGuest) {
+function ofDispute({ is, jobId, agentId, serviceType, isSealed, isOverdue = false, staysOpen, endedAt, since }, isGuest) {
   if (is === 'late') {
     return {
       text: `The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn't get the work. That stands until you deliver it or ${isGuest ? 'its owner pays it back' : 'pay it back'}.`,
@@ -229,8 +231,9 @@ function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen,
   }
   if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and it isn\'t there in time. You can complain anew.', do: complainWith(agentId, jobId) };
   if (is === 'unanswered') {
+    const closes = whatCloses({ serviceType });
     return {
-      text: `The seller hasn't answered your complaint, and their time for it ended at ${dayOf(new Date(since).toISOString())}. It stays open until they answer it or you take it back, and as long as it does buyers can see a warning beside their name. If you take it back, this job can't be disputed again.`,
+      text: `The seller hasn't answered your complaint, and their time for it ended at ${dayOf(new Date(since).toISOString())}. It stays open until they answer it or you take it back, and as long as it does buyers can see a warning beside their name. If you take it back, this job can't be disputed again.${closes ? ` ${closes.withdraw}` : ''}`,
       do: `j41-dispatcher dispute-withdraw ${agentId} ${jobId}`,
     };
   }
@@ -260,6 +263,18 @@ const disputes = ({ items, notAsked }, agentsDir) => ({
   notAsked,
 });
 
+const ORDERED = { 'gpu-rental': 'a computer', 'api-endpoint': 'the use of a model', dataset: 'data' };
+/** Orders that were taken and that nobody has paid: one of a sovagent here, or one that a computer here is kept for. */
+const unpaid = ({ items, notAsked }) => ({
+  items: items.map(({ is, jobId, agentId, serviceType, buyer, seller, since, until, amount, currency }) => item('order', jobId, {
+    key: `order:${jobId}:${is === 'kept' ? 'seller' : 'buyer'}`, agentId, since, until, amount: amount == null ? null : String(amount), currency,
+    ...(is === 'kept'
+      ? { who: buyer, text: `Your computer is kept for an order of ${said(buyer ?? 'a buyer', 60)}, and it isn't paid yet. Nobody else gets the computer meanwhile. To let go of it, say no to the order.`, do: `j41-dispatcher decline ${agentId} ${jobId}` }
+      : { who: seller, text: `The seller${seller ? ` ${said(seller, 60)}` : ''} has taken your order of ${ORDERED[serviceType] ?? 'work'}, and it isn't paid yet. Nothing is begun before that.`, do: `j41-dispatcher pay ${agentId} ${jobId}` }),
+  })),
+  notAsked,
+});
+
 const byDate = (a, b) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
 const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMoney - a.isMoney) || byDate(a.until, b.until) || byDate(a.since, b.since) || (a.key < b.key ? -1 : 1);
 
@@ -267,7 +282,7 @@ const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMo
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder
  * @param {string} [o.agentsDir]
- * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>, notOrdered?: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
+ * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>, notOrdered?: () => Promise<{items: object[], notAsked: object[]}>, unpaid: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
  * @param {string} [o.whyNot] - why `running` is null
  * @param {(rows: object[], whoOf: (row: object) => string|null) => Promise<object[]>} o.addWarnings - what is noted about the other side of each (warning-mark.js)
  * @returns {Promise<{items: object[], next: null, notAsked: {what: string, why: string}[]}>}
@@ -280,6 +295,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
     ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)], ['the Verus node', () => verusNode(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
     ['what nobody can order', async () => (running ? notOrdered(await running.notOrdered?.() ?? { items: [], notAsked: [] }) : null)],
+    ['orders that nobody has paid', async () => (running ? unpaid(await running.unpaid()) : null)],
   ];
   for (const [what, look] of sources) {
     try {

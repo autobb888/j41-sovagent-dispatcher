@@ -14,6 +14,7 @@
  *   reworkCost()         the price of the rework that the seller offers; acceptRework()
  *   client               Junction41, with the look before money goes in it
  *   access()             the way into what was rented (access.js). Only a sealed one has it
+ *   staysUntil()         how long a rented computer is kept, if no more time comes
  */
 const { createHash } = require('node:crypto');
 const path = require('node:path');
@@ -26,6 +27,7 @@ const { chatNotes } = require('../chat-notes');
 const { isSystemRaisedDispute } = require('../dispute-sweep');
 const { mayHaveArrived } = require('../post-outcome');
 const { promisedUntil } = require('../promised-work');
+const rentalEnd = require('../rental-end');
 const { reviewUntil } = require('../review-window');
 const { HireError } = require('../sealed-hires/errors');
 const { partsOf } = require('../sealed-hires/junction41');
@@ -244,7 +246,14 @@ async function handsOn({ tools, of: { buyerAgent, jobId, isSealed } }) {
     const is = await agent.client.getDispute(jobId);
     return is?.raised_by !== job.sellerVerusId && !isSystemRaisedDispute(is) && !(signature && is?.reason_signature === signature);
   };
-  return { keys, agent, job, isComplaint, isOwners, ...(isGone ? goneHands(job) : sealed ? sealedHands({ ...sealed, tools, me: { buyerAgentId: buyerAgent, keys, agent }, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
+  /** More time may be paid and still wait for its block (../rental-end.js). Read in this order: what comes to count meanwhile is in the end that is read. */
+  const staysUntil = async () => {
+    const rows = await agent.client.getExtensions(jobId);
+    const { status, reviewWindowExpiresAt } = await agent.client.getJob(jobId);
+    const { isMoreOpen } = await rentalEnd.moreTimeOf(rows ?? [], { msOf: (row) => (row.kind === 'rework' ? null : 1), isSeen: async () => true });
+    return rentalEnd.staysUntil({ endsAt: Date.parse(reviewWindowExpiresAt), status, isMoreOpen, isAnswered: true });
+  };
+  return { keys, agent, job, isComplaint, isOwners, staysUntil, ...(isGone ? goneHands(job) : sealed ? sealedHands({ ...sealed, tools, me: { buyerAgentId: buyerAgent, keys, agent }, hire: tools.needKeys(sealed), job }) : readableHands({ tools, buyerAgentId: buyerAgent, keys, agent, job })) };
 }
 
 module.exports = { bothRead, handsOn, noting };

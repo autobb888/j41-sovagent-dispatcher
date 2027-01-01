@@ -261,13 +261,20 @@ test('a stranded payment and the refund of its job: both are owed, in either ord
   assert.equal(await s.why(job), null);
   assert.equal(note(job, 5), null);
   const one = leg();
-  assert.deepEqual([await s.why(one), one.seen], [null, { jobId: s.id, txids: [T2], all: [T2, T1], got: 600000000n }]);
+  assert.deepEqual([await s.why(one), one.seen], [null, { jobId: s.id, txids: [T2], all: [T2, T1], got: 600000000n, own: 100000000n }]);
   assert.equal(note(one, 1), null);
   assert.deepEqual(fs.readdirSync(path.join(s.o.dir, 'paid-back')).map((f) => f.slice(0, 2)).sort(), ['11', '22', '22'], 'it stands at its own payment alone');
   assert.equal(await s.why({ key: s.id, seen: {} }), null, 'the job\'s own still fits');
   // Another one of 1 for the same payment is more than was paid.
   const more = leg({ legId: 'ext:2' });
   assert.match(await s.why({ ...more, key: 'stranded:ext:2' }), /you received 6 for this job, and 6 of it is in another refund \(.*\): this refund asks for 1$/);
+
+  // The same while the job's own hasn't gone back: what else was paid for the job doesn't pay for this payment a second time, and the list says so before anybody agrees.
+  const w = scene({ extensions });
+  const gone = leg({ strandedJobId: w.id });
+  assert.equal(await w.why(gone), null);
+  assert.equal(note(gone, 1, w.o), null);
+  assert.match(await w.why({ ...leg({ legId: 'ext:2', strandedJobId: w.id }), key: 'stranded:ext:2' }), /you received 1 for this job, and 1 of it is in another refund \(stranded:ext:1\): this refund asks for 1$/);
 
   // The other way round, and a job's refund that covers the extension already.
   const t = scene({ extensions });

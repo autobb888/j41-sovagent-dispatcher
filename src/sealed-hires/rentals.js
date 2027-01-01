@@ -16,9 +16,10 @@ const codeIn = (e) => e?.code ?? /^[A-Z][A-Z0-9_]{2,59}\b/.exec(e?.message ?? ''
  * @param {(agentInfo: object) => object} o.clientOf - Junction41's client, signed in as this sovagent
  * @param {(agentInfo: object) => object} [o.agentCfgOf] - its agent-config.json
  * @param {(agentInfo: object, job: object, e: Error) => Promise<{skipped: string}|null>} [o.refused] - a start that waits for something that may come, or null: it failed
+ * @param {(agentInfo: object, jobId: string, part: object, why: string) => void} [o.giveBack] - see computer-way.js
  * @param {object} [o.edge] - for tests: how the relay is reached
  */
-function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), refused = async () => null, edge = {} }) {
+function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), refused = async () => null, giveBack = () => {}, edge = {} }) {
   const rentals = require('../rental-worker');
 
   /** Where the computers of this sovagent come from. Throws where buyers couldn't reach one, or couldn't come in with a key. */
@@ -79,6 +80,7 @@ function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), ref
     access: (jobId) => rentals.accessOf(state, jobId),
     isAccessNew: (jobId) => Boolean(state.active.get(jobId)?.isAccessNew),
     told(jobId) { const active = state.active.get(jobId); if (active) active.isAccessNew = false; },
+    delivered(jobId, at) { const lease = leaseOf(jobId); if (lease) rentals.resolveComputeController(state).noteDelivered(lease.id, at); },
     extend: (jobId, { id, amount }) => rentals.isRentalExtensionApplied({ state, jobId, extensionId: id }) || rentals.applyRentalExtension({ state, jobId, extensionId: id, amount, isPaid: true }).extended,
     isAdded: (jobId, id) => rentals.isRentalExtensionApplied({ state, jobId, extensionId: id }),
     /** May the buyer have more time for this? It is the lease that says so. No: it buys no whole period, or the computer's time is over. `hadOne`: this hire had its computer already. */
@@ -89,6 +91,7 @@ function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), ref
       return rentals.decideRentalExtension({ lease, amount }).approve ? 'yes' : 'no';
     },
     isGone,
+    giveBack,
     /** When the computer's time ends, or ended. Null where its lease isn't known any more. */
     endsAt(jobId) {
       const its = state.active.has(jobId) ? [leaseOf(jobId)] : (rentals.resolveComputeController(state)?.getLeases() ?? []).filter((l) => l.jobId === jobId);

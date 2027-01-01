@@ -595,11 +595,11 @@ function createDoor({
      * Only what is delivered now. A complaint or a "send it back" may have come from the owner, on the website or by phone, and stays as it is. What is rented is over with it, and nothing of
      * what was paid comes back. So whoever takes it for the yes to good work is told that instead, as long as it can be used: only `endNow` ends it.
      */
-    accept: (purchase, endNow) => step(at('delivered'), 'accepted', (hire, p) => {
+    accept: (purchase, endNow) => step(at('delivered'), 'accepted', async (hire, p) => {
       const { status, reviewWindowExpiresAt: end } = hire.job;
       if (status === 'completed') return undefined; // the answer to it got lost
       if (status === 'delivered' || (p.kind === 'model' && status === 'in_progress')) {
-        const isOverByItself = p.kind === 'compute' && Date.parse(end) <= now();
+        const isOverByItself = p.kind === 'compute' && Date.parse(end) <= now() && await hire.staysUntil() <= now();
         if (isRented(p.kind) && !endNow && !isOverByItself) {
           throw callError('wrong_state', 'That ends it at once, and what is left of its time or its tokens isn\'t paid back. If nobody needs it any more, send `endNow`. Nothing has to be accepted for it', { cause: 'still_rented' });
         }
@@ -616,11 +616,15 @@ function createDoor({
     dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p), hire }) : complain(hire, text, p))),
     /** The seller stops now, and delivers what there is. */
     end: step((p) => !isLikeData(p.kind) && at('working', 'needs_answer')(p), 'ended', (hire, why) => hire.end(why)),
-    withdraw: (p) => runner.inTurn(p.id, async () => {
+    /** What is rented doesn't open again, so taking it back is the end of it there, and is said as in `accept`. */
+    withdraw: (p, endNow) => runner.inTurn(p.id, async () => {
       p = book.get(p.id);
       if (p.state !== 'disputed' || isTheirs(p)) throw wrong(p, 'taken out of a dispute');
       await withHire(p, async (hire) => {
         if (!await hire.isComplaint(p.complaint)) throw callError('wrong_state', 'This complaint wasn\'t made through this purchase, so only its owner can take it back', { cause: 'not_yours' });
+        if (isRented(p.kind) && !endNow) {
+          throw callError('wrong_state', 'Taking it back doesn\'t open it again: that ends it at once, and what is left of its time or its tokens isn\'t paid back. If that is meant, send `endNow`', { cause: 'still_rented' });
+        }
         await hire.withdraw();
       });
       book.change(p.id, { withdrawn: true });

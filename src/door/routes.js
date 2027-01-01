@@ -176,6 +176,10 @@ function doorRoutes({ door, registry, harnessName: nameOf = (id) => { try { retu
   };
 
   const step = (run) => guard(async (ctx) => show(await run(mine(ctx), ctx.body ?? {})));
+  const endNowOf = ({ endNow = false }) => {
+    if (typeof endNow !== 'boolean') throw callError('bad_request', 'endNow is true or false: it ends the use of a computer or a model at once');
+    return endNow;
+  };
 
   const routes = [
     {
@@ -230,14 +234,11 @@ function doorRoutes({ door, registry, harnessName: nameOf = (id) => { try { retu
       }),
     },
     {
-      method: 'POST', path: '/v1/harness/purchases/:id/accept', handler: step((p, { endNow = false }) => {
-        if (typeof endNow !== 'boolean') throw callError('bad_request', 'endNow is true or false: it ends the use of a computer or a model at once');
-        return program.accept(p, endNow);
-      }),
+      method: 'POST', path: '/v1/harness/purchases/:id/accept', handler: step((p, body) => program.accept(p, endNowOf(body))),
     },
     { method: 'POST', path: '/v1/harness/purchases/:id/send-back', handler: step((p, body) => program.sendBack(p, wordsOf(body, 'sendBack'))) },
     { method: 'POST', path: '/v1/harness/purchases/:id/dispute', handler: step((p, body) => program.dispute(p, wordsOf(body, 'dispute'), body)) },
-    { method: 'POST', path: '/v1/harness/purchases/:id/withdraw', handler: step((p) => program.withdraw(p)) },
+    { method: 'POST', path: '/v1/harness/purchases/:id/withdraw', handler: step((p, body) => program.withdraw(p, endNowOf(body))) },
     { method: 'POST', path: '/v1/harness/purchases/:id/cancel', handler: step((p) => program.cancel(p)) },
     {
       method: 'POST', path: '/v1/harness/purchases/:id/review', handler: step((p, body) => {

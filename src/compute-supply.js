@@ -18,6 +18,7 @@ const path = require('path');
 const { createProvider } = require('./providers');
 const { persistLeases, readLeaseFile, loadActiveJobs, LEASES_PATH, LEASES_PREV_PATH } = require('./config');
 const { slotServicesFromAgentConfig } = require('./rental-setup');
+const { createEachAlone, endDelivered, endHeard, endMoved, givesTime, staysUntil } = require('./rental-end');
 
 const PAYMENT_HOLD_KINDS = Object.freeze(['hire', 'rework']);
 
@@ -75,17 +76,17 @@ function withoutSavedKeys(lease) {
   return rest;
 }
 
-// Round 5 (R3b): how long an expired rental lease is kept while the platform cannot be asked
-// whether more time was paid for, and how long one such question may take.
-const EXPIRY_VERIFY_GRACE_MS = 10 * 60_000;
+// Round 5 (R3b): how long one question about the time of an expired rental may take. How long such a rental is kept: rental-end.js.
 const EXPIRY_VERIFY_TIMEOUT_MS = 30_000;
 // Final review (ledger 169/173): the expired leases of one pass (a boot, a reconcile tick, the
 // cleanup) are asked one after another. Each ask had its own 30 s bound, so a hung platform held
 // one pass for N x 30 s (twice at boot). Now one deadline covers the whole pass: an ask gets what
-// is left of it, and a lease reached once it has run out is not asked at all on that pass. It
-// counts as unanswered ('wait', on the same grace clock), so the next pass asks it, and after
-// EXPIRY_VERIFY_GRACE_MS the local expiry stands, as for any unanswered ask.
+// is left of it, and a lease reached once it has run out is not asked at all on that pass: it
+// waits for the next one, which asks it first. No lease is released without having been asked about.
 const EXPIRY_PASS_BUDGET_MS = 30_000;
+
+// So long after the first time a rented computer has to be said to be gone once more before it is given up.
+const GONE_AGAIN_MS = 60_000;
 
 /** A fresh per-pass deadline for expiryVerdict. */
 function expiryPassBudget(budgetMs = EXPIRY_PASS_BUDGET_MS, now = Date.now) {
@@ -101,13 +102,14 @@ function rotateFrom(ids, startId) {
   const i = startId == null ? -1 : list.indexOf(startId);
   return i > 0 ? [...list.slice(i), ...list.slice(0, i)] : list;
 }
-// Set once by the CLI at start-up (setRentalLeaseHooks): every controller it creates then asks
-// the platform through them. { paidExtensionsOf(lease) → [{ extensionId, ms } or { extensionId, isOpen }]
-// (throws when the platform cannot be reached), isMoreAgreed(lease), onExpiredLeaseKept(lease) }.
+// Set once by the CLI at start-up (setRentalLeaseHooks): every controller it creates then asks the platform through them.
+//  - lookAtEnd(lease) → { status, paid: [{ extensionId, ms }], isMoreOpen }: what it says of the hire and of more time (rental-end.js). Throws when it cannot be reached.
+//  - isMoreAgreed(lease): is there more time that isn't settled, as far as is known here?
+//  - onExpiredLeaseKept(lease)
 let rentalLeaseHooks = {};
 function setRentalLeaseHooks(hooks) { rentalLeaseHooks = hooks && typeof hooks === 'object' ? hooks : {}; }
 
-function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensionsOf = null, isMoreAgreed = null, onExpiredLeaseKept = null, expiryVerifyTimeoutMs = EXPIRY_VERIFY_TIMEOUT_MS, expiryPassBudgetMs = EXPIRY_PASS_BUDGET_MS }) {
+function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd = null, isMoreAgreed = null, onExpiredLeaseKept = null, expiryVerifyTimeoutMs = EXPIRY_VERIFY_TIMEOUT_MS, expiryPassBudgetMs = EXPIRY_PASS_BUDGET_MS }) {
   const hook = (name, own) => (typeof own === 'function' ? own : (typeof rentalLeaseHooks[name] === 'function' ? rentalLeaseHooks[name] : null));
   const leases = new Map();        // leaseId -> lease
   const bound = new Map();         // leaseId -> { provider, agentId, jobId }
@@ -336,8 +338,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     // Extend from the CURRENT expiry, not from now: the buyer bought contiguous time and
     // must not silently lose the remainder of the hour they already paid for.
     const next = {
-      ...cur,
-      expiresAt: expiresAt + ms,
+      ...endMoved(cur, ms),
       appliedExtensions: extensionId ? [...applied, extensionId] : applied,
       extensionMs: extensionId ? { ...(cur.extensionMs || {}), [extensionId]: ms } : (cur.extensionMs || {}),
     };
@@ -348,80 +349,90 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
 
   // Round 5 (R3b): a job lease is past its LOCAL expiry. Before it is released, the platform is
   // asked which extensions were paid; any this lease does not carry is applied (its write was
-  // lost: a failed disk write, then a restart). Answers:
+  // lost: a failed disk write, then a restart). Every path that takes a rental back at its end asks
+  // here, and until when it stays is decided in one place (staysUntil in rental-end.js). Answers:
   //  - 'keep'    the lease now runs past now: a paid renter keeps the box;
-  //  - 'release' the platform answered and nothing more is paid (or nobody can be asked);
-  //  - 'wait'    more time was agreed to, and its payment can still count (`isOpen`), or the platform
-  //              could not be reached: not released on this tick. Asked again on every tick, and
-  //              after EXPIRY_VERIFY_GRACE_MS without an answer the local expiry stands, so an
-  //              unpaid renter cannot keep the box by the platform being unreachable. Not where
-  //              this dispatcher agreed to more time itself: no answer doesn't say that nobody
-  //              paid for it, so that box is kept until there is one.
-  const expiryUnverified = new Map(); // leaseId -> when the first unanswered question was asked
-  const waitsSaid = new Set(); // leases of which the log says already that they wait for a payment
+  //  - 'wait'    it stays for now, and every pass asks again;
+  //  - 'release' it goes, and the platform was asked right before.
+  const waitsSaid = new Map(); // leaseId -> for what it waits, as the log says already. Nothing is decided by it
   let expiryResumeAt = null; // N3: the lease the last pass ran out of time for; the next tick starts there
+  function sayWait(lease, what, why) {
+    if (waitsSaid.get(lease.id) !== what) console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry, ${why}`);
+    waitsSaid.set(lease.id, what);
+  }
   async function expiryVerdict(lease, { budget = null } = {}) {
-    const ask = hook('paidExtensionsOf', paidExtensionsOf);
+    const ask = hook('lookAtEnd', lookAtEnd);
     if (!ask || !lease || !lease.jobId) return 'release';
-    let list;
-    let timer = null;
     // The pass's deadline (expiryPassBudget): this ask gets what is left of it, at most its own bound.
     const left = budget && Number.isFinite(Number(budget.deadlineAt)) ? Number(budget.deadlineAt) - now() : Infinity;
     const timeoutMs = Math.max(0, Math.min(expiryVerifyTimeoutMs, left));
-    const outOfTime = !(timeoutMs > 0);
+    if (!(timeoutMs > 0)) {
+      // N3: this lease was not asked about, so nothing is decided; the next pass starts at it.
+      if (!budget.firstSkipped) budget.firstSkipped = { leaseId: lease.id, jobId: lease.jobId };
+      sayWait(lease, 'its turn', 'but this pass ran out of time to ask the platform about paid time — not released; asked first on the next pass');
+      return 'wait';
+    }
+    let is;
+    let trouble = null;
+    let heardEnd = null;
+    let timer = null;
     try {
-      if (outOfTime) throw new Error('this pass ran out of time to ask (asked first on the next pass)');
-      list = await Promise.race([
+      is = await Promise.race([
         Promise.resolve().then(() => ask(lease)),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 100) / 10} s`)), timeoutMs); if (timer.unref) timer.unref(); }),
       ]);
-      if (!Array.isArray(list)) throw new Error('no list of paid extensions');
+      if (!Array.isArray(is?.paid)) throw new Error('no list of paid extensions');
+      noteHire(lease.id, is);
+      heardEnd = Number(leases.get(lease.id)?.expiresAt);
     } catch (e) {
-      // N3 (hire-duration Task 2, carried): a lease this pass ran out of time for was not asked. Its
-      // grace clock does not start here (it started on the first such skip, so a lease late in a
-      // long list was released without ever being asked); the next pass starts at it instead. A
-      // clock a real unanswered ask already started keeps running, and still runs out below.
-      if (outOfTime) {
-        if (budget && !budget.firstSkipped) budget.firstSkipped = { leaseId: lease.id, jobId: lease.jobId };
-        if (!expiryUnverified.has(lease.id)) {
-          console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry, but this pass ran out of time to ask the platform about paid time — not released; asked first on the next pass`);
-          return 'wait';
-        }
-      }
-      const first = expiryUnverified.has(lease.id) ? expiryUnverified.get(lease.id) : now();
-      expiryUnverified.set(lease.id, first);
-      if (now() - first >= EXPIRY_VERIFY_GRACE_MS) {
-        if (hook('isMoreAgreed', isMoreAgreed)?.(lease)) {
-          if (!waitsSaid.has(lease.id)) console.warn(`[Compute] ${lease.id} (job ${lease.jobId}): its time is over, more time was agreed to, and Junction41 doesn't say whether that was paid (${(e && e.message) || e}). The computer isn't taken back before it does`);
-          waitsSaid.add(lease.id);
-          return 'wait';
-        }
-        expiryUnverified.delete(lease.id);
-        console.error(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry and the platform could not be asked about paid extensions for ${EXPIRY_VERIFY_GRACE_MS / 60000} minutes (${(e && e.message) || e}) — releasing it on the local expiry`);
-        return 'release';
-      }
-      console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry, but the platform could not be asked whether more time was paid for (${(e && e.message) || e}) — not released yet; asked again on the next tick, for at most ${EXPIRY_VERIFY_GRACE_MS / 60000} minutes`);
-      return 'wait';
+      trouble = (e && e.message) || String(e);
+      is = { status: leases.get(lease.id)?.hireStatus ?? null, paid: [], isMoreOpen: knowsOfMore(lease) };
     } finally {
       if (timer) clearTimeout(timer);
     }
-    expiryUnverified.delete(lease.id);
-    for (const x of list) {
+    for (const x of is.paid) {
       if (!x || !x.extensionId || !(Number(x.ms) > 0)) continue;
       extendLease(lease.id, Number(x.ms), String(x.extensionId), now(), { allowExpired: true });
     }
     const cur = leases.get(lease.id);
-    if (cur && cur.state !== 'released' && Number(cur.expiresAt) > now()) {
-      console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) was past its local expiry, but the platform shows paid time this dispatcher had not recorded — kept, now until ${new Date(Number(cur.expiresAt)).toISOString()}`);
+    const endsAt = Number(cur?.expiresAt);
+    if (cur && cur.state !== 'released' && endsAt > now()) {
+      waitsSaid.delete(lease.id);
+      const why = endsAt === heardEnd ? 'counts its time a little longer' : 'shows paid time this dispatcher had not recorded';
+      console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) was past its local expiry, but the platform ${why} — kept, now until ${new Date(endsAt).toISOString()}`);
       return 'keep';
     }
-    if (cur && cur.state !== 'released' && list.some((x) => x?.isOpen)) {
-      if (!waitsSaid.has(lease.id)) console.log(`[Compute] ${lease.id} (job ${lease.jobId}): its time is over, and more time that was agreed to may have been paid before that. The computer isn't taken back until that is clear`);
-      waitsSaid.add(lease.id);
+    const until = staysUntil({ endsAt, status: is.status, isMoreOpen: is.isMoreOpen, isAnswered: trouble === null });
+    if (cur && cur.state !== 'released' && now() < until) {
+      const atMost = `not released yet; asked again on every tick, and kept until ${new Date(until).toISOString()} at most`;
+      if (trouble === null) sayWait(lease, 'a payment', `and more time was agreed to or paid that isn't settled — ${atMost}`);
+      else sayWait(lease, 'an answer', `but the platform could not be asked whether more time was paid for (${trouble}) — ${atMost}`);
       return 'wait';
     }
     waitsSaid.delete(lease.id);
+    if (trouble !== null) console.error(`[Compute] ${lease.id} (job ${lease.jobId}) is past its expiry and the platform could not be asked about paid extensions (${trouble}) — releasing it on the local expiry`);
     return 'release';
+  }
+  /** More time of which this dispatcher knows by itself. A hire that can't be opened any more has agreed to nothing. */
+  function knowsOfMore(lease) {
+    try { return Boolean(hook('isMoreAgreed', isMoreAgreed)?.(lease)); } catch { return false; }
+  }
+  /** As the platform called its hire last: that counts while it can't be asked (expiryVerdict), also after a restart. And when its time ends there, as long as it goes on. */
+  function noteHire(leaseId, { status, endsAt }) {
+    const cur = leases.get(leaseId);
+    if (!cur || !status || cur.state === 'released') return;
+    const next = { ...(givesTime(status) ? endHeard(cur, endsAt) : cur), hireStatus: status };
+    if (next.hireStatus === cur.hireStatus && next.expiresAt === cur.expiresAt && next.endsThere === cur.endsThere) return;
+    leases.set(leaseId, next);
+    if (!persist() && next.expiresAt !== cur.expiresAt) noteUnsaved(leaseId, 'the end of its time');
+  }
+  /** The delivery of this rental was taken at `at`: its time counts from then. The same again changes nothing. */
+  function noteDelivered(leaseId, at) {
+    const cur = leases.get(leaseId);
+    const next = cur && endDelivered(cur, at);
+    if (next === cur) return;
+    leases.set(leaseId, next);
+    if (!persist()) noteUnsaved(leaseId, 'the end of its time');
   }
 
   // Payment integrity 3.6: persist a payment hold on the lease so a restart mid-hold still
@@ -778,6 +789,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     expiryResumeAt = expiryBudget.firstSkipped ? expiryBudget.firstSkipped.leaseId : null; // B-I5 (N3)
   }
 
+  const goneSince = new Map(); // leaseId -> when its provider said first, without another answer since, that the computer is gone
+  const eachAlone = createEachAlone((id, why) => console.error(`[Compute] ${id} (job ${leases.get(id)?.jobId}) could not be looked at (${why}). The others are; this one is tried again on every tick.`));
   async function reconcileTick() {
     if (reconcileInFlight) return; // H4 — never let two ticks race
     reconcileInFlight = true;
@@ -805,11 +818,11 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
       }
       const expiryBudget = expiryPassBudget(expiryPassBudgetMs, now); // one deadline for this tick's asks
       // N3: start at the lease the previous pass ran out of time for (rotateFrom).
-      for (const id of rotateFrom([...leases.keys()], expiryResumeAt)) {
+      for (const id of rotateFrom([...leases.keys()], expiryResumeAt)) await eachAlone(id, async () => {
         // Fix round 1 (M6): the lease as it is when its turn comes. Earlier iterations await; an
         // extension or a hold written meanwhile must be what expiry is decided on.
         let lease = leases.get(id);
-        if (!lease || lease.state === 'released') continue;
+        if (!lease || lease.state === 'released') return;
         const provider = reconstructProvider(lease);
         const agentId = (bound.get(id) || {}).agentId ?? lease.boundAgentId ?? null;
 
@@ -819,19 +832,19 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
           // asked about paid extensions this dispatcher may have lost (expiryVerdict).
           if (lease.state !== 'release-pending' && lease.jobId) {
             const verdict = await expiryVerdict(lease, { budget: expiryBudget });
-            if (verdict === 'wait') continue;
+            if (verdict === 'wait') return;
             if (verdict === 'keep') {
               // it was expired, so it may never have been adopted after a restart
               const kept = hook('onExpiredLeaseKept', onExpiredLeaseKept);
               if (kept) { try { await kept(leases.get(id)); } catch (e) { console.error(`[Compute] ${id} was kept but could not be re-adopted (${(e && e.message) || e})`); } }
-              continue;
+              return;
             }
             lease = leases.get(id); // as it is after the question
-            if (!lease || lease.state === 'released') continue;
+            if (!lease || lease.state === 'released') return;
           }
           await tryRelease(lease, provider);
           unpublishUpstream(agentId);
-          continue;
+          return;
         }
 
         // Follow-ups round 2 (F2) / round 3 (M6): a rental still being started (pending, or no
@@ -839,32 +852,45 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
         // not running yet reads "unhealthy" and was released under its own start, and the
         // freezer self-test pauses the fresh jail on purpose. Its start makes it ready or
         // releases it; a start cut short by a crash is released at the next boot.
-        if (lease.jobId && (lease.state === 'pending' || !lease.expiresAt)) continue;
+        if (lease.jobId && (lease.state === 'pending' || !lease.expiresAt)) return;
 
         const health = await provider.probe(lease);
         if (health.healthy) {
+          goneSince.delete(id);
           // Task 4c: the lease as it is NOW — a hold (or a freeze mark) written while the probe
           // was in flight must not be overwritten by the copy read before it.
           const cur = leases.get(id);
-          if (!cur || cur.state === 'released' || cur.state === 'release-pending') continue;
+          if (!cur || cur.state === 'released' || cur.state === 'release-pending') return;
           const next = { ...cur, state: 'ready' };
           leases.set(id, next);
           publishUpstream(agentId, next);
           await healFreeze(next, health);
-          continue;
+          return;
         }
 
-        // docker inspect blips (daemon restart, socket timeout) are not a dead
-        // jail. Releasing here deleted a paid box. A real "not running" / 404
-        // stays healthy:false without uncertain and still releases.
-        if (health.uncertain && lease.jobId) {
-          console.warn(`[Compute] probe uncertain for ${id} (${health.reason || 'inspect failed'}) — keeping the paid rental`);
-          continue;
+        // docker inspect blips (daemon restart, socket timeout), or a provider that did not say
+        // how the machine is, are not a dead box. Releasing here deleted a paid one.
+        if (health.uncertain) {
+          goneSince.delete(id);
+          console.warn(`[Compute] probe uncertain for ${id} (${health.reason || 'inspect failed'}) — keeping the ${lease.jobId ? 'paid rental' : 'machine'}`);
+          return;
         }
 
         // Unhealthy. A job-bound rental is NEVER replaced — the buyer holds credentials
-        // for THIS box; release it and let the job path handle the refund (H2).
-        if (lease.jobId) { await tryRelease(lease, provider); unpublishUpstream(agentId); continue; }
+        // for THIS box; release it and let the job path handle the refund (H2). One answer is
+        // not enough for that: it is given up when the next one, a minute later, says the same.
+        if (lease.jobId) {
+          const since = goneSince.get(id) ?? now();
+          goneSince.set(id, since);
+          if (now() - since < GONE_AGAIN_MS) {
+            console.warn(`[Compute] the computer of ${id} (job ${lease.jobId}) is said to be gone (${health.reason || 'no reason given'}). It is asked about again, and given up if that stays so for a minute`);
+            return;
+          }
+          goneSince.delete(id);
+          await tryRelease(lease, provider);
+          unpublishUpstream(agentId);
+          return;
+        }
 
         // Elastic non-job lease: replace-on-death. Release the dead box FIRST so its cost
         // frees ceiling headroom before the replacement acquire (H3).
@@ -878,13 +904,13 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
               const pending = await acquireUnderCeiling(provider, cands[0], { agentId, providerName: lease.providerName });
               const fresh = recordLease(await provider.waitReady(pending, { timeoutMs: 300000 }), provider, agentId, { providerName: lease.providerName });
               if (fresh.state === 'ready') publishUpstream(agentId, fresh); else unpublishUpstream(agentId);
-              continue;
+              return;
             }
           } catch { /* fall through to degrade */ }
         }
         leases.set(id, { ...lease, state: 'degraded' });
         unpublishUpstream(agentId);
-      }
+      });
       expiryResumeAt = expiryBudget.firstSkipped ? expiryBudget.firstSkipped.leaseId : null; // N3
       persist();
       sayUnsaved(); // R3a: every tick while a paid extension or a hold change is not on disk
@@ -958,7 +984,11 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     const keep = new Map();
     // One deadline for the boot's asks; the caller passes the same one to every controller of a boot.
     const expiryBudget = bootBudget || expiryPassBudget(expiryPassBudgetMs, now);
-    for (const [id, lease] of Object.entries(persisted)) {
+    // First those that nobody has to be asked about: a start that is refused because of one of them has let none go yet. Then those that are over, the longest over first: a program that
+    // is started again and again comes to each of them, also where one question takes all the time there is.
+    const startedAt = now();
+    const overAt = ([, lease]) => (Number(lease?.expiresAt) <= startedAt ? Number(lease.expiresAt) : 0);
+    for (const [id, lease] of Object.entries(persisted).sort((a, b) => overAt(a) - overAt(b))) {
       bootPassSeen.add(id);
       try {
         await bootPassLease(id, lease, keep, active, expiryBudget);
@@ -1056,7 +1086,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, paidExtensi
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases, leaseFileProblem, bootInputProblem,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease, recordLeaseChecked,
     hostKeyOf, releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
-    expiryVerdict, // item 24b: the cleanup's local-expiry teardown asks through it too
+    expiryVerdict, noteDelivered, noteHire, // item 24b: the cleanup's local-expiry teardown asks through it too
   };
 }
 
@@ -1092,4 +1122,4 @@ async function maybeStartComputeSupply({ cfg, agentConfigs, expiryBudget = null 
   return ctrl;
 }
 
-module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, setRentalLeaseHooks, EXPIRY_VERIFY_GRACE_MS, EXPIRY_PASS_BUDGET_MS, expiryPassBudget, rotateFrom, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };
+module.exports = { createSupplyController, maybeStartComputeSupply, getCurrentController, setRentalLeaseHooks, EXPIRY_PASS_BUDGET_MS, expiryPassBudget, rotateFrom, withoutSavedKeys, NO_ACCESS_CONTROL, NO_FREEZE_CONTROL, FREEZE_ALERT_AFTER };

@@ -28,6 +28,7 @@ const { readBy, standsAt, whyOver } = require('./show');
 const { createSovguard, listingFor } = require('./sovguard');
 const otherSide = require('./other-side');
 const { createSaid } = require('./sovguard-said');
+const { waitsForPay } = require('../hire-pay');
 const { jobPaymentReady } = require('../job-payment');
 
 const MINUTE = 60_000;
@@ -344,6 +345,8 @@ function createSealedService({
     /** Those hires, of all sovagents or of one. */
     workingOn: (agentId = null) => [...parts].filter(([id]) => agentId === null || id === agentId).flatMap(([, p]) => p.seller.workingOn()),
     list: rows,
+    /** Computers of these sovagents that are kept for an order which nobody has paid: { jobId, agentId, job }. */
+    keptUnpaid: () => [...parts.values()].flatMap((p) => p.seller.list()).filter(({ stage, job }) => stage !== 'elsewhere' && job.serviceType === 'gpu-rental' && waitsForPay(job)).map(({ jobId, agentId, job }) => ({ jobId, agentId, job })),
     /** What the buyer paid for one of these hires, and where it goes back to; null for one that isn't here (disputes.js). */
     paidFor(jobId) {
       for (const { seller } of parts.values()) {

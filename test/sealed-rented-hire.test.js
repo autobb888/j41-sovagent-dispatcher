@@ -74,6 +74,16 @@ test('a computer that may be rented out: before the wait a buyer reads that the 
   }
 });
 
+test('`hire --pay` that waits no longer: it says that nothing is paid, that the order stands, and what pays it once the seller has taken it', async (t) => {
+  const x = await world(t, 'computer');
+  const { out } = await x.order(['--pay'], { env: { J41_ACCEPT_WAIT_MS: '1' } });
+  const [job] = [...x.s.j41.jobs.values()];
+  assert.deepEqual([out.code, out.retryable, out.jobId, job.status, x.broadcasts.length], ['ACCEPT_PENDING', true, job.id, 'requested', 0], JSON.stringify(out));
+  for (const words of ['so nothing is paid. The order stands: don\'t order again.', `pay for it with: j41-dispatcher pay one ${job.id}   While your dispatcher runs, j41-dispatcher attention names it then.`, `j41-dispatcher cancel one ${job.id}`]) assert.ok(out.message.includes(words), out.message);
+  await x.s.program.poll();
+  assert.equal((await x.run(['pay', 'one', job.id])).out.code, 'PAID', 'and that command does it');
+});
+
 test('who orders a computer without a word sends its seller none: only the key', async (t) => {
   const x = await world(t, 'computer');
   const { out } = await x.order();
@@ -96,6 +106,39 @@ for (const name of Object.keys(KINDS)) {
     assert.deepEqual([out.code, out.retryable], ['SELLER_PROGRAM_TOO_OLD', true], JSON.stringify(out));
     assert.match(out.message, /If it was started only just now, try again in a minute/);
     x.nothingOrdered();
+  });
+
+  test(`a seller who offers to do a ${name} again: a yes would bring its buyer nothing, so it isn't sent, and with their no the seller can give money back`, async (t) => {
+    const x = await world(t, name);
+    const { job } = await x.rents([], (is) => is.status === (name === 'computer' ? 'delivered' : 'in_progress'));
+    assert.equal((await x.run(['dispute', 'one', job.id, '--reason', 'It is broken.'])).status, 0);
+    await x.s.offersAgain({ job }, 0.5);
+    const yes = await x.run(['rework-accept', 'one', job.id]);
+    assert.deepEqual([yes.status, yes.out.code, job.status], [1, 'REWORK_RENTED', 'disputed'], JSON.stringify(yes.out));
+    const no = /j41-dispatcher (rework-decline one \S+)\. Nothing was accepted\.$/.exec(yes.out.message);
+    const { out } = await x.run(no[1].split(' '));
+    assert.deepEqual([out.code, out.status, job.dispute.action ?? 'pending', x.broadcasts.length], ['REWORK_DECLINED', 'disputed', 'pending', 1], JSON.stringify(out));
+  });
+
+  test(`a complaint about a ${name} that runs, and taking it back: its buyer reads before each yes what that closes, and that nothing opens again, and a program reads it in the answer`, async (t) => {
+    const x = await world(t, name);
+    const { job } = await x.rents([], (is) => is.status === (name === 'computer' ? 'delivered' : 'in_progress'));
+    const [closed, over] = name === 'computer' ? [/The connection to the computer ends at once\. Taking the complaint back later doesn't open it again: that ends the hire/, /the way in to the computer doesn't open again, and what is left of the time isn't paid back/]
+      : [/The model answers no more of your calls from then on\. Taking the complaint back later doesn't change that: it ends the hire/, /the model answers no more of your calls, and what is left of the tokens isn't paid back/];
+    const before = job.status;
+    const asked = await x.run(['dispute', 'one', job.id, '--reason', 'It is broken.'], { typed: 'n\n' });
+    assert.match(asked.stdout, closed);
+    assert.equal(job.status, before, 'a no stays a no');
+    const made = await x.run(['dispute', 'one', job.id, '--reason', 'It is broken.']);
+    assert.deepEqual([made.out.code, job.status], ['DISPUTED', 'disputed'], JSON.stringify(made.out));
+    assert.match(made.out.note, closed);
+    const back = await x.run(['dispute-withdraw', 'one', job.id], { typed: 'n\n' });
+    assert.match(back.stdout, over);
+    assert.match(back.stdout, /Take the dispute back\? That ends the hire/);
+    assert.equal(job.status, 'disputed');
+    const { out } = await x.run(['dispute-withdraw', 'one', job.id]);
+    assert.deepEqual([out.code, job.status], ['WITHDRAWN', 'resolved_rejected'], JSON.stringify(out));
+    assert.match(out.note, over);
   });
 
   test(`Junction41 calls something else a ${name}: nothing is ordered, and the buyer's words stay here`, async (t) => {

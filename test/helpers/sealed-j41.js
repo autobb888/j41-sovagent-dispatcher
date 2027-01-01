@@ -110,6 +110,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
         payment: {
           address: job.accepted ? line.payTo : null, txid: job.txid ?? (job.paid ? 'f'.repeat(64) : null), verified: Boolean(job.paid),
           platformFeeAddress: FEES_TO, feeAmount: Number(line.fee), platformFeeTxid: job.feeTxid ?? null,
+          ...(api.saysPayBy && { payBy: job.status === 'accepted' && !job.paid && !job.txid ? job.payBy : null }), // a Junction41 from before doesn't say it
         },
         ...(job.signedSteps ? { signedSteps: true } : {}), reworkCost: job.reworkCost ?? null, reworkInvoice: job.reworkInvoice ?? null, session: job.hasNoClock || job.sale || ['gpu-rental', 'api-endpoint'].includes(job.serviceType) ? null : { minutes: 60, ...(job.endsAt && { endsAt: job.endsAt }) },
       }),

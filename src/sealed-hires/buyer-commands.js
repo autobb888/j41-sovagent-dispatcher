@@ -6,6 +6,7 @@
  * Each gives { code, jobId, sealed: true, … } once it is done, and throws a HireError where it isn't.
  */
 const path = require('node:path');
+const { whatCloses } = require('../hire-terms');
 const { complainWith, promisedLine } = require('../promised-work');
 const { reviewLine } = require('../review-window');
 const { HireError, sentenceOf, SENTENCES } = require('./errors');
@@ -216,6 +217,8 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, ssh: its = 
       }
       say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why. To show it and the seller single lines, with the proof of who wrote them: j41-dispatcher dispute show ${hire.jobId}`);
       say(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
+      const closes = whatCloses(null, hire.kind)?.complaint;
+      if (closes) say(`   ${closes}`);
       return result(hire, 'DISPUTED', { status: 'disputed' });
     },
     async withdraw(hire) {

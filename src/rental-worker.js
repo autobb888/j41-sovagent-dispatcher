@@ -5,6 +5,7 @@
 // Never calls startJob / startJobContainer / startJobLocal / JOB_IMAGE.
 const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant, rentalLeaseMinutes } = require('./rental-job');
 const { deliverSealed } = require('./rental-delivery');
+const { endDelivered } = require('./rental-end');
 const { classifyJobPayment } = require('./payment-signal');
 
 function isGpuRentalJob(job, services = []) {
@@ -124,6 +125,8 @@ async function startRentalJob(opts) {
   } = opts || {};
   // Injected in tests only to prove it is not called. Never invoke.
   void _startJobContainer;
+  const calledAt = Date.now();
+  const sinceCall = () => now + Date.now() - calledAt; // on the clock of `now`
 
   if (!controller) throw new Error('RENTAL_NO_CONTROLLER');
   if (!provider) throw new Error('RENTAL_NO_PROVIDER');
@@ -222,8 +225,12 @@ async function startRentalJob(opts) {
   }
 
   try {
-    if (renterKey) require('./ssh-host').assertPublicSshHost(deliverable.ssh.host);
-    else await deliverSealed({ client, signDeliver, signer, job, deliverable });
+    if (renterKey) require('./ssh-host').assertPublicSshHost(deliverable.ssh.host); // its hire delivers it, and says when (noteDelivered)
+    else {
+      deliverable = { ...deliverable, expiresAt: endDelivered(lease, sinceCall()).expiresAt };
+      await deliverSealed({ client, signDeliver, signer, job, deliverable });
+      controller.noteDelivered?.(lease.id, sinceCall());
+    }
   } catch (e) {
     try { await controller.releaseLease(lease); } catch (relErr) {
       console.error(`[Rental] release after deliver failure: ${relErr && relErr.message}`);
@@ -401,6 +408,7 @@ function revertRentalExtension({ state, jobId, extensionId } = {}) {
   if (!lease) return { reverted: false, reason: 'no rental lease for this job' };
   const next = ctrl.revertLeaseExtension(lease.id, extensionId);
   if (!next) return { reverted: false, reason: 'extension not applied' };
+  if (active?.isSealed) state.sealedHires?.of(active.agentInfo)?.seller.heard(jobId); // it writes down the end that is true now
   return { reverted: true, leaseId: lease.id, expiresAt: next.expiresAt };
 }
 
@@ -1276,8 +1284,7 @@ function rentalLeaseGoneOrExpired(lease, now = Date.now()) {
 
 // Item 24b: a rental the cleanup would tear down only for its LOCAL expiry is first asked about
 // as the reconcile tick asks (R3b: compute-supply expiryVerdict): 'keep' (the platform shows paid
-// time it had not recorded: applied), 'wait' (the platform could not be asked; for at most the
-// 10-minute grace), or 'release'. Anything that is not a live job lease on a controller that can
+// time it had not recorded: applied), 'wait' (it stays for now: rental-end.js), or 'release'. Anything that is not a live job lease on a controller that can
 // ask is 'release', as before.
 // Final review (ledger 169/173): `budget` is the cleanup pass's one deadline (compute-supply
 // expiryPassBudget), so N expired rentals cannot hold one pass for N x 30 s.
@@ -1296,10 +1303,30 @@ function shouldTeardownRental({ state, jobId, active, job, now = Date.now() }) {
   return rentalLeaseGoneOrExpired(lease, now);
 }
 
+/** What Junction41 says of the hire of this rental now: its state, which counts at the end of its time, should Junction41 not answer then, and when that end is. */
+function noteRental(state, jobId, job) {
+  const ctrl = resolveComputeController(state);
+  const lease = job?.status && findRentalLease(ctrl, state.active.get(jobId), jobId);
+  if (lease) ctrl.noteHire?.(lease.id, { status: job.status, endsAt: Date.parse(job.reviewWindowExpiresAt) });
+}
+
+/**
+ * A computer that isn't among those that run here: its time was over when this program started. What is left of it goes. One that is being started just now belongs to its start.
+ */
+async function releaseLeft(state, jobId) {
+  const ctrl = resolveComputeController(state);
+  const left = (ctrl?.getLeases?.() ?? []).filter((l) => l?.jobId === jobId && l.state !== 'released' && l.state !== 'pending');
+  for (const lease of left) {
+    try { await ctrl.releaseLease(lease); } catch (e) { console.error(`[Rental] releaseLease failed for ${jobId}: ${e && e.message}`); }
+  }
+  return left.length > 0;
+}
+
 /** `isAsked`: its sealed hire asks for it itself. Any other end that hire has to hear of: it may be one before the time was over. */
 async function stopRentalJob(state, jobId, { skipReturnAgent = false, isAsked = false } = {}) {
   const active = state && state.active && state.active.get(jobId);
-  if (!active || active.kind !== 'gpu-rental') return false;
+  if (!active) return releaseLeft(state, jobId);
+  if (active.kind !== 'gpu-rental') return false;
   if (active._stopping) return false;
   active._stopping = true;
 
@@ -1347,6 +1374,7 @@ module.exports = {
   startRentalJob,
   stopRentalJob,
   shouldTeardownRental,
+  noteRental,
   servicesForAgent,
   agentIsRentalSlot,
   resolveRentalProvider,

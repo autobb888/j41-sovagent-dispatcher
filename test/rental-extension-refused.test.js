@@ -20,6 +20,7 @@ os.homedir = () => TEST_HOME;
 process.env.NODE_ENV = 'test';
 const config = require('../src/config');
 const supply = require('../src/compute-supply');
+const { saidPaid } = require('./helpers/said-paid');
 
 // A stand-in home-gpu provider (this test process only): no Docker.
 require('../src/providers').registerProvider('home-gpu', () => ({
@@ -46,7 +47,7 @@ async function refusedController(leases) {
   // the bad lease comes first, so the pass stops before it reaches the rental
   fs.writeFileSync(config.LEASES_PATH, JSON.stringify({ 'old:bad': rentalLease('old:bad', 'job-bad', { provider: 'bogus' }), ...leases }));
   fs.writeFileSync(config.ACTIVE_JOBS_PATH, '{}');
-  const ctrl = supply.createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 5, providers: {} } }, agentConfigs: new Map(), paidExtensionsOf: async () => [] });
+  const ctrl = supply.createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 5, providers: {} } }, agentConfigs: new Map(), lookAtEnd: saidPaid(async () => []) });
   await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
   assert.ok(ctrl.bootInputProblem(), 'the controller is refused');
   return ctrl;
