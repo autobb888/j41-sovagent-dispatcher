@@ -18,6 +18,25 @@ const WAITS = ['WAY_IN_NONE', 'WAY_IN_AWAY'];
 /** What is bought, as its owner reads it. */
 const workOrUse = (kind) => ({ compute: 'the use of a computer', model: 'the use of a model' }[kind] ?? 'work');
 
+/** As many names, and as long ones, as a listing at Junction41 can have. */
+const isModels = (list) => Array.isArray(list) && list.length <= 100 && list.every((name) => typeof name === 'string' && /^[^\p{C}\p{Zl}\p{Zp}]{1,200}$/u.test(name));
+function isWebAddress(at) {
+  if (typeof at !== 'string' || at.length > 500 || !/^https?:\/\/[^\s\p{C}\\?#]+$/u.test(at)) return false;
+  try { const { username, password } = new URL(at); return !username && !password; } catch { return false; }
+}
+/**
+ * A program shows its AI all of this but the key, and the seller's program wrote it: so each field has one narrow form (docs/local-door.md), or nothing is given at all. What is said of
+ * a computer was held to its form before (sshFiles of the SDK).
+ */
+function modelWay({ apiKey, endpointUrl, models, expiresAt }) {
+  const until = expiresAt ? Date.parse(expiresAt) : null;
+  const isKey = typeof apiKey === 'string' && /^[\x21-\x7e]{8,1000}$/.test(apiKey);
+  if (!isKey || !isWebAddress(endpointUrl) || !isModels(models) || Number.isNaN(until) || [endpointUrl, ...models].some((shown) => shown.includes(apiKey))) {
+    throw notYet('What the seller\'s program says of its model has a form that it must not have, so nothing of it is given', 'WAY_IN_FORM');
+  }
+  return { baseUrl: endpointUrl, models, ...(until && { expiresAt: new Date(until).toISOString() }), key: apiKey };
+}
+
 /**
  * @param {object} o
  * @param {object} o.tools - this computer, as for src/buy. `modelKeyOf` gives { ok, grant }: the key for the calls of a seller's models, with an address that answers now
@@ -33,9 +52,10 @@ async function accessOf({ tools, buyer, hire, me, job }) {
   if (hire.kind !== 'model') throw notYet('Nothing is rented in this purchase', 'WAY_IN_KIND');
   if (job.status !== 'in_progress') throw notYet('The model can be called from the moment that the seller\'s program has seen the payment until the hire is over', String(job.status));
   const is = await tools.modelKeyOf({ ...me, seller: hire.facts().to });
-  if (!is.ok) throw notYet(`The seller's program doesn't let anybody in just now: ${is.message}`, is.code, AGAIN_MS);
-  const { apiKey, endpointUrl, models, expiresAt } = is.grant;
-  return { how: 'api', baseUrl: endpointUrl, models, send: sentWith(hire.jobId), ...(expiresAt && { expiresAt }), files: [{ name: 'model.key', text: apiKey }] };
+  // Its own sentence can hold an address or words of the seller's, and a program shows this one to its AI.
+  if (!is.ok) throw notYet('The seller\'s program doesn\'t let anybody in just now', /^\w{1,60}$/.test(is.code ?? '') ? is.code : 'ACCESS_FAILED', AGAIN_MS);
+  const { key, ...way } = modelWay(is.grant);
+  return { how: 'api', ...way, send: sentWith(hire.jobId), files: [{ name: 'model.key', text: key }] };
 }
 
 module.exports = { RENTED, accessOf, isRented, workOrUse };

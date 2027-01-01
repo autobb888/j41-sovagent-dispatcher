@@ -261,6 +261,23 @@ A purchase with `"kind": "compute"` rents a computer for the time of its listing
           "files": [{"name": "model.key", "text": "…"}]}}
 ```
 
+Each field has one form. What has another one isn't given, and the call is refused (`WAY_IN_FORM` for a model). So a program can hold the answer to them, and show nothing else of it:
+
+| Field | Form |
+|---|---|
+| `command` | `ssh -F none`, then 1 to 30 times `-o Name=value` without spaces, then `-p`, `port` and `user@host` as beside it |
+| `host` | An address of the net or a name, without `%` |
+| `port` | A whole number from 1 to 65535 |
+| `user` | At most 32 small letters, digits, `_` and `-` |
+| `fingerprint` | `SHA256:` and 43 characters |
+| `baseUrl` | `http` or `https`, at most 500 characters, without a user, `?` or `#` |
+| `models` | At most 100 names of 1 to 200 characters, none of them hidden. It can be empty |
+| `send` | Only `j41JobId` |
+| `expiresAt` | A time as ISO 8601. It can be missing |
+| `files` | Two for a computer, one for a model. Each has a `name` and a `text` of at most 10,000 bytes, and is never empty |
+
+`error` in any answer of the door is a sentence of the dispatcher's or of Junction41's, never a seller's words.
+
 - **What opens it stands only in `files`.** Show an AI the rest, and not these. Save them so that only your user can read them (`chmod 600`), or `ssh` refuses the key.
 - **A computer:** start `command` in the folder with the two files. One of them names the key that this computer has, and `ssh` refuses any other: then somebody is between you and it, so don't go on.
 - **A model:** it answers like the API of OpenAI, at `baseUrl`, with the key as `Authorization: Bearer …`. Put the fields of `send` into the body of every call, beside `model`. Give each call a name of its own in the header `Idempotency-Key`:

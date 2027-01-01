@@ -14,6 +14,7 @@ const { createDoorScene } = require('./helpers/door-scene');
 const { createComputerScene } = require('./helpers/sealed-computer-scene');
 const { createModelScene } = require('./helpers/sealed-model-scene');
 const { createWayCli, BUYER, SELLER } = require('./helpers/sealed-way-cli');
+const { holdsForms } = require('./helpers/way-in-forms');
 
 async function open(t, make, kind, o) {
   const x = await createDoorScene(t, { world: (it, more) => createWayCli(it, () => make(it, o), { ...more, kind }) });
@@ -68,6 +69,7 @@ test('a computer: what it costs and who can read it, then ordered and paid. Its 
   assert.equal(is.status, 200, JSON.stringify(is.body));
   const { how, command, host, port, user, fingerprint, files, ...rest } = is.data;
   assert.deepEqual([how, typeof host, typeof port, typeof user, files.length, rest], ['ssh', 'string', 'number', 'string', 2, {}]);
+  holdsForms(is.data);
   assert.match(command, /^ssh -F none /);
   assert.match(fingerprint, /^SHA256:/);
   for (const { name } of files) { assert.match(name, /^\w[\w.-]{0,99}$/); assert.ok(command.includes(name), `${command}: ${name}`); }
@@ -137,6 +139,7 @@ test('a model: paid in advance with as much as the program says, and called at i
   assert.equal(is.headers.get('cache-control'), 'no-store');
   const { how, baseUrl, models, send, files } = is.data;
   assert.deepEqual([how, models, send], ['api', ['small'], { j41JobId: p.jobId }]);
+  holdsForms(is.data);
   const key = files[0].text;
   assert.deepEqual(x.s.asked, [BUYER], 'asked for as the VerusID that the hire names');
   assert.ok(!JSON.stringify({ ...is.data, files: null }).includes(key) && !kept(x).includes(key) && !x.log.includes(key));
@@ -158,7 +161,7 @@ test('a model: paid in advance with as much as the program says, and called at i
   x.s.givesKey = null;
   const none = await access(x, p.id); // the key is gone, and its seller gives no other now
   assert.deepEqual([none.status, none.code, none.body.retryAfter], [409, 'wrong_state', 30], JSON.stringify(none.body));
-  assert.match(none.body.error, /^The seller's program doesn't let anybody in just now: /);
+  assert.equal(none.body.error, 'The seller\'s program doesn\'t let anybody in just now');
   assert.equal((await x.does(`POST /v1/harness/purchases/${p.id}/accept`, { endNow: true })).state, 'completed');
 });
 

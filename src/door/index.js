@@ -595,7 +595,7 @@ function createDoor({
      * Only what is delivered now. A complaint or a "send it back" may have come from the owner, on the website or by phone, and stays as it is. What is rented is over with it, and nothing of
      * what was paid comes back. So whoever takes it for the yes to good work is told that instead, as long as it can be used: only `endNow` ends it.
      */
-    accept: (purchase, endNow = false) => step(at('delivered'), 'accepted', (hire, p) => {
+    accept: (purchase, endNow) => step(at('delivered'), 'accepted', (hire, p) => {
       const { status, reviewWindowExpiresAt: end } = hire.job;
       if (status === 'completed') return undefined; // the answer to it got lost
       if (status === 'delivered' || (p.kind === 'model' && status === 'in_progress')) {
