@@ -28,6 +28,9 @@ function askedOf(entry, currency) {
   try { return satsOf(asked.price); } catch { return null; }
 }
 
+/** What it asks in this currency, as an amount, or null where nothing clear stands there for a listing of this kind. */
+const asksFor = (kind, listing, currency) => { const asked = askedFor(listing, currency); return asked?.kind === kind ? asked.amount : null; };
+
 /**
  * Does an order with this line pay what the listing asks? Work and a model at least that, a computer exactly that, because it is the price of its time. A model that names no price
  * is paid as it is used, so what is paid in advance is anything from the least that Junction41 asks. What data costs hangs on what is ordered: whoever makes it ready holds the two
@@ -35,9 +38,9 @@ function askedOf(entry, currency) {
  */
 function paysPrice(kind, listing, { amount, currency }) {
   if (kind === 'data') return true;
-  const asked = askedFor(listing, currency);
-  if (asked?.kind !== kind) return false;
-  return kind === 'computer' ? satsOf(amount) === satsOf(asked.amount) : satsOf(amount) >= satsOf(asked.amount);
+  const asked = asksFor(kind, listing, currency);
+  if (asked === null) return false;
+  return kind === 'computer' ? satsOf(amount) === satsOf(asked) : satsOf(amount) >= satsOf(asked);
 }
 
 const isAmount = (shown, line) => { try { return hireAmount(shown) === line; } catch { return false; } };
@@ -89,4 +92,4 @@ function checkOrder(job, { me, listing, kind = 'work', sovguard, isOursRefused =
   return { line, text, order };
 }
 
-module.exports = { askedOf, checkOrder, checkView, isAmount, orderOf, paysPrice, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };
+module.exports = { askedOf, asksFor, checkOrder, checkView, isAmount, orderOf, paysPrice, satsOf, ORDER_WINDOW_S, CLOCK_SLACK_S };

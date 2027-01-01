@@ -622,6 +622,38 @@ test('respond-dispute, with no rework left in the policy: the buyer is told in t
   assert.equal(w.j41.seen.some((s) => s.includes('another rework')), false);
 });
 
+test('respond-dispute for a rented computer or the calls of a model: to do it again is no answer, the refund is named, and nothing is sent', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w);
+  const { job } = await disputed(w);
+  for (const [type, says] of [['gpu-rental', /a whole new period that nobody paid for/], ['api-endpoint', /no more calls than they have paid for already/]]) {
+    job.serviceType = type;
+    const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', 'rework', '--message', 'Once more.', '--yes');
+    assert.deepEqual([code, job.dispute.action], [1, 'pending'], out);
+    assert.match(out, says);
+    assert.match(out, /Give money back instead, with --action refund/);
+    assert.doesNotMatch(out, /Dispute response for job/);
+  }
+});
+
+test('respond-dispute runs to its end with each of its three answers, for work and for a rented computer', async (t) => {
+  const w = await world(t);
+  const run = await asCommand(t, w);
+  for (const [type, action, more] of [
+    ['agent', 'refund', ['--refund-percent', '40']], ['agent', 'rework', []], ['agent', 'rejected', []],
+    ['gpu-rental', 'refund', ['--refund-percent', '40']], ['gpu-rental', 'rework', []], ['gpu-rental', 'rejected', []],
+  ]) {
+    const { job } = await disputed(w);
+    job.serviceType = type;
+    const isRefused = type === 'gpu-rental' && action === 'rework'; // the one that says no, and nothing is sent
+    const { code, out } = await run('respond-dispute', job.id, '--agent', 'agent-1', '--action', action, ...more, '--message', 'I looked at it.', '--yes');
+    const what = `${type} ${action}: ${out}`;
+    assert.deepEqual([code, job.dispute.action], isRefused ? [1, 'pending'] : [0, action], what);
+    assert.match(out, isRefused ? /Give money back instead, with --action refund/ : /✅ Dispute response submitted/, what);
+    assert.doesNotMatch(out, /is not defined|before initialization|is not a function/, what);
+  }
+});
+
 test('respond-dispute, at the limit of the policy: a rework that was promised and never came is offered again, and one that was delivered isn\'t', async (t) => {
   const w = await world(t);
   const run = await asCommand(t, w, { policy: { maxReworkCycles: 1 } });

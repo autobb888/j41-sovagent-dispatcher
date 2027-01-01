@@ -1,23 +1,20 @@
 'use strict';
 /**
  * Whole hires that Junction41 can read, with the real commands of both sides against its routes (order-j41.js): between two programs that read
- * the whole order, and with a seller whose program is older. Work of that kind was ordered by the version before; what is ordered so now is a
- * model or a computer, whose listing may change while somebody orders it.
+ * the whole order, and with a seller whose program is older. All of them were ordered by the version before, and go on to their end: nothing is
+ * ordered so any more.
  */
 process.env.NODE_ENV = 'test';
 process.env.J41_ALLOW_INSECURE = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { isHireV1, readDisputeAnswerV1, readHireV1, readReworkYesV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
-const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { textAdditions } = require('../src/onchain-listing');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { READABLE, readableIn } = require('./helpers/order-scene');
 const { BUYER, SELLER, LISTING, createCliScene } = require('./helpers/sealed-cli-scene');
-const { offerFacts } = require('./helpers/signed-hire');
 
-/** @param {object} [o] - `isOldSeller`: their program says nothing of what it reads. `isModel`: the seller has a model, and no work */
+/** @param {object} [o] - `isOldSeller`: their program says nothing of what it reads. */
 async function scene(t, o = {}) {
   const x = await createCliScene(t, READABLE);
   const { j, agent, before } = await readableIn(x, o);
@@ -85,74 +82,6 @@ test('a seller with an older program: the order and every step go as before', as
   for (const [at, body] of s.j.took) assert.equal('text' in body || 'line' in body, false, at);
 });
 
-/** The listing changes between the two looks of the buyer's program: when they have read it, and when they order. */
-function changes(x, j, change) {
-  let n = 0;
-  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) Object.assign(j.entry, change); };
-}
-const HIRE = ['--service', 'svc-1', '--amount', '1', '--description', 'Translate this.'];
-
-test('the listing changes while a program orders it: nothing is ordered, and it hears what is different', async (t) => {
-  const { x, j } = await scene(t, { isModel: true });
-  changes(x, j, { description: 'Without the pictures.' });
-  const { out } = await x.run(['hire', 'one', SELLER, ...HIRE, '--request-id', 'r-1']);
-  assert.deepEqual([out.ok, out.code, out.ordered, out.changes, j.jobs.size], [false, 'OFFER_CHANGED', false, [{ what: 'description', before: LISTING.description, now: 'Without the pictures.' }], 0]);
-  const again = await x.run(['hire', 'one', SELLER, ...HIRE, '--request-id', 'r-1']);
-  assert.equal(again.out.code, 'HIRED');
-  assert.equal(readHireV1(j.took[0][1].line).termsHash, listingTermsHash(j.entry));
-});
-
-test('the same with a person: they read what is different and are asked again', async (t) => {
-  const { x, j } = await scene(t, { isModel: true });
-  changes(x, j, { description: 'Without the pictures.' });
-  const no = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'no'] });
-  assert.match(no.stdout, /The listing has changed just now, and nothing was ordered\. What is different:\n\s+description: .* → Without the pictures\./);
-  assert.equal(j.jobs.size, 0, no.stdout);
-  changes(x, j, { description: 'With the pictures.' });
-  const yes = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'yes'] });
-  assert.equal(j.jobs.size, 1, `${yes.stdout}${yes.stderr}`);
-  assert.equal(readHireV1(j.took[0][1].line).termsHash, listingTermsHash(j.entry));
-  changes(x, j, { price: '2' });
-  const dearer = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'yes'] });
-  assert.match(dearer.stdout + dearer.stderr, /price: 1 → 2[\s\S]*Pass --amount of at least that/);
-  assert.equal(j.jobs.size, 1);
-});
-
-test('what isn\'t work is ordered with Junction41\'s SovGuard where the buyer\'s account asks for it, and not at all where nobody can read what it asks for', async (t) => {
-  const { x, j } = await scene(t, { isModel: true });
-  const says = (value) => { x.s.j41.identities.get(BUYER).contentmultimap = value === null ? {} : { [keyAddress('account.sovguard', 'verustest')]: [value] }; };
-  says('6f6464');
-  const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
-  assert.deepEqual([out.code, out.ordered, j.jobs.size], ['ACCOUNT_SOVGUARD_UNREADABLE', false, 0], JSON.stringify(out));
-  for (const [word, guard] of [['junction41', 'j41'], ['none', null]]) {
-    says(writeAccountSovguard(word));
-    assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE])).out.code, 'HIRED');
-    assert.equal(readHireV1(j.took.at(-1)[1].line).sovguardToBuyer, guard, word);
-  }
-  // Junction41 reads a block later than the node: the word counts from the block that has it.
-  x.says('junction41');
-  says(null);
-  assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE])).out.code, 'HIRED');
-  assert.equal(readHireV1(j.took.at(-1)[1].line).sovguardToBuyer, 'j41', 'the word of the node, which Junction41 doesn\'t have yet');
-});
-
-test('the answer to an order is lost: the hire is found by its number, and there is one', async (t) => {
-  const { x, j } = await scene(t, { isModel: true });
-  const front = x.front;
-  x.front = async (call) => { const is = await front(call); if (call.at !== 'POST /v1/jobs') return is; return { status: 502, body: { error: { code: 'BAD_GATEWAY', message: 'away' } } }; };
-  const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
-  assert.deepEqual([out.code, out.jobId, j.jobs.size], ['HIRED', [...j.jobs.keys()][0], 1], JSON.stringify(out));
-});
-
-test('what Junction41 says of a listing is another seller\'s, or its text isn\'t the one of its hash: nothing is signed or ordered', async (t) => {
-  const { x, j } = await scene(t, { isModel: true });
-  for (const lie of [{ seller: BUYER }, { value: JSON.stringify({ ...j.entry, price: '0.1' }) }]) {
-    j.front = async ({ at }) => (at === 'GET /v1/services/svc-1/order' ? { status: 200, body: { data: { ...j.facts(), ...lie } } } : undefined);
-    const { out } = await x.run(['hire', 'one', SELLER, ...HIRE]);
-    assert.deepEqual([out.code, out.ordered, j.jobs.size], ['ORDER_FACTS_WRONG', false, 0], JSON.stringify(out));
-  }
-});
-
 test('accept-job: what is noted about the buyer is said before their hire is taken, and stops nothing', async (t) => {
   const { x, j, said, does, hired } = await scene(t);
   const { jobId } = await hired();
@@ -177,67 +106,14 @@ test('rework-accept signs for no more than it showed', async (t) => {
 });
 
 const OFFER = { v: 1, id: 'translate', name: 'Translation', text: 'Translates texts.', status: 'active', price: [{ currency: 'VRSCTEST', amount: '1' }], sovguard: 'none', agent: { length: '60m' }, terms: { refundPercent: 50, rework: 2 } };
-const WARNING = [{ kind: 'not_delivered', times: 2, last: '2026-12-01', text: '2 buyers paid and got nothing, the last on 1 December.', sellerSays: 'My server was away.' }];
 
 /** The seller has moved, and sells this. */
 function moves({ x, j }, offer) { j.offer = offer; x.s.show({ list: [offer] }); }
-
-/** The same, of a model: a hire of one is the kind that Junction41 can read. */
-const { agent: _, ...MODEL } = { ...OFFER, model: { models: [{ model: 'polyglot', in: '0.1', out: '0.2' }], currency: 'VRSCTEST' } };
-
-test('a seller who has moved: the buyer reads the warning and the terms before the yes, and the order names the offer', async (t) => {
-  const s = await scene(t, { isModel: true });
-  const { x, j } = s;
-  moves(s, MODEL);
-  j.warning = WARNING;
-  const no = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['no'] });
-  assert.match(no.stdout, /\[!\] Warning: 2 buyers paid and got nothing, the last on 1 December\.\n +The seller says: My server was away\.\n +What holds for this hire:\n +Money back: at least 50% if you are right[^\n]*\n[\s\S]*send the work back 2 times without paying more\.\n/);
-  assert.ok(no.stdout.indexOf('What holds') < no.stdout.indexOf('Amount:'), no.stdout);
-  assert.equal(j.jobs.size, 0);
-  const { jobId } = await s.does('HIRED', 'hire', 'one', SELLER, ...HIRE);
-  const { service, form, termsHash } = readHireV1(j.jobs.get(jobId).hire.text);
-  assert.deepEqual({ service, form, termsHash }, (({ value, ...is }) => is)(offerFacts(MODEL)));
-});
 
 test('work of the version before, ordered from an offer, goes on to its end', async (t) => {
   const s = await scene(t);
   moves(s, OFFER);
   assert.equal(readHireV1((await wholeHire(s)).hire.text).form, 'offer');
-});
-
-test('a seller who gives nothing back: that is what the buyer reads first', async (t) => {
-  const s = await scene(t, { isModel: true });
-  moves(s, { ...MODEL, terms: { refundPercent: 0 } });
-  const no = await s.x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['no'] });
-  assert.match(no.stdout, /What holds for this hire:\n +⚠️ {2}No money back, even if nothing is delivered\./);
-});
-
-test('for a program: the terms stand in the answer, and with --terms nothing is ordered on other ones', async (t) => {
-  const s = await scene(t, { isModel: true });
-  const { x, j } = s;
-  moves(s, MODEL);
-  const { termsHash } = offerFacts(MODEL);
-  const other = await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', 'a'.repeat(64)]);
-  assert.deepEqual([other.out.code, other.out.terms.sha256, other.out.ordered, j.jobs.size], ['OFFER_CHANGED', termsHash, false, 0], JSON.stringify(other.out));
-  assert.equal((await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', 'no'])).out.code, 'BAD_TERMS');
-  const { out } = await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', termsHash]);
-  assert.deepEqual([out.code, out.terms.form, out.terms.id, out.terms.sha256, out.terms.refundPercent, out.terms.givesNothingBack, out.terms.warning], ['HIRED', 'offer', 'translate', termsHash, 50, false, null], JSON.stringify(out));
-});
-
-test('an offer that changes while it is ordered: a person reads what is different, and with --terms nobody is asked', async (t) => {
-  const s = await scene(t, { isModel: true });
-  const { x, j } = s;
-  moves(s, MODEL);
-  let n = 0;
-  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) moves(s, { ...MODEL, terms: { refundPercent: 20 } }); };
-  const is = await x.run(['hire', 'one', SELLER, ...HIRE], { typed: ['yes', 'no'] });
-  assert.match(is.stdout, /What is different:\n +terms\.refundPercent: 50 → 20\n +terms\.rework: 2 → \(nothing\)\n +What holds for this hire:\n +Money back: at least 20%/);
-  assert.equal(j.jobs.size, 0);
-  n = 0;
-  j.front = async ({ at }) => { if (at === 'GET /v1/services/svc-1/order' && ++n === 2) moves(s, MODEL); };
-  const { termsHash } = offerFacts(j.offer);
-  const no = await x.run(['hire', 'one', SELLER, ...HIRE, '--terms', termsHash], { typed: ['yes', 'yes'], json: false });
-  assert.deepEqual([j.jobs.size, /listing has changed since it was read/.test(no.stdout + no.stderr)], [0, true], no.stdout + no.stderr);
 });
 
 test('the seller answers a dispute: without a number it is the share of the offer, and one below it is said before it goes', async (t) => {

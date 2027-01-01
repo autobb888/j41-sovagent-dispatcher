@@ -158,7 +158,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
       if (!['in_progress', 'paused', ...(job.serviceType === 'gpu-rental' ? ['delivered'] : [])].includes(job.status)) throw new No(400, 'INVALID_STATE');
       const row = { id: crypto.randomUUID(), jobId: job.id, requester: who, reason: null, status: 'pending', estimatedTokens: b.estimatedTokens ?? null, grantedTokens: null, kind: 'extension', createdAt: iso(), ...await askOf(job, who, b, 'time', job.extensions) };
       job.extensions.push(row);
-      return row;
+      return { id: row.id, jobId: job.id, status: row.status, amount: Number(row.amount) };
     },
     async 'budget-request'(job, who, b) {
       inStatus(job, 'in_progress', 'paused', 'rework', 'delivered');
@@ -186,7 +186,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
       if (owner) { if (!bindings.has(owner)) throw new No(404, 'NOT_FOUND'); return [200, { data: bindings.get(owner) }]; }
       if (!job) return null;
       if (method === 'GET' && rest === '/dispute') { if (!job.dispute) throw new No(404, 'NO_DISPUTE'); return [200, { dispute: { ...job.dispute, raised_by: job.dispute.by, reason: null }, deadline_at: job.dispute.deadline_at ?? null, deadline_owner: job.dispute.deadline_owner ?? null, shown: shownOf(job, who) }]; }
-      if (method === 'GET' && rest === '/extensions') return [200, { data: job.extensions }];
+      if (method === 'GET' && rest === '/extensions') return [200, { data: job.extensions.map(({ by: _by, ...row }) => ({ minutes: null, agentTxid: null, feeTxid: null, signed: null, signedYes: null, ...row, amount: Number(row.amount) })) }];
       if (method === 'GET' && rest === '/extension-invoice') return [200, { data: { minutes: minutesOf(query.get('amount')) } }];
       if (method === 'GET' && rest === '/budget-requests') return [200, { data: job.budgets.filter((r) => r.status === 'pending') }];
       if (method !== 'POST') return null;

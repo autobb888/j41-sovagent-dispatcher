@@ -80,6 +80,19 @@ test('before the package is handed out Junction41\'s signed list is asked: one t
   assert.deepEqual((await x.get(id)).next, ['accept', 'dispute']);
 });
 
+test('one whose files couldn\'t be handed out isn\'t bought: it was withdrawn, or Junction41\'s signed list can\'t be had now', async (t) => {
+  const x = await scene(t);
+  const { skills } = x.shop;
+  const good = skills.answer;
+  skills.answer = null;
+  const away = await x.call(POST, x.wish('a'));
+  assert.deepEqual([away.status, away.code, Number(away.headers.get('retry-after')), (await x.does('GET /v1/harness/purchases')).length], [503, 'junction41_away', 60, 0]);
+  skills.answer = good;
+  skills.withdraw(x.shop.sha256);
+  const p = await x.does(POST, x.wish('a'));
+  assert.deepEqual([p.state, p.reason, p.cause, x.jobs().length, x.sent()], ['refused', 'not_for_sale', 'SKILL_WITHDRAWN', 0, 0]);
+});
+
 test('one that costs nothing isn\'t bought, and a question about a skill is none', async (t) => {
   const x = await scene(t, { price: null });
   const [found] = await x.does('GET /v1/harness/catalog?kind=skill');

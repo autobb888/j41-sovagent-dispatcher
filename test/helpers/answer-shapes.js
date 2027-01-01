@@ -47,11 +47,40 @@ const routeOf = (method, path) => `${method} ${path.split('?')[0]
 function named({ method, path, by, answer }) {
   const route = routeOf(method, path);
   const { data } = answer ?? {};
-  const isJob = (j) => typeof j?.sale?.stage === 'string';
-  const one = (j) => [`a job for its ${by}, ${j.status}, ${j.sale.stage}`, j];
+  const isJob = (j) => typeof j?.sale?.stage === 'string' || (typeof j?.jobHash === 'string' && typeof j.status === 'string');
+  const one = (j) => [`a job for its ${by}, ${j.status}${j.sale ? `, ${j.sale.stage}` : ''}`, j];
   if (isJob(data)) return [one(data)];
   if (Array.isArray(data) && data.length > 0 && data.every(isJob)) return data.map(one);
   return [[route, answer]];
 }
 
-module.exports = { shapeOf, both, notIn, named };
+/** Requests that aren't about a hire, or whose answers are held against real ones elsewhere (real-answers.test.js). */
+const ELSEWHERE = /^\w+ \/(v1\/(identity|keys|tx|me\/identity|reviews)|auth|chain)\b|\/(witness|payment-address|keys)$/;
+
+/** Everything that the stand-in answers while `t` runs, by request and side. `url()`: its addresses; `buyer`: the VerusID that the buyer is signed in as */
+function listen(t, url, buyer) {
+  const seen = [];
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async (to, init = {}) => {
+    const answer = await fetch(to, init);
+    const at = String(to?.url ?? to);
+    if (answer.ok && url().some((u) => at.startsWith(u)) && /json/.test(answer.headers.get('content-type') ?? '')) {
+      const path = at.replace(/^https?:\/\/[^/]+/, '');
+      const by = JSON.stringify(init.headers instanceof Headers ? [...init.headers] : init.headers ?? {}).includes(buyer) ? 'buyer' : 'seller';
+      seen.push({ method: init.method ?? 'GET', path, by, answer: await answer.clone().json() });
+    }
+    return answer;
+  };
+  t.after(() => { globalThis.fetch = fetch; });
+  return seen;
+}
+
+/** What a stand-in answered, by name, and what of it the real server didn't: `real` is its form by the same names. */
+function notThere(seen, real) {
+  const mine = {};
+  for (const one of seen) for (const [name, answer] of ELSEWHERE.test(`${one.method} ${one.path}`) ? [] : named(one)) mine[name] = both(mine[name], shapeOf(answer));
+  const others = Object.entries(mine).flatMap(([name, shape]) => (real[name] ? notIn(shape, real[name]).map((is) => `${name}: ${is}`) : [`${name}: the server wasn't asked this`]));
+  return { mine, others };
+}
+
+module.exports = { ELSEWHERE, shapeOf, both, notIn, notThere, named, listen };

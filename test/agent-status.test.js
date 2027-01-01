@@ -10,6 +10,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { entriesOf } = require('../src/offers');
 const {
   networkCurrency,
   currencyMatches,
@@ -249,6 +252,23 @@ test('diagnoseAgent: zero-priced-only active service → 0-priced warning', () =
   });
   assert.strictEqual(d.hireable, true);
   assert.ok(d.warnings.some((w) => /0-priced/i.test(w)));
+});
+
+/** As Junction41 has the offer that stands on the chain: data and skills have their prices in a catalog, and a model for each token, so a listing of theirs costs 0. */
+const realOffer = (who) => {
+  const { answer: { data } } = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'real-answers', `seller-${who}.offer-in-block.me-identity-raw.json`), 'utf8'));
+  const [entry] = entriesOf(data);
+  return { price: 0, currency: 'VRSCTEST', ...entry, status: 'active' };
+};
+test('data, skills and models are priced in their catalog or for each token: a price of 0 in their listing is no mistake', () => {
+  for (const [who, type] of [['data', 'dataset'], ['skill', 'dataset'], ['model', 'api-endpoint']]) {
+    const service = realOffer(who);
+    assert.equal(service.serviceType, type);
+    assert.deepStrictEqual(diagnoseAgent({ platformStatus: 'active', network: 'verustest', services: [{ ...service, price: 0 }], refresh: okRefresh }), { hireable: true, blockers: [], warnings: [] }, who);
+    assert.match(diagnoseAgent({ platformStatus: 'active', network: 'verustest', services: [{ ...service, price: 0, currency: 'VRSC', pricing: undefined }], refresh: okRefresh }).warnings.join(), /no active service priced in VRSCTEST/, who);
+  }
+  const work = realOffer('agent');
+  assert.match(diagnoseAgent({ platformStatus: 'active', network: 'verustest', services: [{ ...work, price: 0 }], refresh: okRefresh }).warnings.join(), /0-priced/);
 });
 
 test('diagnoseAgent: low funding → funds warning, no blocker', () => {

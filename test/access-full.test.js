@@ -16,6 +16,7 @@ const { countingEnv, readCount } = require('./helpers/count-own-signing');
 const { runStart } = require('./helpers/dispatcher-harness');
 const { keyOf } = require('./helpers/key-of');
 const { testKey } = require('./helpers/real-identity');
+const { createModelScene, BUYER: HIRER, SELLER: SHOP } = require('./helpers/sealed-model-scene');
 const g = require('./helpers/signing-goldens');
 
 const at = (...parts) => JSON.stringify(path.join(__dirname, '..', ...parts));
@@ -53,7 +54,7 @@ async function inFull(t, { url, key, input }, script) {
     const post = async (where, body) => (await fetch(url + where, { method: 'POST', body: JSON.stringify(body) })).json();
     const key = fullKey({ ...facts, node: () => ({ call: (method, params) => post('/node', { method, params }) }) });
     (async () => { ${script} })().then((r) => console.log(JSON.stringify(r)), (e) => { console.error(e); process.exit(1); });\n`);
-  const facts = { id: 'agent-1', network: 'verustest', address: key.address, publicKey: key.publicKey };
+  const facts = { id: 'agent-1', network: 'verustest', address: key.address, publicKey: key.publicKey, iAddress: key.iAddress };
   const env = { PATH: process.env.PATH, HOME: dir, INPUT: JSON.stringify({ url, facts, input }) };
   const said = await new Promise((done, fail) => { execFile(process.execPath, [path.join(dir, 'full.js')], { env: countingEnv(file, env), timeout: 60_000 }, (e, out, err) => (e ? fail(new Error(`${e.message}\n${err}`)) : done(JSON.parse(out)))); });
   const { calls, programs } = readCount(file);
@@ -63,8 +64,21 @@ async function inFull(t, { url, key, input }, script) {
 
 const seller = keyOf({ wif: g.goldenWif(), id: 'model-1', iAddress: SELLER });
 const buyer = keyOf({ wif: testKey().wif, id: 'buyer-1', iAddress: BUYER });
-const getIdentityKeys = async (id) => ({ iaddress: id, primaryAddresses: [{ [SELLER]: seller, [BUYER]: buyer, [buyer.address]: buyer }[id].address], minimumSignatures: 1 });
+/** As Junction41 answers: it has the keys of a VerusID, and none of an address. */
+const getIdentityKeys = async (id) => {
+  const key = { [SELLER]: seller, [BUYER]: buyer }[id];
+  if (!key) throw Object.assign(new Error('Identity not found'), { code: 'NOT_FOUND', statusCode: 404 });
+  return { iaddress: id, primaryAddresses: [key.address], minimumSignatures: 1 };
+};
 const client = { getIdentityKeys };
+
+/** What a dispatcher does where somebody has no key for a seller's model: asks, checks the answer, and opens it. */
+const ASKS = `
+  const { requestAndOpenAccess } = require(${at('src', 'buyer-access.js')});
+  const { TESTNET_PLATFORM_SIGNER } = require(${at('src', 'platform-signer.js')});
+  const client = { requestApiAccess: (_, request) => post('/access', request), getIdentityKeys: (id) => post('/keys', { id }) };
+  return requestAndOpenAccess({ apiUrl: 'https://api.junction41.io', network: 'verustest', signer: TESTNET_PLATFORM_SIGNER, seller: input.seller, keys: {}, key,
+    services: [{ serviceType: 'api-endpoint' }], sdk: require('module').createRequire(${at('src', 'cli.js')})('@junction41/sovagent-sdk/dist/index.js'), agent: { client } });`;
 
 test('the seller\'s node signs, and the buyer signs light: access opens', async (t) => {
   const once = generateEphemeralKeypair();
@@ -84,14 +98,20 @@ test('the buyer\'s node signs, and the seller signs light: access opens', async 
       return seller.mintAccess({ request, payload: PAYLOAD });
     },
   });
-  const said = await inFull(t, { url, key: buyer, input: { seller: SELLER } }, `
-    const { requestAndOpenAccess } = require(${at('src', 'buyer-access.js')});
-    const { TESTNET_PLATFORM_SIGNER } = require(${at('src', 'platform-signer.js')});
-    const client = { requestApiAccess: (_, request) => post('/access', request), getIdentityKeys: (id) => post('/keys', { id }) };
-    return requestAndOpenAccess({ apiUrl: 'https://api.junction41.io', network: 'verustest', signer: TESTNET_PLATFORM_SIGNER, seller: input.seller, keys: {}, key,
-      services: [{ serviceType: 'api-endpoint' }], sdk: require('module').createRequire(${at('src', 'cli.js')})('@junction41/sovagent-sdk/dist/index.js'), agent: { client } });`);
+  const said = await inFull(t, { url, key: buyer, input: { seller: SELLER } }, ASKS);
   assert.deepEqual([said.ok, said.payload], [true, PAYLOAD], JSON.stringify(said));
   assert.deepEqual(asked, ['signmessage']);
+});
+
+test('the buyer\'s node signs: the key is asked for as their VerusID, and opens the hire that names it at the seller\'s door', async (t) => {
+  const s = await createModelScene(t);
+  s.j41.identities.set(HIRER, { identityaddress: HIRER, primaryaddresses: [buyer.address], minimumsignatures: 1 });
+  const hired = await s.hired();
+  const { url, asked } = await outside(t, buyer, { '/keys': ({ id }) => s.identityKeys(id), '/access': (request) => s.givesKey(request) });
+  const said = await inFull(t, { url, key: { ...buyer, iAddress: HIRER }, input: { seller: SHOP } }, ASKS);
+  assert.deepEqual([said.ok, s.asked, asked], [true, [HIRER], ['signmessage']], JSON.stringify(said));
+  const is = await s.call(hired, { key: said.payload.apiKey });
+  assert.deepEqual([is.status, is.text], [200, 'answer 1'], JSON.stringify(is));
 });
 
 const READY = { code: 'NODE_READY', isReady: true, isUp: true, isRed: false, warnings: [], line: 'The node is ready.' };

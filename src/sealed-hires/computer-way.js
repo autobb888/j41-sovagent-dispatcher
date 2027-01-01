@@ -7,17 +7,24 @@
  * changes, after a restart, one more such message goes out, and the last one counts.
  *
  * More time that is paid for is kept in the hire before the end of the rental moves. So a crash between the two costs the buyer nothing, and adds nothing twice.
+ * A computer whose time is over isn't taken back while Junction41 still calls more time approved that was agreed to. Where it is gone all the same, no other one is started, and both sides hear it once.
+ *
+ * A computer can be gone before its time: its machine stopped, or this program doesn't find it any more after a new start. No other one is started by itself either, and
+ * both sides hear it once.
  */
 const { accessText, readOrderText } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createHash } = require('node:crypto');
 const { periodMinFromTurnaround } = require('../rental-period');
-const { HireError } = require('./errors');
+const { HireError, codeOf, sentenceOf } = require('./errors');
 const { codeIn } = require('./rentals');
 const { OVER } = require('./steps');
 
 /** In these the buyer has the computer, or gets it. */
 const RUNS = new Set(['accepted', 'in_progress', 'rework']);
 const LATER_MS = 60_000;
+const inUtc = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+const GONE = (ends) => `This computer is gone before its time was over: you had paid for it until ${inUtc(ends)}. Its machine stopped, and no other one is started by itself. You can ask for money back: write here, or open a dispute while the hire is still open.`;
+const PAID_LATE = (amount, currency) => `You paid ${amount} ${currency} for more time, and no time could be given for it, because there is no computer for this hire any more. No other one is started by itself. You can ask for that money back: write here, or open a dispute while the hire is still open.`;
 
 /**
  * @param {object} o
@@ -29,11 +36,13 @@ const LATER_MS = 60_000;
  * @param {(jobId: string) => boolean} o.isAccessNew - it may be reached in another way than the buyer was told
  * @param {(jobId: string) => void} o.told
  * @param {(jobId: string, more: {id: string, amount: string}) => boolean} o.extend - more time, and false where the computer can't have it any more. The same `id` again adds nothing
+ * @param {(jobId: string, id: string) => boolean} o.isAdded - that time is in the lease, also in one that is over
+ * @param {(jobId: string) => boolean} o.isGone - there is certainly no computer for this hire, and `endsAt(jobId)`: when its time ends or ended, null where nobody knows that any more
  * @param {(jobId: string) => Promise<void>} o.stop
  */
-const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, extend, stop }) => (agentInfo) => ({ sealed, published, client, answer, say, kick, stage, due, settle, take }) => {
+const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, extend, isAdded, isGone, endsAt, stop }) => (agentInfo) => ({ sealed, published, client, now, answer, say, kick, again, stage, due, settle, take }) => {
   const starting = new Map(); // of those that are being started: { error } once that failed
-  const done = new Set(); // of those that wait for no computer: another kind, over, or theirs runs
+  const done = new Set(); // of those that wait for no computer and never will again: another kind, over, or they had theirs
   let turn = Promise.resolve(); // two orders that come together aren't both taken for the last computer
 
   /** How many are taken here and have no computer yet, most because nobody has paid. Junction41 cancels those in the end. */
@@ -44,7 +53,8 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
       let its = null;
       try { its = sealed.open(ref); } catch { continue; } // its keys are lost, so it gets no computer
       const { signature, computer } = its?.kind === 'computer' ? its.kept() : {};
-      if (!signature || computer?.isDone || OVER.has((await sealed.junction41().job(jobId))?.status)) done.add(ref); else n += 1;
+      // One without the seller's yes may have it in a moment, so it is looked at again the next time.
+      if (its?.kind !== 'computer' || computer?.isDone || OVER.has((await sealed.junction41().job(jobId))?.status)) done.add(ref); else if (signature) n += 1;
     }
     return n;
   }
@@ -61,6 +71,9 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
     await note(hire, { periodMin });
     await answer(hire);
   }
+
+  /** Did somebody pay for this round? Only then a computer is started: for the hire, for one whose first payment died, or for doing it again at a price (`due` has looked at the payment). */
+  const isPaidFor = ({ because }, job) => /^paid\b/.test(because) || (because.startsWith('rework') && Number(job.reworkCost) > 0);
 
   /** It is started beside the rest: a computer takes minutes, and the buyer's messages don't wait for it. */
   function begun(hire, job) {
@@ -81,7 +94,7 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
       throw new HireError('HIRE_COMPUTER_NOT_STARTED', { why: codeIn(e) });
     }
     if (!isRunning(job.id)) throw new HireError('HIRE_COMPUTER_WAITS', { why: is?.skipped, laterMs: LATER_MS });
-    await note(hire, { isDone: true });
+    await note(hire, { isDone: true, gone: null });
   }
 
   /** The buyer gets the way in: as the delivery of this round, and once more where it is another one now. */
@@ -106,16 +119,69 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
     told(hire.jobId);
   }
 
+  /** A message of this program to the buyer, once under each `id`. It is kept, and goes when it can. Where it never can, the owner still has to hear the rest. */
+  const tellBuyer = (hire, id, text) => hire.say({ id, kind: 'chat', text }).catch((e) => say(hire, `${codeOf(e)}: its buyer couldn't be told what comes next here.`));
+
   /**
    * What was paid for on top is in the time of the computer that runs now: each part once, also in one that had to be started anew. A payment that died meanwhile counts
    * for nothing, and again once it is there. Gives what the owner has to see, or null.
    */
   async function addTime(hire) {
-    const more = Object.entries(hire.kept().more ?? {});
-    if (!more.length) return null;
-    const paid = new Set((await client().getExtensions(hire.jobId)).filter(({ status }) => status === 'paid').map(({ id }) => id));
-    return more.filter(([id]) => paid.has(id)).map(([id, amount]) => extend(hire.jobId, { id, amount })).every(Boolean) ? null : new HireError('HIRE_COMPUTER_NO_MORE');
+    const { computer: { added = [] } } = hire.kept();
+    const open = openParts(hire);
+    if (!open.length) return null;
+    const paid = await paidParts(hire);
+    const has = open.filter(([id, amount]) => paid.has(id) && extend(hire.jobId, { id, amount })).map(([id]) => id);
+    if (String(has) !== String(added)) await note(hire, { added: has });
+    return open.every(([id]) => !paid.has(id) || has.includes(id)) ? null : new HireError('HIRE_COMPUTER_NO_MORE', { laterMs: LATER_MS });
   }
+  /** What was paid for on top, without what was told already as paid for nothing. */
+  const openParts = (hire) => Object.entries(hire.kept().more ?? {}).filter(([id]) => !hire.kept().computer.late?.includes(id));
+  const paidParts = async (hire) => new Set((await client().getExtensions(hire.jobId)).filter(({ status }) => status === 'paid').map(({ id }) => id));
+
+  /** What was paid for on top, and counts, and there was no computer any more to give time on. */
+  async function tellLate(hire) {
+    const open = openParts(hire).filter(([id]) => !hire.kept().computer.added?.includes(id) && !isAdded(hire.jobId, id));
+    if (!open.length) return;
+    const paid = await paidParts(hire);
+    for (const [id, amount] of open.filter(([id]) => paid.has(id))) {
+      const { currency } = hire.facts();
+      await tellBuyer(hire, `late-${id}`, PAID_LATE(amount, currency));
+      say(hire, `HIRE_COMPUTER_PAID_LATE: the buyer paid ${amount} ${currency} for more time, and there is no computer for this hire any more to give it on. ${sentenceOf(new HireError('HIRE_COMPUTER_PAID_LATE'))}`);
+      await note(hire, { late: [...hire.kept().computer.late ?? [], id] });
+    }
+  }
+
+  /** After a new start this is all that is known of one that is gone. */
+  async function noteEnd(hire) {
+    const until = endsAt(hire.jobId);
+    if (until && until !== hire.kept().computer.until) await note(hire, { until });
+  }
+
+  /** It is gone, and its time isn't over. */
+  async function tellGone(hire, ends) {
+    if (!hire.kept().computer.gone) await note(hire, { gone: { id: `gone-${hire.kept().round?.no ?? 0}`, ends, isTold: false } }); // the words stay the same, whenever they go out
+    const { gone } = hire.kept().computer;
+    if (gone.isTold) return;
+    await tellBuyer(hire, gone.id, GONE(gone.ends));
+    say(hire, `HIRE_COMPUTER_GONE: ${sentenceOf(new HireError('HIRE_COMPUTER_GONE'))}`);
+    await note(hire, { gone: { ...gone, isTold: true } });
+  }
+
+  /** The hire had its computer, and has none now. */
+  async function afterIt(hire) {
+    const { computer: { until } } = hire.kept();
+    if (!until) return; // no version that writes down what it added has seen it run
+    if (!isGone(hire.jobId)) { // this program is just starting, and may take it up again
+      if (until > now() || openParts(hire).length) again(hire.jobId, LATER_MS);
+      return;
+    }
+    const ends = endsAt(hire.jobId) ?? until;
+    if (ends > now()) await tellGone(hire, ends);
+    await tellLate(hire);
+  }
+  /** Did it have one that nobody has to pay for once more first? */
+  const hadOne = ({ round, failedIn, computer }) => Boolean(computer?.isDone) && !(round && failedIn === round.no);
 
   return {
     begin(hire) {
@@ -129,13 +195,23 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
       });
       const isOn = isRunning(job.id);
       const round = RUNS.has(job.status) ? await due(hire, job) : null;
-      if (round && !isOn) begun(hire, job);
+      const isComing = Boolean(round) && !isOn && isPaidFor(round, job);
+      if (round && !isOn) {
+        if (isComing) begun(hire, job);
+        else if (hire.kept().computer.toldOver !== round.no) {
+          await note(hire, { toldOver: round.no });
+          say(hire, sentenceOf(new HireError('HIRE_COMPUTER_OVER')));
+        }
+      }
       let late = null;
       if (isOn) {
+        await noteEnd(hire);
         if (round || isAccessNew(job.id)) await tell(hire, round);
         late = await addTime(hire);
+        await noteEnd(hire);
         stage(job.id, 'working');
       } else if (!round) stage(job.id, job.status);
+      if (!isOn && !isComing && hadOne(hire.kept())) await afterIt(hire);
       return held ?? late;
     },
     async over(hire, job) {

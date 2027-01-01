@@ -71,8 +71,19 @@ test('whether there is enough for an order is known before anybody agrees to it,
     [wallet({ role: null, coins: [] }), /, and its wallet has nothing that it can pay with\./],
   ]) {
     const is = await w.few();
-    if (says) assert.match(is, says); else assert.equal(is, null);
+    if (says) { assert.match(is.message, says); assert.deepEqual([is.code, is.retryable], ['PAY_FAILED', undefined]); } else assert.equal(is, null);
     assert.deepEqual([w.log, w.sent], [[], []]);
+  }
+});
+
+test('coins that another transaction of this wallet spends come back with the next block: until then it isn\'t told that it has too little', async () => {
+  for (const role of ['buyer', null]) {
+    const w = wallet({ role, coins: [] });
+    const balance = (satoshis) => { w.client.getBalance = async () => ({ balances: [{ currency: 'VRSCTEST', satoshis }] }); }; // Junction41 counts such a coin until the block, and its list hasn't got it
+    balance(1e8);
+    assert.deepEqual(await w.few(), { code: 'PAY_PENDING', retryable: true, message: 'Your coins are waiting for the next block. Try again in a minute or two.' }, String(role));
+    balance(NEED - 1);
+    assert.equal((await w.few()).code, 'PAY_FAILED', `${role}: they wouldn't be enough then either`);
   }
 });
 

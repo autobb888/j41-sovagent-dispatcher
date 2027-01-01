@@ -196,7 +196,8 @@ test('a step that fails is tried again, later each time; two purchases of one so
 test('docs/local-door.md has each word of the door with its sentence in the rules, and no other', () => {
   const page = fs.readFileSync(path.join(__dirname, '..', 'docs', 'local-door.md'), 'utf8');
   const linesOf = (title) => page.split(`\n## ${title}\n`)[1].split('\n## ')[0].split('\n').filter((l) => l.startsWith('| `'));
-  assert.deepEqual(linesOf('States'), Object.entries(door.states).map(([name, { what }]) => `| \`${name}\` | ${what} |`));
+  assert.deepEqual(linesOf('States'), Object.entries(door.states).flatMap(([name, { what, whatRented }]) => [`| \`${name}\` | ${what} |`, ...(whatRented ? [`| \`${name}\`, of a computer or a model | ${whatRented} |`] : [])]));
+  assert.ok(door.states.delivered.whatRented);
   assert.deepEqual(linesOf('Reasons'), Object.entries(door.reasons).map(([name, what]) => `| \`${name}\` | ${what} |`));
   assert.deepEqual(linesOf('Why a seller said no'), Object.entries(door.causes).map(([name, what]) => `| \`${name}\` | ${what} |`));
   assert.deepEqual(linesOf('Reviews'), Object.entries(door.reviews).map(([name, { what }]) => `| \`${name}\` | ${what} |`));

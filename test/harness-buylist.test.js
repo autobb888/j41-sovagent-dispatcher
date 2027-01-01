@@ -320,7 +320,7 @@ test('buylist add: a rule for something that isn\'t there isn\'t added, and one 
 });
 
 test('harness add points to the page that says how a program buys', async () => {
-  assert.match(require('../src/harness-registry').BOUNDARY, /docs\/local-door\.md\.$/);
+  assert.match(require('../src/harness-registry').BOUNDARY, /https:\/\/docs\.junction41\.io\/dispatcher\/local-door$/);
   const old = fs.readFileSync(path.join(__dirname, '..', 'docs', 'harness-quickstart.md'), 'utf8');
   assert.match(old, /\[Buying through the local door\]\(local-door\.md\)/);
   assert.match(old, /runs the command itself[^\n]*always passes `--terms <sha256>`/);

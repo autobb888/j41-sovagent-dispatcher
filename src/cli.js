@@ -392,6 +392,9 @@ function returnAgentToPool(state, agentInfo) {
 //  - paidExtensionsOf(lease): the job's PAID extensions as lease time, [{ extensionId, ms }],
 //    priced as at hire (the period and its price travel on the lease). It THROWS when the
 //    platform cannot be asked (no agent, no session, no list): the controller then waits.
+//    Also { extensionId, isOpen } for time that was agreed to and that Junction41 still calls approved: paid
+//    before the end it counts, also where that is confirmed later. Once it can't any more it has another status.
+//  - isMoreAgreed(lease): did this dispatcher itself agree to more time here that it never heard was paid?
 //  - onExpiredLeaseKept: a lease that was expired at boot was not adopted then; adopt it now.
 function rentalLeaseHooks(state) {
   return {
@@ -404,12 +407,18 @@ function rentalLeaseHooks(state) {
       const { rentalExtensionGrant } = require('./rental-job');
       const out = [];
       for (const ext of list) {
-        if (!ext || !ext.id || ext.status !== 'paid' || isReworkExtension(ext)) continue;
+        if (!ext || !ext.id || !['paid', 'approved'].includes(ext.status) || isReworkExtension(ext)) continue;
         const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin });
+        if (ext.status === 'approved') { if (grant) out.push({ extensionId: ext.id, isOpen: true }); continue; }
         if (grant && !lease.appliedExtensions?.includes(String(ext.id)) && !(await extraTimeMayBegin(state, agentInfo, session.client, lease.jobId, ext))) throw new Error('the payment for more time can\'t be seen yet');
         if (grant) out.push({ extensionId: ext.id, ms: grant.ms });
       }
       return out;
+    },
+    isMoreAgreed: (lease) => {
+      const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
+      const hire = agentInfo && state.sealedHires?.of(agentInfo)?.sealed.byJob(lease.jobId);
+      return Boolean(hire) && require('./sealed-hires/asks').isTimeAgreed(hire.kept());
     },
     onExpiredLeaseKept: () => readoptLiveRentals(state),
   };
@@ -3908,11 +3917,11 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say, partsOf 
   const bought = hire ? require('./sealed-hires/kinds').soldAs(hire) : undefined; // 'data', 'skill', or work
   return { ...made, hire, job, why, jobId, sovguard, bought };
 }
-/** Who can read what the buyer's `command` sends about this hire, before a yes and before it goes. With a sealed hire whose keys aren't here no words go. */
+/** Who can read what the buyer's `command` sends about this hire, before a yes and before it goes. With a sealed hire whose keys aren't here no words go, except to a model. */
 async function sayHireReaders(command, options, { sealed = null, job = sealed?.job ?? null, say }) {
-  if (options.json || !sendsToHire(command, options) || (sealed && !sealed.hire)) return;
-  const its = sealed ? job ?? await sealed.buyer.view(sealed.hire).catch(() => null) : job;
-  sayWhoReads(command, options, { say, of: sealed ? { kind: sealed.bought, isSealed: true, sovguard: sealed.sovguard, runBy: its?.runBy } : ofJob(its) });
+  if (options.json || !sendsToHire(command, options) || (sealed && !sealed.hire && command !== 'chat')) return;
+  const its = job ?? (sealed?.hire ? await sealed.buyer.view(sealed.hire).catch(() => null) : null);
+  sayWhoReads(command, options, { say, of: sealed ? { kind: sealed.bought ?? its?.serviceType, isSealed: true, sovguard: sealed.sovguard, runBy: its?.runBy } : ofJob(its) });
   if (sealed && !its) say('Junction41 doesn\'t answer now, so it isn\'t known whether somebody runs the seller for its owner. Whoever does can read everything in this hire.');
 }
 /**
@@ -5263,7 +5272,7 @@ disputeCommand
   });
 
 /** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. `writes`: the command, where it has words. */
-const reasonStep = ({ code, question, step, writes = null, what = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
+const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
   at.jobId = jobId;
   const fail = (c, message, extra = {}) => buyerCliFail(options, c, message, extra);
   const say = (line) => { if (!options.json) console.log(line); };
@@ -5275,6 +5284,8 @@ const reasonStep = ({ code, question, step, writes = null, what = null, readable
   if (!job || !job.id) fail('JOB_NOT_FOUND', `Job ${jobId} not found.`);
   if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
   const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
+  const why = mayBe && sealed?.hire && mayBe(sealed.hire);
+  if (why) fail(why.code, why.message, at);
   if (writes) await sayHireReaders(writes, options, { sealed, job, say });
   if (!options.yes && !await askYes(question)) { console.log('Cancelled.'); process.exit(0); }
   if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what); return; }
@@ -5292,7 +5303,7 @@ program
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(reasonStep({
-    code: 'SENT_BACK', step: 'sendBack', writes: 'send-back', question: 'Send this delivery back to the seller? (y/N) ', readable: ({ client, job, reason }) => client.rejectDelivery(job.id, reason),
+    code: 'SENT_BACK', step: 'sendBack', writes: 'send-back', mayBe: (hire) => require('./sealed-hires/buyer-steps').whyNotBack(hire), question: 'Send this delivery back to the seller? (y/N) ', readable: ({ client, job, reason }) => client.rejectDelivery(job.id, reason),
   }));
 
 program
@@ -5624,28 +5635,41 @@ async function modelsOfSeller(agent, seller) {
   } catch { /* what is there counts */ }
   return { listing, services, sellerKind };
 }
-/** Asks the seller for a new key for the calls of their models, and keeps it. */
+/** Asks the seller for a new key for the calls of their models, and keeps it in the place of the one that is here. */
 async function newModelKey({ buyerAgentId, keys, agent, seller, sold: { services, sellerKind }, fail, say }) {
-  const { requestAndOpenAccess, saveAccessGrant } = require('./buyer-access');
+  const { loadAccessGrant, requestAndOpenAccess, saveAccessGrant } = require('./buyer-access');
   const { createKeyCheckState } = require('./access-contract-keycheck');
   const opened = await requestAndOpenAccess({
     agent, keys, key: keys.key, seller, network: J41_NETWORK, apiUrl: J41_API_URL, signer: (cfg.platform && cfg.platform.signer) || process.env.J41_PLATFORM_SIGNER,
     sdk: require('@junction41/sovagent-sdk/dist/index.js'), services, sellerKind, keyState: createKeyCheckState(path.join(AGENTS_DIR, buyerAgentId)),
   });
   if (!opened.ok) fail(opened.code, opened.message, { testnetSigner: opened.testnetSigner || null });
-  const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
+  const { sessionId } = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller) ?? {}; // what was said with the one before can still be reviewed
+  const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, { ...opened.payload, askedBy: keys.iAddress, sessionId });
   if (opened.signerDefaulted && opened.signerMessage) say(`   ${opened.signerMessage}`);
   return { grant, opened };
 }
-/** The key for the calls of this seller's models: the one that is kept here as long as it holds, else a new one. `before` hears what Junction41 shows of the seller. */
-async function modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say = () => {}, before = () => {} }) {
-  const kept = require('./buyer-access').loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
+/**
+ * The key for the calls of this seller's models: the one that is kept here as long as it holds, else a new one. One from before, that wasn't asked for as
+ * the VerusID which a hire names, or one that the seller's door doesn't know the buyer of (`isUnknown`), is changed for a new one. Where none can be had,
+ * the kept one is used as until now. `hasAsked`: the seller was asked this time, so nobody asks twice. `before` hears what Junction41 shows of the seller.
+ */
+async function modelKeyOf({ buyerAgentId, keys, agent, seller, fail, isUnknown = false, say = () => {}, before = () => {} }) {
+  const { isAskedAs, loadAccessGrant } = require('./buyer-access');
+  const kept = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
   const sold = await modelsOfSeller(agent, seller);
   before(sold.listing);
-  if (kept) return { grant: kept, listing: sold.listing };
-  const gate = require('./hire.js').assertAccessAllowed(sold);
-  if (!gate.ok) fail(gate.code, gate.message);
-  return { grant: (await newModelKey({ buyerAgentId, keys, agent, seller, sold, fail, say })).grant, listing: sold.listing };
+  if (kept && !isUnknown && isAskedAs(kept, keys.iAddress)) return { grant: kept, listing: sold.listing, hasAsked: false };
+  const no = kept ? (code, message) => { throw Object.assign(new Error(message), { code }); } : fail;
+  try {
+    const gate = require('./hire.js').assertAccessAllowed(sold);
+    if (!gate.ok) no(gate.code, gate.message);
+    return { grant: (await newModelKey({ buyerAgentId, keys, agent, seller, sold, fail: no, say })).grant, listing: sold.listing, hasAsked: true };
+  } catch (e) {
+    if (!kept) throw e;
+    say(`The key for the calls is one from before, and the seller gave no new one now: ${untrusted(e.message, 300)}`);
+    return { grant: kept, listing: sold.listing, hasAsked: true };
+  }
 }
 
 program
@@ -5663,12 +5687,12 @@ program
     const { assertAccessAllowed } = require('./hire.js');
     const gate = assertAccessAllowed(sold);
     if (!gate.ok) fail(gate.code, gate.message);
-    const { loadAccessGrant, refreshGrantFromListing, redactApiKey } = require('./buyer-access');
+    const { isAskedAs, loadAccessGrant, refreshGrantFromListing, redactApiKey } = require('./buyer-access');
     // Stale NVIDIA /v1 grants: rewrite from listing public URL after /j41/health
     // service===dispatcher. Skip requestApiAccess when that refresh succeeds so
     // `access` does not burn another nonce (NONCE_REPLAY) just to fix endpointUrl.
     const existingGrant = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
-    if (existingGrant) {
+    if (existingGrant && isAskedAs(existingGrant, keys.iAddress)) {
       const refreshed = await refreshGrantFromListing({
         grant: existingGrant,
         listing,
@@ -5731,12 +5755,14 @@ program
     const say = (line) => { if (!options.json) console.log(line); };
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { persistGrantSession, chatCompletions } = require('./buyer-access');
-    const { grant, listing } = await modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say, before: (its) => { if (markOf(its?.warning)) say(`The seller: ${markOf(its.warning)}`); } });
+    const key = await modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say, before: (its) => { if (markOf(its?.warning)) say(`The seller: ${markOf(its.warning)}`); } });
     const sealed = await sealedBuy(buyerAgentId, agent, options.job, { say });
     if (!sealed && options.requestId !== undefined) fail('NOT_SEALED', '--request-id is for a sealed hire. This one is from before, and its seller would count the message once more. Nothing was sent.');
-    sayWhoReads('chat', { message: options.message }, { say });
-    const chat = await chatCompletions({
-      callId: sealed ? options.requestId ?? crypto.randomUUID() : null,
+    const job = sealed ? sealed.job ?? await agent.client.getJob(options.job).catch(() => null) : { serviceType: 'api-endpoint' };
+    await sayHireReaders('chat', { json: options.json, message: options.message }, { sealed, job, say }); // a review is asked for apart
+    const callId = sealed ? options.requestId ?? crypto.randomUUID() : null;
+    const ask = ({ grant, listing }) => chatCompletions({
+      callId,
       client: agent.client,
       grant,
       message: options.message,
@@ -5747,6 +5773,8 @@ program
       buyerId: buyerAgentId,
       seller,
     });
+    let chat = await ask(key);
+    if (chat.code === 'SESSION_BUYER_UNRESOLVED' && !key.hasAsked) chat = await ask(await modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say, isUnknown: true })); // such a call isn't counted
     if (!chat.ok) {
       fail(chat.code, chat.message, {
         jobId: chat.jobId || options.job,
@@ -5787,7 +5815,7 @@ program
       console.log(JSON.stringify({
         ok: !review || !!review.ok || !!review.skipped,
         seller,
-        ...warningFields(listing?.warning),
+        ...warningFields(key.listing?.warning),
         model: chat.model,
         body,
         sessionId,
@@ -8524,7 +8552,7 @@ program
       const saved = (() => { try { return loadSavedProfile(id); } catch { return null; } })();
       if (!saved || !saved.profile) continue;
       const n = Array.isArray(saved.services) ? saved.services.length : 0;
-      if (n === 0) console.log(`${id} has a profile but no service — buyers cannot hire it.`);
+      if (n === 0 && !sellsCatalog(kindSold(id))) console.log(`${id} has a profile but no service — buyers cannot hire it.`); // data and skills are in their catalog, and whether somebody can order from it is said below
     }
     console.log(`Max concurrent: ${MAX_AGENTS}${MAX_AGENTS_AUTO ? ' (auto)' : ' (owner override)'}`);
     if (MAX_AGENTS_AUTO) {
@@ -9466,9 +9494,11 @@ program
               // inside the hook burned nonces when verify later failed. Record
               // only after verified === true (same gate as the v2 path).
               const { checkNonceAfterVerify, hasSeenNonce } = require('./nonce-cache.js');
-              const verified = await verifyAccessRequest(accessRequest, client, J41_NETWORK, {
+              const asks = require('./access-invite').asksKeys(client);
+              const verified = await verifyAccessRequest(accessRequest, asks, J41_NETWORK, {
                 isReplay: (nonce) => hasSeenNonce(String(nonce)),
               });
+              if (!verified && asks.isUnread) throw codedError('ACCESS_CHECK_LATER', 'It can\'t be checked just now who asks. Ask again in a minute.');
               if (!verified) throw new Error('Buyer signature verification failed, stale, or replayed (v1)');
               console.log(`[Discovery] Buyer signature verified (v1): ${whoAsks()}`);
 
@@ -9482,15 +9512,7 @@ program
             await require('./access-invite').checkInvited({ client, agentInfo: sellerAgent, agentCfg: loadAgentConfig(sellerAgent.id), network: J41_NETWORK, buyer: accessRequest.buyerVerusId })
               .catch((e) => { console.log(`[INVITE] ${sellerAgent.id}: no key for ${untrusted(accessRequest.buyerVerusId, 60)} (${e.code}). To let somebody in: j41-dispatcher allowlist ${sellerAgent.id} add <VerusID>`); throw e; });
 
-            // Mint the key against the i-address when keys resolve.
-            // Keys 502: mint the claimed id, do not create an empty R bucket.
-            let mintBuyerId = accessRequest.buyerVerusId;
-            try {
-              const idKeys = await client.getIdentityKeys(accessRequest.buyerVerusId);
-              const iAddr = idKeys && (idKeys.iaddress || idKeys.iAddress);
-              if (iAddr) mintBuyerId = iAddr;
-            } catch { /* keep claimed id */ }
-            const keyRecord = mintApiKey(sellerAgent.id, mintBuyerId);
+            const keyRecord = mintApiKey(sellerAgent.id, accessRequest.buyerVerusId);
 
             // Build encrypted envelope
             const payload = {
@@ -9506,7 +9528,7 @@ program
               require('./api-key-manager').revokeApiKey(sellerAgent.id, keyRecord.key); // nobody ever gets this one
               throw e;
             });
-            logMarked(state, mintBuyerId, (warning) => `[Discovery] Minted key for ${withMark(untrusted(accessRequest.buyerVerusId, 60), warning)} → ${sellerAgent.id}`);
+            logMarked(state, keyRecord.buyerVerusId, (warning) => `[Discovery] Minted key for ${withMark(untrusted(accessRequest.buyerVerusId, 60), warning)} → ${sellerAgent.id}`);
             return envelope;
           },
           onApiAccessRevoke: async ({ sellerVerusId, buyerVerusId, apiKey }) => {
@@ -15534,7 +15556,7 @@ async function sweepDisputesForRefund(state) {
         if (dispute.action !== 'refund' && !share) {
           await toAnswer.seen({
             dir: DISPATCHER_DIR, id: jobId, saidAt: (state._toAnswerSaid ??= new Map()), say: (line) => console.log(`[DisputeSweep] ⚠️  ${agentInfo.id}: ${line}`), emit: (...a) => state.emitEvent?.(...a),
-            is: { agentId: agentInfo.id, amount: job.amount, currency: job.currency ?? NATIVE_COIN, buyer: job.buyerVerusId, isNothing: share === 0, endsAt: dispute.deadline_at ?? dispute.deadlineAt ?? null },
+            is: { agentId: agentInfo.id, amount: job.amount, currency: job.currency ?? NATIVE_COIN, buyer: job.buyerVerusId, isNothing: share === 0, mayRedo: !whyNotAgain(job), endsAt: dispute.deadline_at ?? dispute.deadlineAt ?? null },
             async tellBuyer(text) {
               if (!job.sealed) return void await agent.client.sendChatMessage(jobId, text);
               const hire = sealedHiresOf(state).of(agentInfo).sealed.byJob(jobId);
@@ -15817,7 +15839,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
-const { leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire } = require('./hire-terms');
+const { leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire, whyNotAgain } = require('./hire-terms');
 const { hasMoved } = require('./key-names');
 const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 const { holdOf, seenFor } = require('./refund-seen');
@@ -18276,7 +18298,7 @@ function sealedHiresOf(state) {
       mayExtend: (agentInfo, hire, { amount }) => {
         const cfg = loadConfig();
         if (cfg.extensionAutoApprove === false) return 'no';
-        if (hire.kind === 'computer') return rentals.mayExtend(hire.jobId, amount); // how busy this computer is says nothing of one that runs already
+        if (hire.kind === 'computer') return rentals.mayExtend(hire.jobId, amount, Boolean(hire.kept().computer?.isDone)); // how busy this computer is says nothing of one that runs already
         if (hire.kind === 'model') return modelsOf(state).known(agentInfo.id) ? 'later' : 'yes'; // nor of a model
         const { queueEmpty, slotsOpen, cpuOk, memOk } = roomForMore(state, cfg);
         return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
@@ -19158,7 +19180,7 @@ async function pollForJobs(state) {
         // WS5 fix round 1 (I6): a rework invoice is never a token or lease grant.
         if (isReworkExtension(ext)) continue;
         if (ext.status !== 'paid' && state.heldHires?.get(jobId)?.part?.id === ext.id) clearHeldHire(state, jobId); // Junction41 took it back
-        if (ext.status === 'unpaid' || ext.status === 'closed') {
+        if (['unpaid', 'closed', 'expired', 'stranded'].includes(ext.status)) { // takes back only what it brought here
           await reverseExtensionGrant(state, jobId, ext.id);
         } else if (activeInfo.isSealed) { continue; } else if (activeInfo.kind !== 'gpu-rental') {
           if (ext.status === 'paid' && isPaidDue(activeInfo, String(ext.id)) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
@@ -19169,7 +19191,7 @@ async function pollForJobs(state) {
       if (activeInfo.kind === 'gpu-rental' && !activeInfo.isSealed) {
         for (const ext of (extensions || []).filter((e) => e && e.status === 'paid' && !isReworkExtension(e))) {
           if (!isRentalExtensionApplied({ state, jobId, extensionId: ext.id }) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
-          const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount });
+          const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount, isPaid: true });
           if (r.extended && r.changed) {
             console.log(`[Extension] Rental lease extended by ${r.minutes} min (poll) — job ${jobId.substring(0, 8)}, expires ${new Date(r.expiresAt).toISOString()}`);
             await announceRentalExtension(state, jobId, activeInfo.agentInfo, r);
@@ -20675,7 +20697,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         console.log(`[Webhook] Extension paid — granted ${brings.amount ? `what ${brings.amount} buys` : `${brings} tokens`} to job ${jobId?.substring(0, 8)}`);
       }
       if (paidJob && paidJob.kind === 'gpu-rental' && data?.extensionId) {
-        const r = applyRentalExtension({ state, jobId, extensionId: data.extensionId, amount: data.amount });
+        const r = applyRentalExtension({ state, jobId, extensionId: data.extensionId, amount: data.amount, isPaid: true });
         if (r.extended && r.changed) {
           console.log(`[Webhook] Rental lease extended by ${r.minutes} min — job ${jobId?.substring(0, 8)}, expires ${new Date(r.expiresAt).toISOString()}`);
           await announceRentalExtension(state, jobId, paidJob.agentInfo, r);
@@ -23453,14 +23475,15 @@ program
       const sealed = sealedForCommand(agentId);
       const isSealed = sealed.service.isSealed(sealed.agentInfo, jobId, job);
       if (isSealed && !job?.jobHash) throw new Error('Junction41 doesn\'t show this sealed hire now, so nothing was answered. Try again in a moment');
+      const noRedo = whyNotAgain(job);
       const terms = termsOfHire({ dir: DISPATCHER_DIR, jobId, job });
       const open = action === 'rework' ? null : await agent.client.request('GET', `/v1/jobs/${encodeURIComponent(jobId)}/dispute`).catch(() => null); // without it Junction41 refuses it too
       const least = leastForOwn(open, { seller: keys.iAddress, buyer: job.buyerVerusId });
       if (action === 'rejected' && least !== null) {
-        console.error(`❌ This complaint is your own, so there is nothing to say no to. Pay at least ${least} % back with --action refund, or offer the work again with --action rework. Nothing was answered.`);
+        console.error(`❌ This complaint is your own, so there is nothing to say no to. Pay at least ${least} % back with --action refund${noRedo ? '' : ', or offer the work again with --action rework'}. Nothing was answered.`);
         process.exit(1);
       }
-      const share = isRefund ? shareToGive(terms.promised, options.refundPercent, least) : {};
+      const share = isRefund ? shareToGive(terms.promised, options.refundPercent, least, !noRedo) : {};
       if (share.no) {
         console.error(`❌ ${share.no}. Nothing was answered.`);
         process.exit(1);
@@ -23471,6 +23494,10 @@ program
         if (isSale({ id: agentId }, job, { id: jobId })) {
           console.error('❌ DATASET_SALE_AUTOMATIC: the data of a sale isn\'t offered again by hand, and nothing was sent. Junction41 asks for it, once, if it checks the data and finds it wrong, '
             + 'and the dispatcher sends it by itself. Answer with --action refund or --action rejected.');
+          process.exit(1);
+        }
+        if (noRedo) {
+          console.error(`❌ ${require('./sealed-hires/errors').sentenceOf({ code: noRedo })}.`);
           process.exit(1);
         }
       }
@@ -25304,7 +25331,7 @@ program
   .command('harness [action] [args...]')
   .description('Harnesses that buy through this dispatcher — actions: add <name> | list (default) | rotate <id> | revoke <id>. '
     + 'A harness token reaches /v1/harness/* on the control server only. A harness that can read ~/.j41 (your files) is the owner: '
-    + 'run it as another user or in a sandbox without ~/.j41 (docs/local-door.md).')
+    + 'run it as another user or in a sandbox without ~/.j41: https://docs.junction41.io/dispatcher/local-door')
   .option('--callback <url>', 'add: where events are POSTed (loopback, or https off this machine; pinned to the address it resolves to now)')
   .option('--alias <names>', 'add: model alias names this harness uses, comma-separated')
   .option('--as <agent-id>', 'add: the agent this harness buys as (its wallet pays); needed when this dispatcher runs several')
@@ -26256,7 +26283,7 @@ async function runGuidedSetupCli() {
 if (process.env.NODE_ENV !== 'test') require('./signer/sdk-closed').closeSdkSigning(); // this is the program, and no test that only reads this file
 
 if (process.env.NODE_ENV === 'test') {
-  module.exports = { hireEnv, dropOldLogs, isRefundOver, refundsRejectRefusal, helpersOf, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, refundAlreadySettled, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
+  module.exports = { hireEnv, ensureModelSession, dropOldLogs, isRefundOver, refundsRejectRefusal, helpersOf, doorPartsOf, joinGuest, leaveGuest, returnAgentToPool, tellGuestOwners, withExecutorEnv, sayMarkedBuyers, rentalLeaseHooks, rereadListings, knownListings, packOrdersOf, payBackForWarning, resubmitDisputeRefunds, renewOffers, acceptHire, sealedHireRules, sealedHiresOf, settleHeldPayment, openAgentChats, jobHostConfig, modelAllowsAccept, takeOffForModel, putBackForModel, rememberTurnedOff, forgetTurnedOff, sendToJobAgent, markSetAside, whyNoContainer, sessionOf, walletStamps, readoptLiveRentals, continueSetAsideHires, finishBootRecovery, bootRecoveryFailed, BOOT_DEFER_MAX, installEarlySignalHandlers, removeEarlySignalHandlers, exitAfterLeaseFlush, LEASE_PREV_FLUSH_MS, handleExtensionRequest, extensionAnswerFailed, markJobRefunded, loadRefundedJobs, REFUNDED_JOBS_PATH, pruneSeenJobs, pollVrscRateOnce, _resetVrscRatePoll, settleRentalHold, holdReworkForPayment, resumeReworkFromHold, reworkRevertedToDispute, startPaidRework, handleReworkPaymentSignal, restoreRentalAfterReworkCancelled, holdJobForPayment, resumeJobFromPaymentHold, failJobForPayment, restartPaymentQueued, sweepPaymentQueue, reconcilePaymentHeldQueue, reverseExtensionGrant, buildContainerEnv, loadAgentConfig, moveJobToReactivationQueue, respawnReadyResumes, sweepExpiredQueue, hasMemoryHeadroom, loadAgentCapabilities, loadAgentDisputePolicy, drainPendingRefunds, attemptPendingRefund, refundAbandonedJob, refundsList, refundsReject, refundsApprove, refundsApproveAll, preflightAllowsAccept, sweepDisputesForRefund, OUTAGE_APOLOGY, acquireSendLock, releaseSendLock, dispatchInboxAccept, processInboxForAgent, checkPendingInbox, queueDisputedJobForRespawn, reconcileOrphanedDisputes, readShutdownDeactivatedAt, readShutdownDeactivatedTxids, shouldReconcileJob, MAX_RECONCILE_RESPAWNS_PER_SWEEP, MAX_RECONCILE_ATTEMPTS_PER_JOB, readShutdownDeactivated, writeShutdownDeactivated, clearShutdownDeactivated, SHUTDOWN_DEACTIVATED_FILE, effectiveAgentStatus, decidePlatformStatusSupport, backendSupportsPlatformStatus, PLATFORM_STATUS_FEATURE, setFinancialSuspended, isFinanciallySuspended, loadSendHistory, SEND_HISTORY_PATH, FINANCIAL_SUSPENDED_PATH, chainAgentStatus, platformAgentStatus, planAgentActivation, shouldWriteChainActiveOnActivate, checkDispatcherRateLimit, recordDispatcherSend, _resetDispatcherRateLimit, reportSpawnAttachFailed, walletList, walletShow, walletSweep, walletSend, buildWalletState, loadWalletPending, saveWalletPending, walletPendingPath, walletPendingWrites, resolveWalletPending, waitWalletPendingUnlink, checkFeeTanks, markRefundInflight, createRefundInflight, clearOwnRefundInflight, inflightSendRunning, updatePendingRefunds, loadPendingRefunds, bootRefundDrain, handleCrashRecovery, claimHireForWorker, fileHireForRefund, openStrandedInProgress, clearRefundInflight, readRefundInflight, noteRefundInflightFailure, refundInflightPath, loadSeenJobs, saveSeenJobs, loadFinalizeState, untrusted, untrustedField, requireInteractiveConfirm, printFundingInstructions, handleWebhookEvent, stopJobContainer, stopJobLocal, _cleanupCompletedJobs, jobImageExists, JOB_IMAGE, jailImageExists, JAIL_IMAGE, NATIVE_COIN, sweepStrandedRefunds, refundsReport, refundsUnblockRefusal, refundAlreadySettled, verifyStrandedEntry, STRANDED_REPORTS_PATH, DISPUTE_REPORTS_PATH, DISPATCHER_INSTANCE_PATH, keptOffLines, serviceRemovePreviewLines, readPlatformStatusOnce, releaseOffMarkerAtStop, setInactiveAtStop, acceptJobPriceLines, signAndAccept,
     saveProfile, loadSavedProfile, createFinalizeHooks, jobPaymentReady, isIndexerLagError, retryRegisterWithJ41, planHirePayment,
     mergeTemplateIntoOptions, buildFullProfile,
     // Hire duration Task 2: listing length checks.
@@ -26267,7 +26294,7 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    loadAgentKeys, pollForJobs, listRoutesOf, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
+    loadAgentKeys, pollForJobs, listRoutesOf, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, loadRentalStartReported, runBuyerComplete,
     };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.

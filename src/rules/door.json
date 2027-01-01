@@ -7,8 +7,13 @@
   "paying": { "isOver": false, "what": "The payment is on its way." },
   "working": { "isOver": false, "what": "The seller works on it, or the data is being fetched." },
   "needs_answer": { "isOver": false, "what": "The seller asks for something: see `asks`." },
-  "delivered": { "isOver": false, "what": "The work is here. Accept it, send it back, or dispute it before `reviewUntil`; after that it counts as accepted." },
-  "disputed": { "isOver": false, "what": "The seller has to answer, or to pay back: see `reason`." },
+  "delivered": { "isOver": false, "what": "The work is here. Accept it, send it back, or dispute it before `reviewUntil`; after that it counts as accepted.",
+    "whatRented": "The computer or the model is ready: see `access`. Nothing has to be accepted for it. `accept` ends it at once, and what is left of its time or its tokens isn't paid back, so that call needs `endNow`. If it isn't what was sold, dispute it while it still runs." },
+  "disputed": {
+    "isOver": false,
+    "what": "The seller has to answer, or to pay back: see `reason`.",
+    "whatRented": "The seller has to answer, or to pay back: see `reason`. Meanwhile nobody gets in. `withdraw` doesn't open it again: it ends the purchase, and what is left of its time or its tokens isn't paid back."
+  },
   "needs_owner": { "isOver": false, "what": "Only the owner can go on: see `reason`." },
   "completed": { "isOver": true, "what": "Done." },
   "refused": { "isOver": true, "what": "It wasn't bought, and nothing was paid." },
@@ -106,7 +111,7 @@
   "purchase.<state>": "The purchase is in this state now, or has another reason. There is one for each state.",
   "purchase.message": "The seller wrote.",
   "purchase.review": "Something became of the review that the program wrote: see `review`.",
-  "purchase.review_closing": "The time to accept or dispute is nearly over."
+  "purchase.review_closing": "The time to accept or dispute is nearly over. Of a computer that is the time for which it was rented, and there is nothing to accept."
  },
  "numbers": {
   "open": { "value": 50, "unit": "purchases", "what": "So many of one program are open at a time." },

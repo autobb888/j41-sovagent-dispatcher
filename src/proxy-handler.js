@@ -55,12 +55,14 @@ function worstCaseOutputTokens(parsedBody, cfg, most = null) {
   return Math.max(estOut, Math.min(raw, most ?? Infinity));
 }
 
-function endSessionError(res, releaseOnce, code, extra) {
+const SOON = 2; // seconds
+/** `isSoon`: the same call can go through in a moment. */
+function endSessionError(res, releaseOnce, code, { isSoon = false, ...extra }) {
   if (typeof releaseOnce === 'function') releaseOnce();
   if (res.headersSent || res.writableEnded) return;
   const status = sessionHttpStatus(code);
-  res.writeHead(status, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(sessionErrorBody({ code, ...extra })));
+  res.writeHead(status, { 'Content-Type': 'application/json', ...(isSoon && { 'Retry-After': String(SOON) }) });
+  res.end(JSON.stringify({ ...sessionErrorBody({ code, ...extra }), ...(isSoon && { message: 'The seller\'s program is about to open this hire. Send the same call again in a moment.' }) }));
 }
 
 // D9: per (seller, buyer) upstream-timeout window.
@@ -711,7 +713,7 @@ async function serveCall(req, res, { cfg, requestId, key, agentId, record, confi
   }
   if (job.sealed) { // its seller's program hasn't opened it yet, and only that knows what was ordered and paid
     config.cameEarly?.(jobId);
-    endSessionError(res, releaseOnce, 'SESSION_NOT_OPEN', { jobId, status: job.status });
+    endSessionError(res, releaseOnce, 'SESSION_NOT_OPEN', { jobId, status: job.status, isSoon: ['accepted', 'in_progress'].includes(job.status) });
     return;
   }
   const sellerOk = await partiesMatch({

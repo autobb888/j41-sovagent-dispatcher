@@ -100,7 +100,7 @@ test('what a seller sets: the currency of a listing, and the place that an acces
     else return false;
     return true;
   };
-  saveAccessGrant(path.join(home, '.j41', 'dispatcher', 'agents'), 'agent-1', SELLER, { apiKey: '\u001b[2K-a-long-key-\u009b2J', endpointUrl: 'https://model.example/v1', expiresAt: `soon${EVIL}`, models: ['m'] });
+  saveAccessGrant(path.join(home, '.j41', 'dispatcher', 'agents'), 'agent-1', SELLER, { apiKey: '\u001b[2K-a-long-key-\u009b2J', endpointUrl: 'https://model.example/v1', expiresAt: `soon${EVIL}`, models: ['m'], askedBy: BUYER });
   for (const [args, says, before] of [
     [['listings'], /svc-1/],
     [['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '2', '--description', 'x'], /Service: svc-1/],

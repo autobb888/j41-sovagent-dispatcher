@@ -27,9 +27,11 @@ const { runnerOf } = require('../hosting/who-runs');
 const { doorNumber } = require('../junction41-rules');
 const { mayOrder } = require('../spend-policy');
 const { listingIn } = require('../order-facts');
+const { withdrawnOf } = require('../skills/withdrawn');
 const { callError, causeOf, isOver, reasonOf } = require('./codes');
 const { handsOn, noting } = require('./hands');
 const { moneyOf } = require('./money');
+const { listOfWithdrawn } = require('./skills');
 const { termsOf } = require('./terms');
 const { SOON_MS, isAway } = require('./work');
 
@@ -47,7 +49,7 @@ const ORDER_LATER = ['ORDER_OPEN_ALREADY', 'TOO_MANY_UNPAID_SALES'];
 const PAY_OVER = ['PAY_TOO_LATE', 'PAY_DECLINED'];
 
 /** @param {object} o - as createWork's; also `files` (files.js), `wake(id)` (run.js), and in `tools` `openInTurn`: one after the other, because each may take half a gigabyte of memory */
-function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.now }) {
+function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.now, log = () => {} }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const throws = (code, message) => { throw Object.assign(new Error(message), { code }); };
@@ -83,6 +85,8 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (record.serviceId !== q.listingId) return { refuse: 'not_for_sale', cause: 'DATASET_OF_ANOTHER_LISTING' };
     const asked = askedOf(q, record);
     if (!asked.ok) return { refuse: 'invalid_request', cause: 'QUESTION_DOESNT_FIT', wrong: `question: ${asked.message}` };
+    // Its files would stay here after the payment (index.js, refuseWithdrawn).
+    if (q.kind === 'skill' && withdrawnOf(await listOfWithdrawn(tools, { log, of: q.datasetId }), record.edition.sha256)) return { refuse: 'not_for_sale', cause: 'SKILL_WITHDRAWN' };
     if (!tools.sealedAreOn()) return { refuse: 'not_sealed', cause: 'SEALED_OFF_HERE' };
     let price;
     try { price = await priceNow({ client, sealed: tools.sealedBuyerOf(buyerAgent, agent).buyer, record, question: asked.question, currency: tools.coin, now }); } catch (e) {

@@ -3,6 +3,7 @@
  * A seller of a computer in sealed hires, with all that the dispatcher has for it: the service of the sealed hires, the rentals, the real provider over a Docker that keeps its
  * files (jail-docker.js). Over the stand-in for Junction41, which can read nothing of an order or of the way in. The buyer is the core of sealed-scene.js.
  */
+const assert = require('node:assert/strict');
 const { extraKey, readAccess, sshFiles } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createSupplyController } = require('../../src/compute-supply');
 const { loadLeases } = require('../../src/config');
@@ -11,6 +12,7 @@ const { createRentals } = require('../../src/sealed-hires/rentals');
 const { computerOrder } = require('../../src/sealed-hires/way-in');
 const { jailDocker, jailSettings } = require('./jail-docker');
 const { createWayScene, signedBy, BUYER, SELLER } = require('./sealed-way-scene');
+const { reader } = require('./sealed-scene');
 
 const LISTING = { name: 'workstation', description: 'A computer with a graphics card.', price: '0.5', currency: 'VRSCTEST', status: 'active', paymentTerms: 'prepay', serviceType: 'gpu-rental', turnaround: '2 hours' };
 const HOST_PUB = '/etc/ssh/ssh_host_ed25519_key.pub';
@@ -39,7 +41,7 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
       p.state = { agents: [p.sovagent], active: new Map(), available: [p.sovagent], seen: new Map(), outboundSshV1: isOnRelay.isOn, emitEvent: p.emit };
       p.state.computeSupply = createSupplyController({ cfg, agentConfigs: new Map() });
       p.rentals = createRentals({ state: p.state, settings: () => cfg, clientOf: () => p.client, edge });
-      return { mayExtend: (_, hire, { amount }) => (o.isStrict ? p.rentals.mayExtend(hire.jobId, amount) : 'yes'), ways: { computer: createComputerWay({ ...p.rentals, ...o.rentals }) } };
+      return { mayExtend: (_, hire, { amount }) => (o.isStrict ? p.rentals.mayExtend(hire.jobId, amount, Boolean(hire.kept().computer?.isDone)) : 'yes'), ways: { computer: createComputerWay({ ...p.rentals, ...o.rentals }) } };
     },
     orderOf({ note, keep }) {
       const is = computerOrder(note);
@@ -60,6 +62,23 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
   };
   /** As `taken`, paid, and what follows from that. */
   s.hired = async (its) => { const hired = await s.taken(its); s.j41.pay(hired.job.id); await s.until(() => hired.job.status !== 'in_progress' || s.said(hired).code); return hired; };
+  const takenDown = async ({ job }) => { assert.equal(await require('../../src/rental-worker').stopRentalJob(s.program.state, job.id), true); };
+  /** Its time is over, and the program takes it down. */
+  s.ends = async (hired) => {
+    s.program.state.computeSupply.recordLease({ ...s.lease(hired), expiresAt: Date.now() - 1000 }, undefined, s.agent.id);
+    await s.look(hired); // it knows its end, as from any look while it ran
+    await takenDown(hired);
+  };
+  /** Its machine stops, as when the host starts anew. The program sees it at its next look at the machines, and takes it down. */
+  s.breaks = async (hired) => {
+    s.box().isStarted = false;
+    await s.program.state.computeSupply.reconcileTick();
+    const { shouldTeardownRental } = require('../../src/rental-worker');
+    assert.equal(shouldTeardownRental({ state: s.program.state, jobId: hired.job.id, active: s.program.state.active.get(hired.job.id), job: hired.job }), true);
+    await takenDown(hired);
+  };
+  /** What this program wrote to the buyer in the chat. */
+  s.wrote = async ({ mine }) => { await mine.receive(reader()); return (await mine.history({ limit: 100 })).entries.filter((e) => e.kind === 'chat').map((e) => e.text); };
   /** The ways in that the buyer was told, the last one last, as the buyer's program reads them. */
   s.told = async (hired) => (await s.deliveries(hired)).map((e) => readAccess(e.text));
   s.files = ({ mine, secret }, access) => sshFiles({ secret, ref: mine.ref, access, ...(access.at === 'relay' && { relay: { host: 'edge.example.com', port: s.relay.attached.at(-1) } }) });

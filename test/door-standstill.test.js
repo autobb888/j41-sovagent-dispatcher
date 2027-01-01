@@ -4,6 +4,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { runFiles } = require('../src/buy/files-run');
@@ -192,6 +193,15 @@ test('the time to complain is nearly over, and the work isn\'t here: its program
   assert.match(log.find((l) => l.includes(waits)), /delivered.*isn't here.*2026-12-30T18:40:00\.000Z.*accepted.*j41-dispatcher attention/);
   assert.equal(log.some((l) => l.includes(here)), false);
 
+  // A computer: that is the end of the time for which it is rented. The calls of a model have none.
+  told.length = 0;
+  const computer = of('computer', { kind: 'compute', state: 'delivered', reviewUntil: at(310) });
+  const noWay = of('no-way', { kind: 'compute', state: 'working', cause: 'DELIVERY_UNCHECKED', notHereSince: at(0), reviewUntil: at(310) });
+  of('model', { kind: 'model', state: 'delivered', reviewUntil: null });
+  minute(303);
+  assert.deepEqual(told.map(([type, id]) => [type, id]).sort(), [computer, noWay].map((id) => ['purchase.review_closing', id]).sort());
+  assert.match(log.find((l) => l.includes(noWay)), /it is ready, and its way in isn't here.*After 2026-12-30T17:10:00\.000Z its time is over, and it is too late to complain/);
+
   // Junction41 says it too, where it does so earlier.
   const soon = of('soon', { state: 'working', cause: 'NO_CONNECTION', notHereSince: at(302), reviewUntil: at(2000) });
   told.length = 0;
@@ -209,6 +219,29 @@ test('the owner\'s list says of work that isn\'t here until when they can compla
   assert.deepEqual(items.map((i) => [i.id, i.until]).sort(), [['disk', until], ['waits', until]]);
   for (const { id, text } of items) assert.match(text, new RegExp(`After this time it counts as accepted, and it is too late to complain\\. To complain before: j41-dispatcher dispute one job-${id} --reason`));
   assert.match(items.find((i) => i.id === 'disk').text, /can't go on: the disk is full/);
+
+  const rented = [of('way', { kind: 'compute', state: 'working', cause: 'HIRE_FILE_WAITS', notHereSince: ago(1) })];
+  const { items: [way] } = await attention.collect({ dir: folder(t), running: { book: () => ({ list: () => rented, damaged: () => [] }), held: () => [], disputes: async () => ({ items: [], notAsked: [] }) } });
+  assert.match(way.text, /the use of a computer from shop@ is ready, and its way in isn't here yet: .*After this time its time is over, and it is too late to complain\. To complain before: /);
+});
+
+test('the owner reads of what is rented until when, and never that it isn\'t accepted', async () => {
+  const id = `pur_${'0'.repeat(32)}`;
+  const shown = async (more) => {
+    const out = [];
+    const purchase = { id, harness: { id: 'h1' }, buyerAgent: 'one', seller: 'iSeller', state: 'delivered', asks: [], files: [], paid: [], readers: [], reviewUntil: '2026-12-30T17:10:00.000Z', ...more };
+    const server = http.createServer((req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ data: purchase })); });
+    await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
+    try { await runPurchasesCommand('show', [id], {}, { log: (l) => out.push(l) }, { port: server.address().port, token: 'x' }); } finally { server.close(); }
+    return out.join('\n');
+  };
+  assert.match(await shown({ kind: 'agent' }), /delivered, not accepted yet[^]*check until +2026-12-30T17:10/);
+  const computer = await shown({ kind: 'compute' });
+  assert.match(computer, /  ready\n[^]*rented until +2026-12-30T17:10/);
+  const model = await shown({ kind: 'model', reviewUntil: null });
+  assert.match(model, /  ready\n/);
+  for (const text of [computer, model]) assert.doesNotMatch(text, /accepted|check until/);
+  assert.match(await shown({ kind: 'compute', state: 'working', notHereSince: ago(1) }), /ready, and its way in isn't here yet/);
 });
 
 test('the owner\'s list says in words why work isn\'t here: at once, and after half an hour where no time runs', async (t) => {

@@ -64,6 +64,16 @@ test('a model: the words are optional, more than its least can be paid in advanc
   assert.equal(readOrderText('model', x.reads(job.id)), '', 'nobody wrote anything, and nothing of ours is put in its place');
 });
 
+test('a computer that may be rented out: before the wait a buyer reads that the order waits for it, that nothing is paid, and how to take it back. A model has no such wait', async (t) => {
+  for (const name of ['computer', 'model']) {
+    const x = await world(t, name);
+    const { stdout, out } = await x.order([], { typed: 'y\n' });
+    const [job] = [...x.s.j41.jobs.values()];
+    const words = /If their computer is rented out now, your order waits until it is free, for a day at most\. Nothing is paid before they have taken it\. To take it back: j41-dispatcher cancel one (\S+)/.exec(stdout);
+    assert.equal(words?.[1] ?? null, name === 'computer' ? job.id : null, `${stdout}${JSON.stringify(out)}`);
+  }
+});
+
 test('who orders a computer without a word sends its seller none: only the key', async (t) => {
   const x = await world(t, 'computer');
   const { out } = await x.order();
@@ -83,7 +93,8 @@ for (const name of Object.keys(KINDS)) {
     x.s.j41.sealedKinds = ['agent', x.s.listing.serviceType];
     x.s.j41.programs.set(SELLER, ['hire-1']);
     const { out } = await x.order(['--pay']);
-    assert.equal(out.code, 'SELLER_PROGRAM_TOO_OLD', JSON.stringify(out));
+    assert.deepEqual([out.code, out.retryable], ['SELLER_PROGRAM_TOO_OLD', true], JSON.stringify(out));
+    assert.match(out.message, /If it was started only just now, try again in a minute/);
     x.nothingOrdered();
   });
 
@@ -140,6 +151,7 @@ test('what it costs: a computer exactly the price of its time and a model at lea
   computer.listing = { ...computer.listing, price: 0.2 };
   const { out } = await hire(computer, ['--pay']);
   assert.equal(out.code, 'SELLER_PRICE_TIME', JSON.stringify(out));
+  assert.match(out.message, /On the chain this computer costs 0\.5 VRSCTEST for its time, and exactly that is paid\. You offer 0\.2\. Nothing was ordered/);
   assert.equal(computer.s.j41.jobs.size, 1);
 
   const model = await world(t, 'model');

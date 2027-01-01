@@ -131,3 +131,19 @@ test('a yes ends the rent at once, also with time left: that is said before, and
   assert.deepEqual(x.s.docker.containers.map((c) => c.isRemoved), [false], 'the seller has heard nothing yet');
   await x.goes(() => x.s.docker.containers.every((c) => c.isRemoved));
 });
+
+test('until when the computer is there, and that nobody can send it back: what the chat says of it, and what comes of trying', async (t) => {
+  const x = await scene(t);
+  const { job } = await x.has();
+  const until = new Date(Date.parse(job.deliveredAt) + 2 * HOUR).toISOString();
+  const said = await x.run(['job-chat', 'one', job.id], { typed: '' });
+  assert.match(said.stdout, new RegExp(`Until ${until.slice(0, 16).replace('T', ' ')} UTC the computer is yours, and you can open a dispute\\. After that the hire ends by itself`));
+  assert.doesNotMatch(said.stdout, /send.?back|send the work|work was delivered/i);
+  assert.match(said.stdout, /Nobody answers in the chat of a computer/);
+  assert.equal((await x.run(['job-chat', 'one', job.id])).out.state.reviewUntil, until);
+  const back = await x.run(['send-back', 'one', job.id, '--reason', 'Another card, please.']);
+  assert.deepEqual([back.out.ok, back.out.code], [false, 'SEND_BACK_RENTED'], JSON.stringify(back.out));
+  assert.doesNotMatch((await x.run(['send-back', 'one', job.id, '--reason', 'Another card, please.'], { typed: 'y\n' })).stdout, /\(y\/N\)/, 'nobody is asked first');
+  assert.match(back.out.message, /can't be sent back.*open a dispute, with the command j41-dispatcher dispute/);
+  assert.equal(job.status, 'delivered');
+});

@@ -28,6 +28,7 @@ const { isRented, RENTED } = require('./access');
 const { callError, causeOf, reasonOf } = require('./codes');
 const { handsOn } = require('./hands');
 const { feeOn, fixed, moneyOf, satsOf, text } = require('./money');
+const { AGAIN_MS, TOO_OLD, createSellerStarts } = require('./seller-starts');
 const { termsOf } = require('./terms');
 
 const WALLET_AGAIN_MS = 20_000;
@@ -52,6 +53,7 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {object} o
  * @param {object} o.tools - this computer, as for src/buy
  * @param {(id: string, patch: object) => object} o.move - changes a purchase, and tells of it
+ * @param {object} [o.starts] - seller-starts.js
  * @param {(purchase: object) => string} [o.textOf] - its words. Those for a helper don't lie in the purchase
  * @param {(purchase: object) => Promise<void>} [o.beforeOrder] - what has to be done before anything of it leaves this computer. When it throws, nothing does
  * @param {(o: object) => Promise<object>} o.payMore - pays an extension or a rework. With `isOnlyAsked` it says whether that could be paid
@@ -62,7 +64,7 @@ const away = (e) => callError('junction41_away', 'Junction41, or the Verus node,
  * @param {{back: (purchase: object) => void, byHand: (purchase: object, amount: string, at: number) => object}} o.takeMore - the day's sum of the rule that a further payment is counted in
  * @param {(purchase: object) => boolean} o.isStuck - its step hasn't got on for a while
  */
-function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async () => {}, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
+function createWork({ tools, move, starts = createSellerStarts(), textOf = (p) => p.text, beforeOrder = async () => {}, payMore, paymentOnFile, paidOnTop = () => [], saveFiles, tellMessage, takeMore, isStuck = () => false, now = Date.now }) {
   const nobody = async () => { throw new Error('Nobody is asked here'); };
   const quiet = { say: () => {}, warn: () => {}, ask: nobody };
   const hands = (p) => handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: (p.kind === 'agent' || isRented(p.kind)) && p.offer.sealed } });
@@ -122,8 +124,11 @@ function createWork({ tools, move, textOf = (p) => p.text, beforeOrder = async (
     const reason = reasonOf(out);
     if (reason === 'limit_of_the_hour') { move(p.id, { ...at, state: 'paying', reason, cause: code }); return { again: HOUR_AGAIN_MS }; }
     if (code === 'PAY_PENDING') { move(p.id, { ...at, state: 'paying', reason: null, cause: code }); return { again: WALLET_AGAIN_MS }; }
+    // Their program stopped saying it since the offer was made: it may be starting again just now.
+    const isTooOld = !has && causeOf(out) === TOO_OLD;
+    if (isTooOld && starts.isStarting(p.seller)) { move(p.id, { begun: false, judgedAt: 0, cause: TOO_OLD }); return { again: AGAIN_MS }; }
     // Whether there is a hire isn't known: the same number finds it.
-    if (out.retryable || (!has && out.ordered === 'unknown') || reason === 'payment_unknown' || out.txid) {
+    if (!isTooOld && (out.retryable || (!has && out.ordered === 'unknown') || reason === 'payment_unknown' || out.txid)) {
       move(p.id, { ...at, ...(has ? unsure(p, out, reason) ?? { state: out.txid ? 'paying' : p.state } : {}), cause: code });
       return { again: out.retryable || has ? WALLET_AGAIN_MS : OWNER_AGAIN_MS };
     }

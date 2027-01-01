@@ -11,6 +11,9 @@ const { DEFAULT_DATASET_ID } = require('./dataset-filter');
 const { datasetCurrency } = require('./dataset-catalog');
 const { APP } = require('./app-id');
 
+/** How a skill is bought, for whoever tried to hire its seller. `id`: the skill, where one was named. */
+const skillInstead = (seller, id = '<skill>') => `This seller sells skills, and a skill isn't hired. Get one: j41-dispatcher skill get ${seller} ${id}. What there is: j41-dispatcher listings --kind skill. Nothing was ordered.`;
+
 function assertHireAllowed({ sellerKind, serviceType, serviceId, price }) {
   const kind = parseListingKind(sellerKind);
   if (!kind) {
@@ -48,9 +51,7 @@ function assertHireAllowed({ sellerKind, serviceType, serviceId, price }) {
     return {
       ok: false,
       code: 'DATA_NOT_HIREABLE',
-      message: kind === 'skill'
-        ? 'A skill is fetched or bought with: j41-dispatcher skill get <seller> <id>'
-        : 'Data is hired only as a dataset service with a positive amount. A public GET does not return rows.',
+      message: kind === 'skill' ? skillInstead('<seller>') : 'Data is hired only as a dataset service with a positive amount. A public GET does not return rows.',
     };
   }
   if (kind === 'compute') {
@@ -280,7 +281,7 @@ function listingRowFromService(s) {
   return {
     hireable: !!gate.ok && !blocked,
     refuseCode: !gate.ok ? gate.code : (blocked ? (s.hireBlockedReason || 'NOT_HIREABLE') : null),
-    next: listingNext(gate, blocked),
+    next: kind === 'skill' ? 'skill get' : listingNext(gate, blocked),
     kind,
     seller: s.verusId || s.agentId,
     qualifiedName: s.qualifiedName || s.agentName || null,
@@ -543,6 +544,7 @@ module.exports = {
   chooseDataset,
   listingRowFromDataset,
   assertHireAllowed,
+  skillInstead,
   assertAccessAllowed,
   paymentOutputs,
   assertPaysJobAddress,

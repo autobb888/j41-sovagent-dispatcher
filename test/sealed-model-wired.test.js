@@ -85,6 +85,16 @@ test('from the order to the end: the poll takes it, opens it when it is paid, an
   for (const text of [JSON.stringify(s.j41.seen), s.lines.join('\n'), JSON.stringify(s.events)]) for (const secret of ['about the sea', 'whales']) assert.ok(!text.includes(secret), secret);
 });
 
+test('the way of the hires from before opens no session for a sealed one: it would have no buyer and no sum that is paid', async (t) => {
+  const s = await world(t);
+  const { sovagent, state } = s.program;
+  const job = { id: '0c2f6a1e-5b7d-4a3c-9e8f-1a2b3c4d5e6f', status: 'in_progress', serviceType: 'api-endpoint', amount: 1, currency: 'VRSCTEST', payment: { txid: 'a'.repeat(64), verified: true }, buyerVerusId: 'iBuyer', sellerVerusId: SELLER };
+  const isOpen = ({ id }) => Boolean(require('../src/session-allowance').readSession(sovagent.id, id));
+  await cli.ensureModelSession(state, sovagent, { ...job, id: 'd4e5f6a7-1b2c-4d3e-8f9a-0b1c2d3e4f5a', sealed: { last: 1 } });
+  await cli.ensureModelSession(state, sovagent, job);
+  assert.deepEqual([isOpen({ id: 'd4e5f6a7-1b2c-4d3e-8f9a-0b1c2d3e4f5a' }), isOpen(job)], [false, true], s.lines.join('\n'));
+});
+
 test('a dispute starts no worker, and after a crash nobody files a refund: the hire goes on', async (t) => {
   const s = await world(t);
   const hired = await s.hired();

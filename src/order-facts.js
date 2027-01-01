@@ -1,31 +1,18 @@
 'use strict';
 /**
- * The listing that a buyer orders, as they read it. A whole order (signed-order.js) names it by the hash of its text on the seller's identity, so
+ * The listing that a buyer orders, as they read it. An order names it by the hash of its text on the seller's identity, so
  * another text needs another yes: what is different is shown, and it is asked again. Nobody is asked where a program orders. Then nothing is
  * ordered, and the answer is OFFER_CHANGED with what changed.
  *
  * The text is an entry of the seller's list of services, or an offer (offers.js): then `value` is its bytes on the chain, as hex.
  */
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
-const { READS_HIRE, checkedOrderFacts } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { readOffer } = require('@junction41/sovagent-sdk/dist/offers/index.js');
 const { untrusted } = require('./untrusted');
 
 const MOST_WORDS = 160;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const refuse = (code, message, more) => Object.assign(new Error(message), { code, statusCode: 409, more });
-
-/**
- * What an order of this listing has to name, or null where it goes in the form of before, because this program or the seller's doesn't read
- * the whole one.
- * @param {object} client - Junction41's
- * @param {{id: string, reads?: string[]}} service - the listing as Junction41 shows it
- * @param {string} seller - whose it has to be, an i-address
- */
-async function factsFor(client, service, seller) {
-  if (!client.reads?.includes(READS_HIRE) || !service?.reads?.includes(READS_HIRE)) return null;
-  return checkedOrderFacts(await client.getOrderFacts(service.id), seller);
-}
 
 /** What a listing is called on the chain: the `id` of an offer, or its name. */
 const nameOnChain = (service) => service.offer?.id ?? service.name;
@@ -75,4 +62,4 @@ function offerChanged(changes) {
   return refuse('OFFER_CHANGED', `This listing has changed since it was read, so nothing was ordered.${what} To order it as it is now, run this again.`, { changes });
 }
 
-module.exports = { changeLines, changesOf, factsFor, isOther, listingIn, nameOnChain, offerChanged, offerIn };
+module.exports = { changeLines, changesOf, isOther, listingIn, nameOnChain, offerChanged, offerIn };

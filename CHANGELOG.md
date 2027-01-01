@@ -43,17 +43,17 @@ below which parent a new name stands, and the program shows the name whole befor
   that what somebody bought can often be narrowed down, a whole dataset or a skill nearly always. Before you agree you read exactly that, and in `privacy` too.
   Who sells data or a skill reads it in sentences of their own: in `inspect`, in `sealed show`, in their answer to a dispute, and in `privacy` beside the buyer's.
 - **As a seller you change nothing.** A running dispatcher writes the mark for sealed orders on the VerusID once, for the usual fee of a transaction, answers the questions, and holds each order against its own copy of the data before it takes it.
-  An order that doesn't fit is declined with the reason, and a complaint with proof is answered with a second delivery or a refund, as your listing says. `start` and `doctor` say for each seller of data whether somebody can order now, and if
-  not why, and what to do: the key or the mark isn't there yet, Junction41 doesn't reach your computer, or it hasn't read the list of what you sell.
+  An order that doesn't fit is declined with the reason, and a complaint with proof is answered with a second delivery or a refund, as your listing says.
 - **As a buyer you use the same commands.** What the seller signed for is checked against your order before anything is paid, and a second delivery is checked again. The key of an order lies in its own folder in `agents/<id>/sealed-hires/`: keep the
   whole folder `~/.j41/dispatcher` in your backups. `seal-seed.json` is only for what you ordered before. An order that the seller has ready can't be taken back: don't pay for it, and it ends by itself, with the time that `cancel` says.
 - **`dispute --send-key` sends the proof along,** so that Junction41 can check what came: your order, the list that the seller signed, and the key of this one purchase. The reason itself goes to the seller, sealed. A second
   dispute about the same order needs the proof.
 - **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
   name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
-- **`doctor`, `start` and `attention` say when nobody can order from you, why, and the one command that helps.** `doctor` asks Junction41 what it lists of each sovagent and whether it takes orders for that, so there is no ✅ beside something that nobody can
-  order: data that is still offered by colour, kind or taste (`datasets publish`), a model or a computer whose listing stands only at Junction41 (`keys move`), or an older dispatcher that still runs (stop it, and start it again). `attention` has it
-  while the dispatcher runs. Who has just updated isn't told to update once more.
+- **`doctor`, `start` and `attention` say when nobody can order from you, why, and the one command that helps,** whatever you sell. The key or the mark isn't there yet, Junction41 doesn't reach your computer, or it hasn't read the list of what you sell. Or
+  data is still offered by colour, kind or taste (`datasets publish`), the listing of a model or a computer stands only at Junction41 (`keys move`), or an older dispatcher still runs (stop it, and start it again). `doctor` asks Junction41 what it takes
+  orders for, so there is no ✅ beside something that nobody can order. `attention` has it while the dispatcher runs. Who has just updated isn't told to update once more.
+- **`hire` on a seller of skills names `skill get`,** and `start` and `doctor` don't say any more that nobody can order from a seller whose prices stand in the catalog.
 
 **Computers and models are sealed**
 
@@ -66,13 +66,16 @@ below which parent a new name stands, and the program shows the name whole befor
 - **The way into a computer lasts as long as its rental.** Before, a seller's program made the line to the relay thirty times and then no more, and a line that nobody used counted too. Now it is made again each time, also after a restart, and as soon as
   Junction41 is there again after it was away. It ends with the rental, and during a pause.
 - **The calls of a model go straight to its seller,** and not by an address of Junction41. `access` and `chat` ask the seller's program for the key. What a hire has paid for and what it has used is right again after a restart, and an answer that got lost
-  is given once more without being counted twice. `complete` ends such a hire.
+  is given once more without being counted twice. `complete` ends such a hire. A key that you have from before is changed for a new one by itself the next time you use it.
 - **`hire` needs no `--amount` for them:** a computer costs the price of its time, and a model at least what the listing asks. `extend` buys more time from the first minute of a computer on. `accept` and `complete` end a computer at once, and say so first.
+- **A computer is started for a payment, and for nothing else.** Once its time is over no complaint starts it again. In a dispute about a computer or the calls of a model you give money back or say no: to do it again is no answer there.
 - **As a seller you read for each listing whether somebody can order it now,** at `start` and whenever it changes, and if not what to do: the computer isn't set up with a key, the model doesn't answer, or nobody reaches it. While that is so Junction41 sends
-  no such order, so nobody pays for what you can't give.
+  no such order, so nobody pays for what you can't give. Your program says what it takes as soon as it can at `start`, so buyers aren't sent away for a minute or two after each start any more.
 - **A seller whose VerusID says that orders are sealed takes no other order,** for work, data, skills, computers and models alike, neither by itself nor with `accept-job`: one that Junction41 can read is held, with a sentence, and the
   question what some data costs gets no answer if Junction41 can read it. What was begun before goes on. While the chain can't be read, such an order waits.
-- **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase.
+- **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase. Nothing has to be accepted
+  there: `accept` would end it at once, so it only does that with `{"endNow": true}`, and says so without it. Where a seller's program was started only just now, yours hears `seller_busy` and asks again in a minute. A skill whose files couldn't be
+  handed out, because it was withdrawn or Junction41's signed list isn't there, isn't bought.
 
 **Who checks what comes in**
 
@@ -103,7 +106,7 @@ below which parent a new name stands, and the program shows the name whole befor
 - **`activate` and `deactivate` write nothing where all of it stands there already,** and say so. Right after the other one they wait for its block, and name nothing that doesn't help.
 - **A second change while the first waits for its block is refused,** with the reason. Before, it could have been built on what stood there before the first.
 - **"It was changed meanwhile":** where another program changed the VerusID while you were asked, you read that nothing was written and that the same command does it now. Before, you read that the network had refused it.
-- **Coins that wait for their block are no empty wallet.** You read that you can go on after the block, and nobody is told to send money. A name that is only just registered is told that its first coins are on their way.
+- **Coins that wait for their block are no empty wallet,** also before an order. You read that you can go on after the block, and nobody is told to send money. A name that is only just registered is told that its first coins are on their way.
 - **`activate` and `deactivate` say when it didn't work,** with what is done and what isn't, and end with an error. `sales-mode` says "can't be read" where it said "not set".
 - **A profile is checked before anything is registered,** for the parts that Junction41 has limits for, and what you typed is kept for the next try. `register` without a terminal says that the name is registered and what comes next. `setup` without a terminal needs `--profile-name`, and says so before it registers anything.
 - **`data-setup` and `datasets publish` say when a running dispatcher has to be started again** before it serves the catalog.

@@ -117,7 +117,15 @@ test('an answer to a complaint of their own: a seller pays back what they promis
   assert.deepEqual([shareToGive(50, undefined, 50), shareToGive(50, '50', 50), shareToGive(null, '100', 100)], [{ percent: 50 }, { percent: 50 }, { percent: 100 }]);
   for (const [promised, asked, of] of [[50, '49', 50], [null, '99', 100], [0, '1', 100], [null, undefined, 100], [0, undefined, 100]]) {
     assert.deepEqual(shareToGive(promised, asked, of), { no: `this complaint is your own, so the least that you can pay back is ${of} %. Give at least that with --refund-percent, or offer the work again with --action rework` });
+    assert.deepEqual(shareToGive(promised, asked, of, false), { no: `this complaint is your own, so the least that you can pay back is ${of} %. Give at least that with --refund-percent` }, 'what is rented isn\'t done again');
   }
+});
+
+test('a rented computer and the calls of a model aren\'t done again after a dispute, and everything else is', () => {
+  const { whyNotAgain } = require('../src/hire-terms');
+  const all = [{ serviceType: 'gpu-rental' }, { serviceType: 'api-endpoint' }, { kind: 'model' }, { serviceType: 'agent' }, { serviceType: 'dataset' }, {}];
+  assert.deepEqual(all.map((job) => whyNotAgain(job)), ['HIRE_COMPUTER_NO_REWORK', 'HIRE_MODEL_NO_REWORK', 'HIRE_MODEL_NO_REWORK', null, null, null]);
+  assert.deepEqual(['computer', 'model', 'work'].map((kind) => whyNotAgain({}, kind)), ['HIRE_COMPUTER_NO_REWORK', 'HIRE_MODEL_NO_REWORK', null]);
 });
 
 // ── the ledger ──────────────────────────────────────────────────────────────

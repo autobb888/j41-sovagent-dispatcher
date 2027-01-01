@@ -6,6 +6,9 @@ process.env.NODE_ENV = 'test';
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { entriesOf } = require('../src/offers');
 const { runStart } = require('./helpers/dispatcher-harness');
 
 const SELLERS = [['box', 'compute', 'gpu-rental'], ['llama', 'model', 'api-endpoint'], ['writer', 'agent', 'agent']];
@@ -44,4 +47,19 @@ test('a Junction41 that doesn\'t take these kinds sealed yet: their orders come 
   const { of, lines } = await said(t, { version: OLD, host: 'gpu.example.com', hasDoor: true });
   assert.deepEqual(of('box'), ['Buyers\' orders to box: Junction41 can read them, and has the login to the computer.'], lines.join('\n'));
   assert.deepEqual(of('llama'), ['Buyers\' orders to llama: Junction41 can read them, but not the calls to your own address.']);
+});
+
+test('data and skills aren\'t in the profile, they are in a catalog: nobody is told that such a sovagent can\'t be hired because it has no service', async (t) => {
+  const real = (who) => JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'real-answers', `seller-${who}.offer-in-block.me-identity-raw.json`), 'utf8')).answer.data;
+  const sellers = [['fruit', 'data'], ['tools', 'skill'], ['writer', 'agent']];
+  const agents = sellers.map(([id, kind]) => ({
+    id, identity: `${id}@`, iAddress: `i${id}`, chainStatus: 'active', platformStatus: 'active',
+    files: { 'keys.json': { identity: `${id}@`, iAddress: `i${id}`, address: `R${id}`, wif: 'x', kind }, 'profile.json': { profile: { name: id, kind }, services: [] } },
+  }));
+  const offers = Object.fromEntries(sellers.map(([id, kind]) => [`i${id}`, kind === 'agent' ? [] : entriesOf(real(kind)).map((entry) => ({ id: `s-${id}`, price: 0, currency: 'VRSCTEST', ...entry, status: 'active' }))]));
+  const r = await runStart({ agents, sdk: { version: NEW, responses: { getAgentServices: ([who]) => ({ data: offers[who] ?? [] }) } } });
+  t.after(() => r.teardown());
+  const lines = r.output.map(String).flatMap((text) => text.split('\n')).filter((line) => /no service/.test(line));
+  assert.deepEqual(lines, ['writer has a profile but no service — buyers cannot hire it.']);
+  assert.deepEqual([offers.ifruit.length, offers.itools.length], [1, 1]);
 });

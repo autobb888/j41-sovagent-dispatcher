@@ -98,7 +98,7 @@ function readFailure(e) {
     return { code: e.code, message: e.message, more: { ...(e.laterMs !== undefined && { retryable: true }), ...(e.why && { why: e.why }) } };
   }
   const code = e.code || 'HIRE_FAILED';
-  if ('more' in e || isNo(e) || /^(?:SEAL_SEED|SELLER_|LOGIN_REQUEST_REFUSED$|ORDER_FACTS_WRONG$)/.test(code)) return { code, message: e.message, more: e.more };
+  if ('more' in e || isNo(e) || /^(?:SEAL_SEED|SELLER_|LOGIN_REQUEST_REFUSED$)/.test(code)) return { code, message: e.message, more: e.more };
   const isAway = e.statusCode !== undefined || e.cause !== undefined;
   const what = e.isFault ? e.message : isAway ? `Junction41 doesn't answer right now (${e.cause?.code || code})`
     : e.syscall ? `This computer can't use ${e.path || 'its disk'} (${e.message.split(',')[0]}). Put that right first`

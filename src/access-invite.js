@@ -2,8 +2,9 @@
 /**
  * Who gets a key for a model whose seller picks who can order (`sales-mode <sovagent> invite`): the same buyers as for an order (buyer-allowlist.js).
  *
- * A dispatcher asks for its key in the name of the address that signs, and Junction41 can't say whose address that is. So the VerusIDs that the seller picked
- * are looked at: the address counts for the one that it can speak for alone. Asked once the signature is checked, and before a key is made.
+ * A dispatcher asks for its key in the name of its VerusID. One before 3.2 asks in the name of the address that signs, and Junction41 can't say whose address that
+ * is. So for those the VerusIDs that the seller picked are looked at: the address counts for the one that it can speak for alone. Asked once the signature is
+ * checked, and before a key is made.
  */
 const { decideAutoAccept, inspectChainSalesStatus, loadBuyerAllowlist, resolveAllowlistEntries } = require('./buyer-allowlist');
 const { codedError } = require('./buyer-proxy-url');
@@ -12,6 +13,12 @@ const KEEP_MS = 60_000;
 const AT_ONCE = 8;
 const NOT_PICKED = 'The seller picks who can use this, and hasn\'t picked you yet. Ask the seller to add your VerusID.';
 const LATER = 'It can\'t be checked just now whether the seller has picked you. Ask again in a minute.';
+
+/** `client`, and whether it couldn't tell somebody's keys: then a signature that doesn't fit says nothing. */
+function asksKeys(client) {
+  const its = { isUnread: false, getIdentityKeys: (id) => client.getIdentityKeys(id).catch((e) => { if (e?.statusCode !== 404 && e?.statusCode !== 410) its.isUnread = true; throw e; }) };
+  return its;
+}
 
 /** VerusID → { at, addresses }: the addresses that can sign for it alone. A stranger who asks again and again costs no more questions. */
 const kept = new Map();
@@ -62,4 +69,4 @@ async function checkInvited({ client, agentInfo, agentCfg, network, buyer, now =
   if (!buyer.startsWith('R') || !isPicked([await whoseAddress(buyer, ids, client, now)])) throw codedError('ACCESS_NOT_INVITED', NOT_PICKED);
 }
 
-module.exports = { checkInvited };
+module.exports = { asksKeys, checkInvited };

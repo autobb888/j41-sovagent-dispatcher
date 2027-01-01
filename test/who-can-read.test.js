@@ -28,7 +28,7 @@ test('the words are the SDK\'s, and each kind that it knows is in the table or i
 });
 
 /** The commands whose words go into a hire, by whose they are. A new one belongs in one of the two, and in src/who-can-read.js where it is the seller's. */
-const SIDES = { seller: ['decline', 'respond-dispute', 'hosted answer'], buyer: ['dispute', 'send-back', 'end-session', 'extend', 'job-chat'] };
+const SIDES = { seller: ['decline', 'respond-dispute', 'hosted answer'], buyer: ['dispute', 'send-back', 'end-session', 'extend', 'job-chat', 'chat'] };
 /** What only the buyer can be told. */
 const TO_A_BUYER = /your order|you buy|you bought|you order|your calls|you reach|what you do on it|if you say in a dispute/i;
 test('who sells reads the seller\'s sentences in each command of theirs, and who buys the buyer\'s', () => {

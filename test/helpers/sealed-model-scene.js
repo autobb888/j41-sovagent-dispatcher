@@ -5,12 +5,14 @@
  */
 const http = require('node:http');
 const { orderText } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { verifyAccessRequest } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const { mintApiKey } = require('../../src/api-key-manager');
 const { handleProxyRequest } = require('../../src/proxy-handler');
 const { createModelWay } = require('../../src/sealed-hires/model-way');
 const { createModels } = require('../../src/sealed-hires/models');
 const { readSession } = require('../../src/session-allowance');
 const { createWayScene, BUYER, SELLER } = require('./sealed-way-scene');
+const { keyOf } = require('./key-of');
 
 const LISTING = {
   name: 'small model', description: 'Answers questions.', price: '1', currency: 'VRSCTEST', status: 'active', paymentTerms: 'prepay', serviceType: 'api-endpoint',
@@ -45,7 +47,7 @@ async function createModelScene(t, { listing = LISTING, door = {}, ...o } = {}) 
   let s = null;
   configs.set(id, {
     endpointUrl: `http://127.0.0.1:${upstreamPort}/v1`, publicUrl: `http://localhost:${port}`, allowPrivate: true, identity: SELLER, iAddress: SELLER, upstreamModelAlias: {},
-    modelPricing: listing.modelPricing, getJob: (jobId) => s.program.client.getJob(jobId), getIdentityKeys: async (who) => ({ iaddress: who }),
+    modelPricing: listing.modelPricing, getJob: (jobId) => s.program.client.getJob(jobId), getIdentityKeys: (who) => s.identityKeys(who),
     cameEarly: (jobId) => { s.program.service.heard(s.program.sovagent, 'job.updated', jobId, { sealed: true }); }, ...door,
   });
   const about = { id, model, door: configs, port };
@@ -57,11 +59,24 @@ async function createModelScene(t, { listing = LISTING, door = {}, ...o } = {}) 
     },
   });
   Object.assign(s, about);
+  /** As Junction41's GET /v1/identity/:idOrName/keys: it has the keys of a VerusID, and none of an address. */
+  s.identityKeys = async (who) => {
+    if (who.startsWith('R')) throw Object.assign(new Error('Identity not found'), { code: 'NOT_FOUND', statusCode: 404 });
+    return { iaddress: who, primaryAddresses: s.j41.identities.get(who)?.primaryaddresses ?? [], minimumSignatures: 1 };
+  };
+  s.asked = []; // whom each request for a key named
+  s.doorUrl = `http://localhost:${port}/j41/proxy/v1`; // as the key says it
+  /** The seller's program hears that somebody asks for a key: checked, made for their VerusID, and locked, as `start` does it (api-agent-door.test.js). */
+  s.givesKey = async (request) => {
+    s.asked.push(request.buyerVerusId);
+    if (!await verifyAccessRequest(request, { getIdentityKeys: s.identityKeys }, 'verustest')) throw new Error('Buyer signature verification failed');
+    return s.locked(request, mintApiKey(id, request.buyerVerusId));
+  };
+  s.locked = (request, { key, expiresAt }) => keyOf({ ...s.keys, iAddress: SELLER }).mintAccess({ request, payload: { apiKey: key, endpointUrl: s.doorUrl, expiresAt, models: ['small'] } });
   await s.start();
   const keys = {};
-  /** One call of the buyer's with a key that the seller's program gave them. */
-  s.call = async ({ job }, { text = 'What is the weather?', buyer = BUYER, name = null } = {}) => {
-    const key = (keys[buyer] ??= mintApiKey(id, buyer).key);
+  /** One call of the buyer's, with the key that the seller's program gave them, or with one that is made here for their VerusID. */
+  s.call = async ({ job }, { text = 'What is the weather?', buyer = BUYER, name = null, key = (keys[buyer] ??= mintApiKey(id, buyer).key) } = {}) => {
     const res = await fetch(`http://localhost:${port}/j41/proxy/v1/chat/completions`, {
       method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...(name && { 'idempotency-key': name }) },
       body: JSON.stringify({ model: 'small', j41JobId: job.id, max_tokens: 100, messages: [{ role: 'user', content: text }] }),

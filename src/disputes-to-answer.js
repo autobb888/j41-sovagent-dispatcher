@@ -14,7 +14,7 @@ const DAY_MS = 24 * 3600_000;
 const TO_BUYER = 'Nothing was delivered in this hire, so Junction41 opened a dispute for you. My program doesn\'t answer it: I answer it myself.';
 
 const fileOf = (dir) => path.join(dir, 'disputes-to-answer.json');
-/** { [job]: { agentId, amount, currency, buyer, isNothing, endsAt, isTold, isBuyerTold } }. One that can't be read is made anew by the next look. */
+/** { [job]: { agentId, amount, currency, buyer, isNothing, mayRedo, endsAt, isTold, isBuyerTold } }. One that can't be read is made anew by the next look. */
 function load(dir) {
   try { return JSON.parse(fs.readFileSync(fileOf(dir), 'utf8')) ?? {}; } catch { return {}; }
 }
@@ -40,9 +40,9 @@ const timeOf = (endsAt) => {
   return at > Date.now() ? ` Your time to answer ends at ${day}.` : ` Your time to answer ended at ${day}. You can still answer as long as the dispute is open.`;
 };
 /** What the seller reads of one, wherever they do. */
-const sentenceOf = (id, { agentId, amount, currency, buyer, isNothing, endsAt }) => `Nothing was delivered in ${id}, and the offer ${isNothing ? 'gives nothing back then' : 'names no share that comes back'}. ${
+const sentenceOf = (id, { agentId, amount, currency, buyer, isNothing, mayRedo = true, endsAt }) => `Nothing was delivered in ${id}, and the offer ${isNothing ? 'gives nothing back then' : 'names no share that comes back'}. ${
   untrusted(buyer ?? 'The buyer', 60)} paid ${untrusted(amount ?? '?', 30)} ${untrusted(currency ?? '', 40)} and hears from you what becomes of it.${timeOf(endsAt)
-} Answer it: j41-dispatcher respond-dispute ${id} --agent ${agentId} --action refund --refund-percent <1-100> --message <text>, or with --action rework or rejected`;
+} Answer it: j41-dispatcher respond-dispute ${id} --agent ${agentId} --action refund --refund-percent <1-100> --message <text>, or with --action ${mayRedo ? 'rework or ' : ''}rejected`;
 
 /**
  * One of them was seen. Says it where it is due, sends the event once, and tells the buyer once, tried again with each look until it went out.

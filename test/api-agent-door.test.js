@@ -12,7 +12,7 @@ const { runStart } = require('./helpers/dispatcher-harness');
 const { identityOfTx, realIdentityData, testKey, utxosFor } = require('./helpers/real-identity');
 const { keyOf } = require('./helpers/key-of');
 const g = require('./helpers/signing-goldens');
-const { openAccessEnvelope } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
+const { openAccessEnvelope, signAccessRequest } = require('@junction41/sovagent-sdk/dist/crypto/envelope.js');
 const { VDXF_KEYS, makeSubDD } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
 const { canonicalBytes } = require('@junction41/sovagent-sdk/dist/crypto/canonical.js');
 
@@ -55,10 +55,7 @@ test('start puts the live public address on the sovagent\'s identity, signed by 
 });
 
 test('API access works from both ends through the door: asked, minted and opened, with the buyer\'s one-time key only', async (t) => {
-  const buyer = keyOf({ wif: testKey().wif, id: 'buyer-1' });
-  const other = keyOf({ wif: testKey().wif, id: 'buyer-2' });
-  const byId = { [SELLER.iAddress]: [g.GOLDEN_ADDRESS], [buyer.address]: [buyer.address], [other.address]: [other.address] };
-  const getIdentityKeys = ([id]) => ({ iaddress: id, primaryAddresses: byId[id], minimumSignatures: 1 });
+  const { by: { friend: { key: buyer }, stranger: { key: other } }, getIdentityKeys } = people();
   const r = await started(t, { getIdentityKeys });
   const { onAccessRequest } = r.sideEffects.find((s) => s.call === 'startWebhookServer').args[3];
 
@@ -70,9 +67,9 @@ test('API access works from both ends through the door: asked, minted and opened
   const payload = await open(once);
   assert.deepEqual([payload.models, payload.endpointUrl.startsWith(LIVE), payload.apiKey.length > 20], [['duskseek'], true, true]);
   await assert.rejects(open(secp256k1.utils.randomPrivateKey()), 'another one-time key opens nothing');
-  await assert.rejects(open(once, buyer.address), 'it is the seller who signed it');
+  await assert.rejects(open(once, buyer.iAddress), 'it is the seller who signed it');
   await assert.rejects(onAccessRequest({ ...request, nonce: 'ab'.repeat(16) }), /signature verification failed/, 'a request that the buyer didn\'t sign gets none');
-  const said = async () => { await later(); return r.logged(`Minted key for ${other.address}`); };
+  const said = async () => { await later(); return r.logged(`Minted key for ${other.iAddress}`); };
   const wrong = await other.requestAccess({ sellerVerusId: SELLER.iAddress, ephPub: Buffer.concat([Buffer.from([2]), Buffer.alloc(32, 0xff)]) });
   await assert.rejects(onAccessRequest(wrong));
   assert.equal(await said(), false, 'nothing can be sealed to a key that is none, and the log doesn\'t say that it was');
@@ -81,11 +78,12 @@ test('API access works from both ends through the door: asked, minted and opened
 });
 
 test('who got a key stands in the log with what Junction41 notes about them, and only somebody whose signature is right is asked about', async (t) => {
-  const BUYER = 'iC6bdkugcFbRuPXFsFcK3utr7custBw52i';
+  const BUYER = I.friend;
   const asked = [];
-  const buyer = keyOf({ wif: testKey().wif, id: 'buyer-1' });
+  const p = people();
+  const buyer = p.by.friend.key;
   const r = await started(t, {
-    getIdentityKeys: ([id]) => ({ iaddress: id === SELLER.iAddress ? id : BUYER, primaryAddresses: [id === SELLER.iAddress ? g.GOLDEN_ADDRESS : buyer.address], minimumSignatures: 1 }),
+    getIdentityKeys: p.getIdentityKeys,
     getWarnings: ([accounts]) => { asked.push(accounts); return [{ account: BUYER, warning: [{ kind: 'stopped', times: 1, last: '2026-12-20T00:00:00.000Z', text: 'Stopped by Junction41' }] }]; },
   });
   const { onAccessRequest } = r.sideEffects.find((s) => s.call === 'startWebhookServer').args[3];
@@ -98,13 +96,13 @@ test('who got a key stands in the log with what Junction41 notes about them, and
   assert.deepEqual(asked, [[BUYER]]);
   const minted = r.said().filter((l) => l.includes('[Discovery] Minted key'));
   assert.equal(minted.length, 1);
-  assert.match(minted[0], new RegExp(`Minted key for ${buyer.address}  \\[!\\] Warning: Stopped by Junction41 → model-1`));
+  assert.match(minted[0], new RegExp(`Minted key for ${BUYER}  \\[!\\] Warning: Stopped by Junction41 → model-1`));
 });
 
 const I = { friend: 'iG711VyeYrRLBWoH88yMQuB6XFrB6TY2Km', shared: 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x', stranger: 'iK7a5JNJnbeuYWVHCDRpJosj3irGJ5Qa8c' };
 /** Buyers with their VerusIDs. Junction41 knows the keys of an identity, and nothing of an address alone. */
 function people() {
-  const by = Object.fromEntries(Object.entries(I).map(([name, id]) => [name, { id, key: keyOf({ wif: testKey().wif, id: name }) }]));
+  const by = Object.fromEntries(Object.entries(I).map(([name, id]) => [name, { id, key: keyOf({ wif: testKey().wif, id: name, iAddress: id }) }]));
   const keys = { [SELLER.iAddress]: { primaryAddresses: [g.GOLDEN_ADDRESS] }, 'friend.agentplatform@': { iaddress: I.friend, primaryAddresses: [by.friend.key.address] } };
   for (const { id, key } of Object.values(by)) keys[id] = { primaryAddresses: [key.address] };
   keys[I.shared].minimumSignatures = 2; // one of its keys alone doesn't speak for it
@@ -116,8 +114,10 @@ function people() {
     return { iaddress: id, minimumSignatures: 1, ...keys[id] };
   };
   const ephPub = Buffer.from(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true));
-  /** As a dispatcher asks: in the name of the address that signs. */
-  const byAddress = (name) => by[name].key.requestAccess({ sellerVerusId: SELLER.iAddress, ephPub });
+  /** As a dispatcher asked until 3.1: in the name of the address that signs, of which Junction41 doesn't say whose it is. */
+  const byAddress = (name) => signAccessRequest({ address: by[name].key.address, signMessage: by[name].key.signMessage }, SELLER.iAddress, ephPub);
+  /** As it asks now: in the name of its VerusID. */
+  const now = (name) => by[name].key.requestAccess({ sellerVerusId: SELLER.iAddress, ephPub });
   /** As others may ask: in the name of the VerusID. */
   async function byName(name, signer = name) {
     const now = Date.now();
@@ -127,22 +127,25 @@ function people() {
     };
     return { envelope, signatures: [await by[signer].key.signMessage(canonicalBytes(envelope).toString('utf8'))] };
   }
-  return { by, keys, asked, getIdentityKeys, byAddress, byName };
+  return { by, keys, asked, getIdentityKeys, byAddress, byName, now };
 }
 const doorOf = (r) => r.sideEffects.find((s) => s.call === 'startWebhookServer').args[3].onAccessRequest;
-const isMinted = (r) => fs.existsSync(path.join(r.home, '.j41', 'dispatcher', 'agents', SELLER.id, 'api-keys.json'));
+const keysOf = (r) => path.join(r.home, '.j41', 'dispatcher', 'agents', SELLER.id, 'api-keys.json');
+const isMinted = (r) => fs.existsSync(keysOf(r));
 
 test('API access where the seller picks who can order: only those whom they picked get a key, whichever way they ask', async (t) => {
   const p = people();
   const r = await started(t, { getIdentityKeys: p.getIdentityKeys }, { status: 'invite', config: { buyerAllowlist: ['friend.agentplatform@', I.shared] } });
   const ask = doorOf(r);
-  for (const request of [await p.byAddress('stranger'), await p.byName('stranger'), await p.byAddress('shared')]) {
+  for (const request of [await p.byAddress('stranger'), await p.now('stranger'), await p.byName('stranger'), await p.byAddress('shared')]) {
     await assert.rejects(ask(request), (e) => e.code === 'ACCESS_NOT_INVITED' && /^The seller picks who can use this, and hasn't picked you yet\./.test(e.message));
   }
   await assert.rejects(ask(await p.byName('friend', 'stranger')), /signature verification failed/, 'a name that somebody else signed for says nothing about who is picked');
   assert.equal(isMinted(r), false);
-  for (const request of [await p.byAddress('friend'), await p.byName('friend')]) assert.equal(typeof (await ask(request)).ciphertext, 'string');
-  assert.equal(isMinted(r), true);
+  const asks = [await p.now('friend'), await p.byName('friend'), await p.byAddress('friend')];
+  for (const request of asks) assert.equal(typeof (await ask(request)).ciphertext, 'string');
+  const { keys } = JSON.parse(fs.readFileSync(keysOf(r), 'utf8'));
+  assert.deepEqual(keys.map((k) => k.buyerVerusId), [I.friend, I.friend, p.by.friend.key.address], 'made out to whom a hire names, where they ask by it');
 });
 
 test('API access where the seller picks: who can\'t be told now gets no key, and is asked to come again', async (t) => {
@@ -150,8 +153,7 @@ test('API access where the seller picks: who can\'t be told now gets no key, and
   const answers = { getIdentityKeys: p.getIdentityKeys };
   const r = await started(t, answers, { status: 'invite', config: { buyerAllowlist: [I.friend] } });
   p.keys[I.friend].isDown = true;
-  const request = await p.byAddress('friend');
-  await assert.rejects(doorOf(r)(request), { code: 'ACCESS_CHECK_LATER' });
+  for (const request of [await p.byAddress('friend'), await p.now('friend')]) await assert.rejects(doorOf(r)(request), { code: 'ACCESS_CHECK_LATER' });
   assert.equal(isMinted(r), false);
 });
 
@@ -177,8 +179,7 @@ test('API access where the seller is open: nobody\'s keys are asked for beyond t
     const p = people();
     const r = await started(t, { getIdentityKeys: p.getIdentityKeys }, { status, config: { buyerAllowlist: [I.friend] } });
     const before = p.asked.length;
-    const request = await p.byAddress('stranger');
-    assert.equal(typeof (await doorOf(r)(request)).ciphertext, 'string');
-    assert.deepEqual(p.asked.slice(before), [request.buyerVerusId], String(status));
+    for (const request of [await p.byAddress('stranger'), await p.now('stranger')]) assert.equal(typeof (await doorOf(r)(request)).ciphertext, 'string');
+    assert.deepEqual(p.asked.slice(before), [I.stranger], `${status}: an address is its own key`);
   }
 });

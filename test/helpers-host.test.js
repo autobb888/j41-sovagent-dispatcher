@@ -175,6 +175,16 @@ test('a wish that comes before Junction41 has begun to count the time of the hir
   assert.deepEqual([code, result.no, x.purchases().length], [null, 1, 1]);
 });
 
+test('a helper whose program was started just now and hasn\'t said yet what it takes: the worker is told to ask again, and then it is hired', async (t) => {
+  const x = await createHelpersScene(t);
+  const { hireable } = x.their;
+  Object.assign(x.their, { hireable: false, hireBlockedReason: 'SELLER_PROGRAM_TOO_OLD' });
+  const early = await x.engage({ id: 'a' });
+  assert.deepEqual([early.isDone, early.laterMs > 1000, x.purchases().length], [false, true, 0], JSON.stringify(early));
+  Object.assign(x.their, { hireable, hireBlockedReason: null });
+  assert.equal((await x.engage({ id: 'a' })).code, null);
+});
+
 test('a clock that never begins is a no after half an hour, and no no for good', async (t) => {
   const x = await createHelpersScene(t);
   x.main.endsAt = null;

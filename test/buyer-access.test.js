@@ -263,11 +263,11 @@ test('access CLI tries loadAccessGrant + refreshGrantFromListing before it asks 
   assert.ok(refresh < req, 'listing rewrite must run before requestApiAccess path');
 });
 
-test('chat asks for a key only where none is kept, and only of a seller of a model', () => {
+test('chat asks for a key only where none is kept that its hires can be used with, and only of a seller of a model', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
   const from = src.indexOf('async function modelKeyOf(');
   const its = src.slice(from, src.indexOf('\n}\n', from));
-  const [kept, gate, req] = ['if (kept) return', 'assertAccessAllowed(', 'await newModelKey('].map((what) => its.indexOf(what));
+  const [kept, gate, req] = ['if (kept && !isUnknown && isAskedAs(', 'assertAccessAllowed(', 'await newModelKey('].map((what) => its.indexOf(what));
   assert.ok(from > -1 && kept > -1 && kept < gate && gate < req, its);
 });
 

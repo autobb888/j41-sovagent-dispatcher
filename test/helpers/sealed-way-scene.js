@@ -148,9 +148,9 @@ async function createWayScene(t, { kind, type, listing, id, parts, orderOf, serv
   s.look = async ({ job }) => { await s.program.service.heard(s.program.sovagent, 'job.updated', job.id, { sealed: true }); await s.program.poll(); };
   let n = 0;
   /** The buyer asks for more, the seller's program says yes, and it is paid. */
-  s.more = async ({ mine, job }, amount, { isPaid = true } = {}) => {
+  s.more = async ({ mine, job }, amount, { isPaid = true, hasRead = true } = {}) => {
     n += 1;
-    await mine.receive(reader()); // what the seller wrote until now
+    if (hasRead) await mine.receive(reader()); // what the seller wrote until now
     const { isDone, why } = await buyerSteps.take(mine, `more-${n}`, { what: 'extension', amount, currency: 'VRSCTEST', tokens: null, words: { kind: 'extension_reason', text: 'It isn\'t done yet.', about: { amount, currency: 'VRSCTEST', tokens: null } } });
     assert.ok(isDone, why);
     const row = job.extensions.at(-1);
@@ -165,15 +165,24 @@ async function createWayScene(t, { kind, type, listing, id, parts, orderOf, serv
     const { isDone, why } = await buyerSteps.take(mine, `back-${n += 1}`, { what: 'send_back', words: { kind: 'rejection_reason', text, about: { delivery: hash } } });
     assert.ok(isDone, why);
   };
-  /** The buyer complains, the seller offers to do it again for `cost`, and the buyer agrees. */
-  s.complains = async ({ mine, job }, { cost = 0 } = {}) => {
+  /** The seller answers a complaint with another program than this one's commands: they do it again, for `cost`. */
+  s.offersAgain = async ({ job, mine }, cost = 0) => {
+    await s.look({ job });
+    const { seller } = s.program.service.of(s.program.sovagent);
+    const { no } = await seller.steps.disputeOf(job.id);
+    const its = { what: 'answer', no, action: 'rework', refundPercent: null, reworkCost: cost, isSigned: true, paid: null, words: { kind: 'dispute_response', text: `${cost > 0 ? `Rework for ${cost} VRSCTEST.` : 'Rework at no cost.'}\nI do it again.` } };
+    assert.ok((await seller.steps.take(seller.sealed.open(job.jobHash ?? job.ref ?? mine.ref), `answer-${no}`, its)).isDone);
+  };
+  /** The buyer complains, the seller offers to do it again for `cost`, and the buyer agrees. `isElsewhere`: the seller says it with another program than this one's commands. */
+  s.complains = async ({ mine, job }, { cost = 0, isElsewhere = false } = {}) => {
     n += 1;
     await mine.receive(reader());
     const { isDone, why } = await buyerSteps.take(mine, `dispute-${n}`, { what: 'dispute', words: { kind: 'dispute_reason', text: 'It isn\'t what I ordered.', about: null } });
     assert.ok(isDone, why);
     await s.look({ job });
     const { seller } = s.program.service.of(s.program.sovagent);
-    await answerDispute({ seller, job: await s.program.service.of(s.program.sovagent).sealed.junction41().job(job.id), action: 'rework', reworkCost: cost, words: 'I looked at it again.' });
+    if (isElsewhere) await s.offersAgain({ job, mine }, cost);
+    else await answerDispute({ seller, job: await s.program.service.of(s.program.sovagent).sealed.junction41().job(job.id), action: 'rework', reworkCost: cost, words: 'I looked at it again.' });
     await mine.receive(reader());
     await mine.change((kept) => { kept.rework = { cost: String(cost), line: job.dispute.answer_text && stepHash(job.dispute.answer_text) }; });
     const yes = await buyerSteps.take(mine, `again-${n}`, { what: 'rework_accept' });

@@ -123,6 +123,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       service = await agent.client.getService(options.service);
     }
     const sellerKind = listing.kind || listing.listingKind || null;
+    if (sellerKind === 'skill' && !options.skill) fail('DATA_NOT_HIREABLE', require('../hire.js').skillInstead(untrusted(seller, 80), options.dataset ? untrusted(options.dataset, 60) : undefined));
     let serviceType = service && (service.serviceType || service.service_type);
     const { normalizeDatasetTerms, hasDatasetFilter } = require('../dataset-terms');
     const legacyTerms = normalizeDatasetTerms({
@@ -223,7 +224,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
       }
       const few = price === null ? null : await tools.walletStamps(buyerAgentId, agent.client).tooLittle?.(Number(withFee(price)));
-      if (few) fail('PAY_FAILED', `${few} Nothing was ordered.`);
+      if (few) fail(few.code, `${few.message} Nothing was ordered.`, few.retryable ? { retryable: true } : {});
     };
 
     const opensHere = options.pay && datasetPlan;
@@ -395,6 +396,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail('PAY_OTHER_JOB', `Junction41 gave this order the number of an earlier one of yours, ${job.id}, from another seller. Nothing was paid. Don't pay for it, and tell support.`, { jobId: job.id });
     }
 
+    // Whether it is free only its seller knows, and as long as it isn't they don't answer.
+    const ifRentedOut = sealedHire && serviceType === 'gpu-rental' && job.status === 'requested'
+      ? `If their computer is rented out now, your order waits until it is free, for a day at most. Nothing is paid before they have taken it. To take it back: j41-dispatcher cancel ${buyerAgentId} ${job.id}` : null;
+    if (ifRentedOut) say(`   ${ifRentedOut}`);
+
     let txid = null;
     let outputs = [];
     let stillPending = false;
@@ -404,7 +410,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       say('   Waiting for the seller to take it, two minutes at most …');
       try { job = await sealedBuyer.buyer.payable(sealedHire, { waitMs: acceptWaitMs }); } catch (e) {
         if (e.code !== 'ACCEPT_PENDING' && e.code !== 'ACCEPT_UNCHECKED') throw e;
-        fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`, { ...at, retryable: true });
+        fail(e.code, `${e.message} ${sealedHire.jobId} is ordered: don't hire again, and pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}${ifRentedOut ? `. ${ifRentedOut}` : ''}`, { ...at, retryable: true });
       }
     }
     let before = null;
@@ -558,11 +564,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail(code, message, more);
     }
     if (e.code === 'REQUEST_ID_USED') otherOrder(at);
-    if (['OFFER_CHANGED', 'ORDER_FACTS_WRONG'].includes(e.code)) fail(e.code, e.message, { ...at, ...e.more });
+    if (e.code === 'OFFER_CHANGED') fail(e.code, e.message, { ...at, ...e.more });
     // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
     // every failure to HIRE_FAILED.
     if (e.name === 'HireError' || e.name === 'SealedHireError') {
-      fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(e.why ? { why: e.why } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined ? { retryable: true } : {}) });
+      fail(e.code, e.message, { ...at, ...(e.requestId ? { requestId: e.requestId } : {}), ...(e.why ? { why: e.why } : {}), ...(LATER_CODES.has(e.code) || e.laterMs !== undefined || [e.code, e.why].includes('SELLER_PROGRAM_TOO_OLD') ? { retryable: true } : {}) }); // a program that was started just now says it within a minute
     }
     const why = saidOf(e);
     if (isFormOver(e)) fail(e.code, why);

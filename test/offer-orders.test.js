@@ -138,7 +138,7 @@ test('a buyer signs what the chain says of the offer, and hears it with the orde
   const wish = { seller: SHOP, service: 'translate', amount: '1', currency: 'VRSCTEST', text: 'Translate this.' };
   const plan = await s.makeBuyer().plan(wish);
   const { value, form, termsHash } = offerFacts(OFFER);
-  assert.deepEqual(plan.listing, { form, termsHash, value });
+  assert.deepEqual(plan.listing, { form, service: 'translate', termsHash, value });
   const { hire } = await plan.order();
   const line = parseHireLine(hire.line);
   assert.deepEqual([line.form, line.service, line.termsHash], ['offer', 'translate', termsHash]);

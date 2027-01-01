@@ -166,6 +166,13 @@ test('an extension cannot resurrect an expired lease', async () => {
   assert.equal(r.extended, false);
 });
 
+test('one whose payment came in time counts also when that is heard after the end, and its time begins at the old end', async () => {
+  const { state, controller, lease } = await bootRental({ jobTimeoutMin: 60, amount: 2 });
+  const r = applyRentalExtension({ state, jobId: 'job-1', extensionId: 'ext-late', amount: 2, now: lease.expiresAt + 5 * MIN, isPaid: true });
+  assert.deepEqual([r.extended, r.changed, r.expiresAt], [true, true, lease.expiresAt + 60 * MIN]);
+  assert.equal(controller.getLeases().find((l) => l.jobId === 'job-1').expiresAt, lease.expiresAt + 60 * MIN);
+});
+
 // ── Restart: a live rental must be re-adopted, or the whole feature is dead ───────
 
 const { adoptLiveRentals } = require('../src/rental-worker');

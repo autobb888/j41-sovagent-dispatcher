@@ -229,7 +229,12 @@ function doorRoutes({ door, registry, harnessName: nameOf = (id) => { try { retu
         return program.answer(p, body.askId, body.yes);
       }),
     },
-    { method: 'POST', path: '/v1/harness/purchases/:id/accept', handler: step((p) => program.accept(p)) },
+    {
+      method: 'POST', path: '/v1/harness/purchases/:id/accept', handler: step((p, { endNow = false }) => {
+        if (typeof endNow !== 'boolean') throw callError('bad_request', 'endNow is true or false: it ends the use of a computer or a model at once');
+        return program.accept(p, endNow);
+      }),
+    },
     { method: 'POST', path: '/v1/harness/purchases/:id/send-back', handler: step((p, body) => program.sendBack(p, wordsOf(body, 'sendBack'))) },
     { method: 'POST', path: '/v1/harness/purchases/:id/dispute', handler: step((p, body) => program.dispute(p, wordsOf(body, 'dispute'), body)) },
     { method: 'POST', path: '/v1/harness/purchases/:id/withdraw', handler: step((p) => program.withdraw(p)) },

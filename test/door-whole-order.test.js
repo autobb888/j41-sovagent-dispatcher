@@ -133,12 +133,19 @@ test('an order in a form that isn\'t taken: refused with what Junction41 said, s
   const x = await createDoorScene(t, { rules: [once] });
   await x.open();
   const orders = () => x.j41.seen.filter((s) => s.startsWith('POST /v1/jobs ')).length;
-  for (const [key, status, code, reason] of [['a', 409, 'FORM_NOT_READ', 'invalid_request'], ['b', 410, 'FORM_OVER', 'error'], ['c', 409, 'SELLER_PROGRAM_TOO_OLD', 'seller_unavailable']]) {
+  for (const [key, status, code, reason] of [['a', 409, 'FORM_NOT_READ', 'invalid_request'], ['b', 410, 'FORM_OVER', 'error']]) {
     const before = orders();
     x.j41.lie.answer = ({ path, stage }) => (path === '/v1/jobs' && stage === 'before' ? { status, code } : null);
     const p = await x.goesTo((await x.does(POST, x.wish(key))).id, 'refused');
     assert.deepEqual([p.reason, p.cause, p.spent, orders() - before, x.j41.jobs.size, x.broadcasts.length], [reason, code, '0.00000000', 1, 0, 0], JSON.stringify(p));
   }
+  // Their program may be starting again just now: then the same is asked once more in a minute, and nobody is refused.
+  x.j41.lie.answer = ({ path, stage }) => (path === '/v1/jobs' && stage === 'before' ? { status: 409, code: 'SELLER_PROGRAM_TOO_OLD' } : null);
+  const before = orders();
+  const { id } = await x.does(POST, x.wish('c'));
+  let p = null;
+  await x.until(async () => { p = await x.get(id); return p.cause === 'SELLER_PROGRAM_TOO_OLD'; }, () => JSON.stringify(p));
+  assert.deepEqual([p.state, p.reason, orders() - before, x.j41.jobs.size], ['placed', null, 1, 0], JSON.stringify(p));
 });
 
 test('data: the order names the listing, and another listing asks the owner first', async (t) => {

@@ -27,7 +27,8 @@ const { mostOf } = require('./most');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createReviews, isReview } = require('./reviews');
 const { createPurchaseRunner } = require('./run');
-const { isLikeData } = require('./skills');
+const { AGAIN_MS, TOO_OLD, createSellerStarts } = require('./seller-starts');
+const { isLikeData, listOfWithdrawn } = require('./skills');
 const { withdrawnOf } = require('../skills/withdrawn');
 const { readersOfPurchase, sovguardOf } = require('./terms');
 const { away, createWork, isAway } = require('./work');
@@ -126,6 +127,7 @@ function createDoor({
   const book = createBook({ dir, now, log });
   const files = createFiles({ book, now });
   const iso = (ms = now()) => new Date(ms).toISOString();
+  const starts = createSellerStarts({ now });
   let runner = null;
   let tidyTimer = null;
 
@@ -210,8 +212,8 @@ function createDoor({
 
   /** A step of it hasn't got on for a while. */
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
-  const work = createWork({ tools, move, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), beforeOrder: async (p) => { if (p.forHire) await helpers.tellBuyer(p); }, payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles || isRented(p.kind) ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
-  const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
+  const work = createWork({ tools, move, starts, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), beforeOrder: async (p) => { if (p.forHire) await helpers.tellBuyer(p); }, payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles || isRented(p.kind) ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
+  const data = makeData?.({ tools, log, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
   const kinds = { agent: work, ...(data ? { data, skill: data } : {}), compute: work, model: work };
 
   // ── is it bought? ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -229,7 +231,11 @@ function createDoor({
       if (isAway(e) || !e.code) throw away(e);
       return { ...no(reasonOf(e), String(e.code)), buyerAgent };
     }
+    if (offer.cause === TOO_OLD && starts.isStarting(q.seller)) {
+      throw callError('seller_busy', 'The seller\'s program doesn\'t say that it can take this now. One that was started just now says it within a minute. Nothing was kept. Ask again with the same key.', { retryAfter: AGAIN_MS / 1000, cause: TOO_OLD });
+    }
     if (offer.refuse) return { ...no(offer.refuse, offer.cause ?? null), wrong: offer.wrong, buyerAgent };
+    starts.heard(q.seller);
     if (!q.forHire) return { offer, buyerAgent, cause: null };
     let limits;
     try { limits = await helpers.look(q, { offer, buyerAgent }); } catch (e) { throw away(e); }
@@ -448,7 +454,9 @@ function createDoor({
   function tellClosing(p) {
     if (p.closingTold === p.reviewUntil) return;
     tell(book.change(p.id, { closingTold: p.reviewUntil }), 'purchase.review_closing');
-    if (p.notHereSince) log(`[Door] ${p.id}: the work is delivered, and it isn't here (${p.cause}). After ${p.reviewUntil} it counts as accepted, and it is too late to complain. What can be done: j41-dispatcher attention`);
+    if (!p.notHereSince) return;
+    const [is, then] = isRented(p.kind) ? ['it is ready, and its way in', 'its time is over'] : ['the work is delivered, and it', 'it counts as accepted'];
+    log(`[Door] ${p.id}: ${is} isn't here (${p.cause}). After ${p.reviewUntil} ${then}, and it is too late to complain. What can be done: j41-dispatcher attention`);
   }
 
   // ── the owner ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -583,14 +591,23 @@ function createDoor({
     return hire.dispute(text, noteComplaint(p));
   }
   const program = {
-    /** Only what is delivered now. A complaint or a "send it back" may have come from the owner, on the website or by phone, and stays as it is. */
-    accept: step(at('delivered'), 'accepted', (hire, p) => {
-      const { status } = hire.job;
+    /**
+     * Only what is delivered now. A complaint or a "send it back" may have come from the owner, on the website or by phone, and stays as it is. What is rented is over with it, and nothing of
+     * what was paid comes back. So whoever takes it for the yes to good work is told that instead, as long as it can be used: only `endNow` ends it.
+     */
+    accept: (purchase, endNow) => step(at('delivered'), 'accepted', (hire, p) => {
+      const { status, reviewWindowExpiresAt: end } = hire.job;
       if (status === 'completed') return undefined; // the answer to it got lost
-      if (status === 'delivered' || (p.kind === 'model' && status === 'in_progress')) return hire.accept();
+      if (status === 'delivered' || (p.kind === 'model' && status === 'in_progress')) {
+        const isOverByItself = p.kind === 'compute' && Date.parse(end) <= now();
+        if (isRented(p.kind) && !endNow && !isOverByItself) {
+          throw callError('wrong_state', 'That ends it at once, and what is left of its time or its tokens isn\'t paid back. If nobody needs it any more, send `endNow`. Nothing has to be accepted for it', { cause: 'still_rented' });
+        }
+        return hire.accept();
+      }
       runner.wake(p.id);
       throw callError('wrong_state', status === 'disputed' ? 'There is an open complaint about it, and accepting the work would end that' : `At Junction41 it is ${status} by now, and not delivered`, { cause: status });
-    }),
+    })(purchase),
     sendBack: step(at('delivered'), 'sent back', (hire, text, p) => {
       if (isLikeData(p.kind)) throw callError('wrong_state', `${p.kind === 'skill' ? 'A skill' : 'Data'} can't be sent back: it is one fixed edition. If it isn't what you ordered, dispute it`);
       if (isRented(p.kind)) throw callError('wrong_state', 'What is rented can\'t be sent back. If it doesn\'t work as it should, dispute it');
@@ -621,6 +638,7 @@ function createDoor({
         runner.wake(p.id);
         throw callError('wrong_state', 'The seller offers this on a complaint that wasn\'t made through this purchase, so only its owner says yes or no to it', { cause: 'not_yours' });
       }
+      if (yes && ask.what === 'rework' && isRented(p.kind)) throw callError('wrong_state', 'What is rented can\'t be done again, so a yes brings nothing. Say no, and the seller can answer with money back', { cause: 'REWORK_RENTED' });
       if (yes) {
         const is = agreed(p, ask);
         runner.wake(p.id);
@@ -660,12 +678,7 @@ function createDoor({
 
   /** Is this skill withdrawn? An AI follows what is in one, so without Junction41's signed list nothing of it is handed out, as `skill add` adds nothing. */
   async function refuseWithdrawn(p) {
-    let is;
-    try { is = await tools.askWithdrawn(); } catch (e) { is = { ok: false, message: e.message }; }
-    if (!is.ok) {
-      log(`[Door] ${p.id}: ${is.message} So its files aren't handed out.`);
-      throw callError('junction41_away', 'Junction41\'s signed list of withdrawn skills can\'t be had right now, and without it no skill is handed out', { retryAfter: 60 });
-    }
+    const is = await listOfWithdrawn(tools, { log, of: p.id });
     const hit = p.files.map((f) => withdrawnOf(is, f.sha256)).find(Boolean);
     if (hit) throw callError('skill_withdrawn', `This skill was withdrawn on ${hit.day}. ${hit.says}`);
   }

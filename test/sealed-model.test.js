@@ -14,6 +14,7 @@ process.env.J41_ALLOW_LOCAL_UPSTREAM = '1';
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createModelScene, LISTING, ONE } = require('./helpers/sealed-model-scene');
+const { noAwardAndNoHelpers } = require('./helpers/no-award');
 
 const COIN = 1e8;
 const other = 'iOtherOtherOtherOtherOtherOtherOt1';
@@ -97,7 +98,9 @@ test('while a complaint is open nobody calls it. When both agree that it goes on
   const s = await createModelScene(t);
   const hired = await s.hired();
   await s.call(hired);
-  await s.complains(hired, { cost: 0.5 });
+  await assert.rejects(s.complains(hired, { cost: 0.5 }), { code: 'HIRE_MODEL_NO_REWORK', message: /--action refund/ });
+  hired.job.status = 'delivered'; // from here on the seller says it with another program
+  await s.complains(hired, { cost: 0.5, isElsewhere: true });
   assert.deepEqual([hired.job.status, s.book(hired).sealed.isOpen], ['rework', false], 'it costs something, and isn\'t paid yet');
   s.j41.pay(hired.job.id);
   await s.look(hired);
@@ -107,6 +110,23 @@ test('while a complaint is open nobody calls it. When both agree that it goes on
   await s.restart();
   await s.look(hired);
   assert.deepEqual([s.book(hired).sealed.paidSats, s.book(hired).sealed.isOpen, hired.job.deliveries], [1.5 * COIN, true, 1]);
+});
+
+test('sending back and doing it again at no cost give no call that nobody paid for: what was paid and used stays what it was', async (t) => {
+  const s = await createModelScene(t);
+  const hired = await s.hired();
+  await s.call(hired);
+  const is = () => [s.book(hired).sealed.paidSats, s.book(hired).spentSats, s.book(hired).sealed.isOpen];
+  const before = is();
+  await s.complains(hired, { isElsewhere: true });
+  assert.deepEqual([hired.job.status, is()], ['delivered', before]);
+  await s.sendBack(hired, 'Once more.');
+  await s.look(hired);
+  assert.deepEqual([hired.job.status, is()], ['in_progress', before]);
+  await s.complains(hired, { isElsewhere: true });
+  await s.restart();
+  await s.look(hired);
+  assert.deepEqual(is(), before);
 });
 
 test('a hire whose payment died rests, and goes on with what was left once it is paid again', async (t) => {
@@ -133,6 +153,11 @@ test('while a payment is late nobody calls it, and once it is in a block it goes
   hired.job.watchState = 'mined';
   await s.look(hired);
   assert.equal((await s.call(hired)).status, 200);
+});
+
+test('an order for a model is no award of a bounty and has no helpers: it is declined as no order', async (t) => {
+  const { orders } = await noAwardAndNoHelpers(t, createModelScene);
+  assert.deepEqual(orders.map(({ job }) => job.declined.reason), ['terms_invalid', 'terms_invalid']);
 });
 
 test('an order below the price is declined. One for a listing without prices, or for a model that nobody can reach, waits, and its seller reads why', async (t) => {

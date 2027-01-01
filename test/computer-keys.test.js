@@ -75,12 +75,12 @@ for (const [what, text] of [['nothing', null], ['another sort of key', 'ssh-rsa 
 }
 
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
-function vast({ says, instance = {} }) {
+function vast({ says, instance = {}, refuses = null, ...settings }) {
   const asked = [];
   const provider = new VastProvider({
-    api_key: 'k', __askHostKey: async (at) => says(at, asked[0].onstart), __hostKeyEveryMs: 5,
+    api_key: 'k', ...settings, __askHostKey: async (at) => says(at, asked[0].onstart), __hostKeyEveryMs: 5,
     fetchImpl: async (url, { method, body }) => {
-      if (method === 'PUT') { asked.push(JSON.parse(body)); return json({ new_contract: 5 }); }
+      if (method === 'PUT') { asked.push(JSON.parse(body)); return refuses ? { ok: false, status: 400, text: async () => refuses(asked[0]) } : json({ new_contract: 5 }); }
       return json({ instances: [{ id: 5, actual_status: 'running', ssh_host: 'ssh5.vast.ai', ssh_port: 20022, ...instance }] });
     },
   });
@@ -139,6 +139,28 @@ test('the start script does that on the machine, and a second start leaves the h
     assert.equal(fs.readFileSync(path.join(dir, 'root/.ssh/authorized_keys'), 'utf8'), `${THEIRS}\n`);
   }
   assert.equal(fs.readFileSync(path.join(dir, 'read-anew'), 'utf8'), 'again\nagain\n', 'sshd reads its keys again');
+});
+
+test('where Vast refuses a machine, the log has its reason, and nothing of the start script: the hire\'s private host key is in there', async () => {
+  const why = async (refuses, settings = {}) => (await vast({ says: () => null, refuses, ...settings }).provider
+    .acquire(OFFER, { jobId: 'job-1', interruptible: false, renterKey: THEIRS }).catch((e) => e)).message;
+  const keyIn = ({ onstart }) => /BEGIN OPENSSH PRIVATE KEY-----' '([A-Za-z0-9+/=]+)'/.exec(onstart)[1];
+  const ONLY_STATUS = 'VAST_CONFIG_ERROR status=400';
+  for (const [what, refuses, settings] of [
+    ['all that was sent', (sent) => JSON.stringify(sent)],
+    ['the script as its reason', ({ onstart }) => JSON.stringify({ success: false, error: 'invalid_args', msg: `onstart: ${onstart}` })],
+    ['the script, short, and no JSON', ({ onstart }) => onstart.slice(0, 150)],
+    ['a piece of the key', (sent) => JSON.stringify({ error: 'invalid_args', msg: `bad character near ${keyIn(sent).slice(20, 30)}` })],
+    ['a piece of it in the name of the error', (sent) => JSON.stringify({ error: `near ${keyIn(sent).slice(20, 30)}`, msg: 'bad' })],
+    ['the account\'s own key', () => JSON.stringify({ error: 'auth', msg: 'no such key: vast-account-key' }), { api_key: 'vast-account-key' }],
+    ['a token in the seller\'s own line', () => JSON.stringify({ msg: 'HF_TOKEN=hf_sellers_token isn\'t known' }), { onstart: 'HF_TOKEN=hf_sellers_token serve' }],
+    ['more than anybody reads', () => JSON.stringify({ msg: 'x '.repeat(101) })],
+    ['something that moves the cursor', () => JSON.stringify({ msg: 'no\u001b[2J' })],
+    ['another sort of thing', () => JSON.stringify({ error: { deep: 1 }, msg: 5 })],
+    ['null', () => 'null'],
+    ['nothing', () => ''],
+  ]) assert.equal(await why(refuses, settings), ONLY_STATUS, what);
+  assert.equal(await why(() => JSON.stringify({ success: false, error: 'invalid_args', msg: 'the disk is too small' })), `${ONLY_STATUS}: invalid_args: the disk is too small`);
 });
 
 test('what isn\'t exactly one key opens no computer, and nothing is made for it', async () => {
