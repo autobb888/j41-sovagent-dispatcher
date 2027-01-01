@@ -19,18 +19,18 @@ const KEYS = '/home/renter/.ssh/authorized_keys';
 let card = 100;
 /**
  * @param {{listing?: object, relay?: boolean, settings?: object, onStart?: Function, isStrict?: boolean, service?: object, rentals?: object, program?: Function}} [o] - `settings`: of the
- *   computer; `service`, `rentals`: what is put in the place of theirs; `program(s)`: another program than the parts made here, with the same fields
+ *   computer; `attachEdge`: how its line to the relay is made, in the place of one that leads nowhere; `service`, `rentals`: what is put in the place of theirs; `program(s)`: another program than the parts made here, with the same fields
  */
-async function createComputerScene(t, { listing = LISTING, relay = false, settings: more = {}, onStart, ...o } = {}) {
+async function createComputerScene(t, { listing = LISTING, relay = false, settings: more = {}, onStart, attachEdge, ...o } = {}) {
   const docker = jailDocker({ onStart });
   card += 1;
   const isOnRelay = { isOn: relay, attached: [], isDown: false };
   const edge = {
-    attachEdge: async () => {
+    attachEdge: attachEdge ?? (async () => {
       if (isOnRelay.isDown) throw new Error('COMPUTE_EDGE_NOT_OPEN');
       isOnRelay.attached.push(40000 + isOnRelay.attached.length);
       return { host: 'edge.example.com', port: isOnRelay.attached.at(-1), remote: { destroy() {}, once() {}, on() {} }, local: null, stopWatch() {} };
-    },
+    }),
   };
   const cfg = { compute: { enabled: true, max_usd_per_hour: 1, providers: { home: { agent_id: 'gpu', ...jailSettings(docker, { device_index: card, ...more }) } } } };
   const s = await createWayScene(t, {

@@ -810,6 +810,18 @@ async function unlockKeystoreIfEncrypted() {
   keystore.unlock(pass, MASTER_KEY_PATH);
 }
 
+/** For a command whose input and output belong to another program, as with `ssh`: the passphrase is asked for at the terminal itself, where there is one. */
+async function unlockAtTerminal() {
+  if (!fs.existsSync(MASTER_KEY_PATH) || keystore.isUnlocked() || keystore.resolvePassphraseSync()) return;
+  let fd;
+  try { fd = fs.openSync('/dev/tty', 'r+'); } catch { return; } // then ensureKeystoreUnlockedIfEncrypted says what is missing
+  const tty = require('node:tty');
+  const [input, output] = [new tty.ReadStream(fd), new tty.WriteStream(fd)];
+  const pass = await keystore.promptHidden('🔐 Key pool is encrypted — unlock passphrase: ', { input, output });
+  input.destroy();
+  if (pass) keystore.unlock(pass, MASTER_KEY_PATH);
+}
+
 async function ensureKeystoreUnlockedIfEncrypted() {
   try {
     await unlockKeystoreIfEncrypted();
@@ -3846,7 +3858,11 @@ function readableParts(buyerAgentId, parts) {
 /** This sovagent as a buyer of sealed hires, over its folders and with the login of the command that runs. */
 function sealedBuyerOf(buyerAgentId, agent, say = () => {}, parts = buyerParts(buyerAgentId, agent)) {
   const { createBuyerCommands } = require('./sealed-hires/buyer-commands');
-  return { buyer: parts.buyer, commands: createBuyerCommands({ buyer: parts.buyer, agentId: buyerAgentId, say, warnings: accountWarnings() }) };
+  const ssh = {
+    ask: (jobId, folder) => [process.execPath, __filename, 'rental-access', buyerAgentId, jobId, '--out', folder, '--connect'],
+    shareIn: path.join(DISPATCHER_DIR, 'ssh'),
+  };
+  return { buyer: parts.buyer, commands: createBuyerCommands({ buyer: parts.buyer, agentId: buyerAgentId, say, warnings: accountWarnings(), ssh }) };
 }
 
 /**
@@ -4344,14 +4360,23 @@ program
   .option('--out <folder>', 'Where the files go. Without it: into this dispatcher\'s own folder. For a rental from before 3.2 it is the file for the private key, and has to be given')
   .option('--yes', 'For a rental from before 3.2: write the private key. Without it only the address is shown')
   .option('--json', 'One JSON object on stdout. Requires --yes. The key is not included.')
+  .addOption(new Option('--connect').hideHelp()) // for ssh itself, from the file `config`
   .action(buyerAction('RENTAL_ACCESS_FAILED', async (at, buyerAgentId, jobId, options) => {
     at.jobId = jobId;
+    if (options.connect) {
+      console.log = () => {}; // what goes out there is for ssh
+      await unlockAtTerminal();
+    }
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
     const say = (line) => { if (!options.json) console.log(line); };
     if (options.json && !options.yes) fail('JSON_REQUIRES_YES', '--json requires --yes.');
     if (!/^[0-9a-f-]{36}$/i.test(String(jobId || ''))) fail('RENTAL_JOB', 'Job id is not a uuid.');
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    if (sealed && options.connect) {
+      await sealed.commands.joinSsh(needKeys(sealed), options.out, { input: process.stdin, output: process.stdout });
+      process.exit(0);
+    }
     if (sealed) {
       const is = await sealed.commands.wayIn(needKeys(sealed), options.out ?? path.join(AGENTS_DIR, buyerAgentId, 'computers', jobId));
       if (options.json) emitBuyerJson({ ok: true, ...is });

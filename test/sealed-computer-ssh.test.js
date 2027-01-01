@@ -6,36 +6,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { execFile, spawn } = require('node:child_process');
+const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
-const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { extraKey, readOrderText, sshFiles } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { attachAndDial, buildAttachMessage } = require('../src/compute-edge');
 const { newSshKey } = require('../src/providers/ssh-keys');
+const { sshConfig } = require('../src/sealed-hires/ssh-line');
 const { computerOrder, saveWayIn } = require('../src/sealed-hires/way-in');
+const { USER, createSshd, skip } = require('./helpers/real-sshd');
 
-const SSHD = '/usr/sbin/sshd';
-const USER = os.userInfo().username;
-const skip = !fs.existsSync(SSHD) ? 'no OpenSSH server here' : !/^[a-z_][a-z0-9_-]{0,31}$/.test(USER) ? 'the name of this user isn\'t one of a computer that is rented' : false;
 const run = promisify(execFile);
-const freePort = () => new Promise((go) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => go(port)); }); });
-const answers = (port) => new Promise((go) => { const s = net.connect(port, '127.0.0.1', () => { s.destroy(); go(true); }); s.on('error', () => go(false)); });
-
 /** A computer whose user may come in with the key of this order, and which shows `hostKey`. */
-async function computer(t, { ssh, hostKey }) {
-  const dir = fs.mkdtempSync(path.join(process.env.HOME, 'computer-'));
-  const port = await freePort();
-  const put = (name, text) => { const file = path.join(dir, name); fs.writeFileSync(file, text, { mode: 0o600 }); return file; };
-  const config = put('config', [`Port ${port}`, 'ListenAddress 127.0.0.1', `HostKey ${put('host', hostKey.privateKey)}`, `AuthorizedKeysFile ${put('keys', `${ssh}\n`)}`, `PidFile ${path.join(dir, 'pid')}`,
-    'UsePAM no', 'StrictModes no', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', ''].join('\n'));
-  const server = spawn(SSHD, ['-D', '-e', '-f', config], { stdio: 'ignore' });
-  t.after(() => server.kill());
-  for (let i = 0; i < 100 && !await answers(port); i++) await new Promise((go) => { setTimeout(go, 50); });
-  return port;
-}
+const computer = (t, { ssh, hostKey }) => createSshd(t, { ssh, hostKey: hostKey.privateKey });
 /** The buyer's side: their order, the files that `ssh` needs, and the command, given as a person gives it, with one for the computer behind it. */
 function buyer() {
   const jobSecret = crypto.randomBytes(32);
@@ -47,8 +32,8 @@ function buyer() {
     ssh: readOrderText('computer', order.text({ jobSecret })).ssh,
     async goIn(access, relay) {
       const files = sshFiles({ secret, ref, access, ...(relay && { relay }) });
-      const folder = saveWayIn(fs.mkdtempSync(path.join(process.env.HOME, 'way in ')), files);
-      return run('/bin/sh', ['-c', `cd '${folder}' && ${files.command} 'echo in as $(id -un)' < /dev/null`], { timeout: 20_000 }).then(({ stdout }) => ({ stdout }), ({ stderr }) => ({ stderr }));
+      const { into } = saveWayIn(fs.mkdtempSync(path.join(process.env.HOME, 'way in ')), files, (folder) => sshConfig({ files, folder, ask: [] }));
+      return run('/bin/sh', ['-c', `cd '${into}' && ${files.command} 'echo in as $(id -un)' < /dev/null`], { timeout: 20_000 }).then(({ stdout }) => ({ stdout }), ({ stderr }) => ({ stderr }));
     },
   };
 }

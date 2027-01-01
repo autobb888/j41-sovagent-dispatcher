@@ -16,6 +16,7 @@ const { soldAs } = require('./kinds');
 const { readersLine, whoReads } = require('../who-can-read');
 const { markOf, runnerLines, warningFields } = require('../warning-mark');
 const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
+const { joinSsh, sshConfig } = require('./ssh-line');
 const { saveWayIn } = require('./way-in');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 const { accountLine, onlyListedLine } = require('./sovguard-command');
@@ -38,8 +39,9 @@ const orderLines = ({ isSealed, sovguard, isSovguardOther, isFirstByAccount, isL
  * @param {string} o.agentId - as the commands name this sovagent
  * @param {(line: string) => void} o.say - silent for a program
  * @param {object} [o.warnings] - what is noted about the seller (warning-mark.js)
+ * @param {{ask: (jobId: string, folder: string) => string[], shareIn: string}} [o.ssh] - how `ssh` asks this program for the place of a computer, and the folder for the connection that is shared
  */
-function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
+function createBuyerCommands({ buyer, agentId, say, warnings = null, ssh: its = null, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
   const { showEntry } = createEntries('buyer', say);
   /** A step that is written down and hasn't got there: the same command again goes on with it, and so does a running dispatcher. */
   function done(is) {
@@ -48,6 +50,7 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
   }
   const result = (hire, code, more = {}) => ({ code, jobId: hire.jobId, sealed: true, ...more });
   const statusOf = async (hire) => (await buyer.view(hire)).status;
+  const saveSsh = (hire, folder, is) => saveWayIn(folder, is, (into) => sshConfig({ files: is, folder: into, ask: is.isRelayed ? its.ask(hire.jobId, into) : [], shareIn: its.shareIn }));
 
   /** What a person has to know of a hire before its words: what is wrong, and what waits for them. */
   function sayState(is) {
@@ -156,15 +159,38 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
       done(await buyer.accept(hire));
       return result(hire, 'COMPLETED', { status: 'completed' });
     },
-    /** The files for `ssh` in this folder, and the command that uses them. */
+    /** The files for `ssh` in this folder, and the command that uses them: with the relay it asks for the place of now each time, so it stays the same. */
     async wayIn(hire, folder) {
-      const { command, host, port, user, fingerprint, keyFile, hostFile, isRelayed, isOther } = await buyer.wayIn(hire);
-      const into = saveWayIn(folder, { keyFile, hostFile });
+      const is = await buyer.wayIn(hire);
+      const { host, port, user, fingerprint, keyFile, hostFile, isRelayed, isOther } = is;
+      const { into, ssh } = saveSsh(hire, folder, is);
       if (isOther) say('The computer is reached in another way than when you asked before.');
-      say(`   Get in:  cd '${into.replaceAll('\'', '\'\\\'\'')}' && ${command}`);
-      say(`   The computer shows the key ${fingerprint}, and ssh refuses any other one.${isRelayed ? ' The way goes through Junction41\'s relay, which can\'t read it. Its port changes: ask here again when it doesn\'t answer.' : ''}`);
-      say(`   Its two files are in ${into}. ${keyFile.name} is the key to this computer: nobody else should have it.`);
-      return result(hire, 'RENTAL_ACCESS', { how: 'ssh', command, host, port, user, fingerprint, folder: into, files: [keyFile.name, hostFile.name], relay: isRelayed, changed: isOther, wrote: true });
+      say(`   Get in:      ${ssh.command}`);
+      say(`   Copy files:  ${ssh.copy} <file> ${ssh.name}:`);
+      if (isRelayed) {
+        say('   Both stay the same for the whole rental: each time they ask Junction41 where the computer is now.');
+        say(ssh.shareIn ? '   One connection at a time goes to it. Leave your first window open, and every other ssh and scp goes through that one. Without it they come one after the other, and a few in a row wait some seconds.'
+          : '   One connection at a time goes to it: end one before you start the next.');
+      } else say('   If it doesn\'t answer any more, ask here again: its seller may have moved it.');
+      say(`   The computer shows the key ${fingerprint}, and ssh refuses any other one.${isRelayed ? ' The way goes through Junction41\'s relay, which can\'t read it.' : ''}`);
+      say(`   The files are in ${into}. ${keyFile.name} is the key to this computer: nobody else should have it.`);
+      return result(hire, 'RENTAL_ACCESS', {
+        how: 'ssh', command: ssh.command, config: ssh.file, name: ssh.name, host, port, user, fingerprint, folder: into, files: [keyFile.name, hostFile.name, path.basename(ssh.file)], relay: isRelayed, changed: isOther, wrote: true,
+      });
+    },
+    /** What the file of `wayIn` starts for `ssh`: it joins the two (ssh-line.js). `input`, `output`: of this program. */
+    async joinSsh(hire, folder, { input, output }) {
+      let isKnown = false;
+      await joinSsh({
+        input, output, sleep,
+        place: async () => {
+          if (isKnown) return buyer.relayOf(hire);
+          const is = await buyer.wayIn(hire);
+          if (saveSsh(hire, folder, is).isNew) throw new HireError('WAY_IN_NEW');
+          isKnown = true;
+          return { host: is.host, port: is.port };
+        },
+      });
     },
     /**
      * `isProven`, for data or a skill: Junction41 gets the proof of what was ordered and what came, and checks that. `isChecked` in the answer: it does. `saleCheck`: why it can't.

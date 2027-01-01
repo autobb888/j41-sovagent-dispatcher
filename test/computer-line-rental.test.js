@@ -108,14 +108,33 @@ test('a payment that is held back ends it at once, and it is there again once th
   assert.equal(await s.relay.come('exit\n'), IN);
 });
 
-test('after the end of its time, and after the end of the hire, nobody makes a line again', async (t) => {
+const lineMadeBy = {
+  'the hire\'s start': async () => {},
+  'the next start of the program': (s) => s.restart(),
+  'a later poll': async (s) => {
+    s.relay.isUp = false;
+    await s.restart();
+    s.relay.isUp = true;
+    await s.poll();
+  },
+  'the end of a pause': async (s) => {
+    await rental.holdRentalForPayment(s.state, s.job.id);
+    await rental.releaseRentalPaymentHold(s.state, s.job.id, { client: s.client, signMessage: async () => 'sig' });
+  },
+};
+for (const [name, make] of Object.entries(lineMadeBy)) test(`once its time is over nobody makes a line again that came with ${name}`, async (t) => {
+  const s = await rented(t);
+  await make(s);
+  await s.relay.isThere();
+  s.lease().expiresAt = Date.now() - 1;
+  await s.staysCut();
+});
+
+test('a line that breaks while a pause is just beginning isn\'t made again, nor one after the end of the hire', async (t) => {
   const s = await rented(t);
   await s.relay.isThere();
-  const lease = s.lease();
-  const until1 = lease.expiresAt;
-  lease.expiresAt = Date.now() - 1;
+  s.active().paymentHoldAt = Date.now();
   await s.staysCut();
-  lease.expiresAt = until1;
 
   const other = await rented(t);
   await other.relay.isThere();

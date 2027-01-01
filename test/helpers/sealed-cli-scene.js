@@ -192,14 +192,19 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
   const url = `http://127.0.0.1:${server.address().port}`;
   x.url = url;
 
+  /** What the commands run with. */
+  x.env = (more) => {
+    const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
+    return {
+      ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', J41_KEYS_PASSPHRASE: PASS, J41_ACCEPT_WAIT_MS: '1', J41_BUYER_INBOX_TIMEOUT_MS: '0', J41_REFUND_COOLDOWN_MS: '0',
+      SEALED_HIRES: isOn ? 'on' : 'off', NODE_OPTIONS: `--require ${ON} ${x.ours ? `--require ${OURS} ` : ''}--require ${KILL}`, ...(x.ours && { SOVGUARD_OURS: JSON.stringify(x.ours.known) }), KILL_AT: '', KILL_FILES: '', ...more,
+    };
+  };
+
   /** One command. `kill`: as KILL_AT of fixtures/buyer-kill.js says; `files`: which files it counts. `typed`: a person sits there and types this; a list has an answer for each question, typed once it is asked. */
   x.run = (args, { env = {}, typed = null, input = null, kill = '', files = '' } = {}) => new Promise((resolve) => {
-    const { NODE_ENV: _testEnv, ...parent } = process.env; // NODE_ENV=test makes cli.js a module that runs nothing
     const child = spawn(process.execPath, [CLI, ...args, ...(typed !== null ? [] : ASKS_NOTHING.includes(args[0]) ? ['--json'] : ['--json', '--yes'])], {
-      env: {
-        ...parent, HOME: home, J41_API_URL: url, J41_CHAIN_RPC_URL: `${url}/chain`, J41_PLATFORM_SIGNER: '', J41_ALLOW_INSECURE: '1', J41_KEYS_PASSPHRASE: PASS, J41_ACCEPT_WAIT_MS: '1', J41_BUYER_INBOX_TIMEOUT_MS: '0', J41_REFUND_COOLDOWN_MS: '0',
-        SEALED_HIRES: isOn ? 'on' : 'off', NODE_OPTIONS: `--require ${ON} ${x.ours ? `--require ${OURS} ` : ''}--require ${KILL}`, ...(x.ours && { SOVGUARD_OURS: JSON.stringify(x.ours.known) }), KILL_AT: kill, KILL_FILES: files, ...env,
-      },
+      env: x.env({ KILL_AT: kill, KILL_FILES: files, ...env }),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     const answers = Array.isArray(typed) ? [...typed] : null;

@@ -263,6 +263,8 @@ A purchase with `"kind": "compute"` rents a computer for the time of its listing
 
 - **What opens it stands only in `files`.** Show an AI the rest, and not these. Save them so that only your user can read them (`chmod 600`), or `ssh` refuses the key.
 - **A computer:** start `command` in the folder with the two files. One of them names the key that this computer has, and `ssh` refuses any other: then somebody is between you and it, so don't go on.
+  Through Junction41's relay the port is another one after each connection, so ask for the way in before each, and one connection at a time goes through. More of them share it with `ssh`'s own `-o ControlMaster=auto -o ControlPath=<file>`.
+  Or let the owner's `j41-dispatcher rental-access <buyer-id> <job-id>` write a file for `ssh` that does both by itself.
 - **A model:** it answers like the API of OpenAI, at `baseUrl`, with the key as `Authorization: Bearer …`. Put the fields of `send` into the body of every call, beside `model`. Give each call a name of its own in the header `Idempotency-Key`:
   if its answer gets lost, the same call with the same name gets it again within ten minutes and costs nothing more. The calls go straight to the seller, who can read them. Junction41 doesn't get them.
 - While the seller's program can't be reached, or hasn't sent the way in yet, the answer is `wrong_state` with a `cause` (`WAY_IN_NONE`, `WAY_IN_AWAY`) and `retryAfter`.

@@ -10,6 +10,7 @@
  *   state(hire, job)              how it stands: accepted, delivered, asked, disputed, lost (buyer-read.js)
  *   delivery, dispute, catchUp    one of these, with its words
  *   wayIn(hire)                   how a rented computer is reached now
+ *   relayOf(hire)                 only where the relay lets its buyer in now
  *   say, sendFiles, note          (buyer-steps.js)
  *   sendBack, accept, end, dispute…, withdraw, acceptRework, cancel, askMore, agree
  *   withoutKeys                   what is left where the hire's keys are gone
@@ -101,7 +102,7 @@ function createBuyer(o) {
     ...does,
     openDispute: open,
     /** How a rented computer is reached now, with the files for `ssh` (way-in.js). */
-    wayIn: createWayIn({ orders, reading, client }),
+    ...createWayIn({ orders, reading, client }),
     paying,
     sovguard: o.sovguard,
     /** The extension that was asked for with this number of the caller's, or null. */
