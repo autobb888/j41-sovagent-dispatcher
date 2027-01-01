@@ -81,6 +81,7 @@ function saveAccessGrant(agentsDir, buyerId, seller, payload) {
     models: payload.models || [],
     savedAt: new Date().toISOString(),
   };
+  if (payload.askedBy) rec.askedBy = String(payload.askedBy);
   if (payload.sessionId) rec.sessionId = String(payload.sessionId);
   const tmp = `${p}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(rec, null, 2), { mode: 0o600 });
@@ -101,6 +102,12 @@ function loadAccessGrant(agentsDir, buyerId, seller, now = Date.now()) {
   }
   return rec;
 }
+
+/**
+ * Was this key asked for as `iAddress`, the VerusID that the buyer's hires name? The ones from before were asked for as the address that signs, and a
+ * seller's program doesn't let a hire be used with such a key.
+ */
+const isAskedAs = (grant, iAddress) => !iAddress || grant.askedBy === iAddress;
 
 function persistGrantSession(agentsDir, buyerId, seller, sessionId) {
   if (!sessionId) return loadAccessGrant(agentsDir, buyerId, seller);
@@ -356,6 +363,7 @@ module.exports = {
   grantPath,
   saveAccessGrant,
   loadAccessGrant,
+  isAskedAs,
   persistGrantSession,
   redactApiKey,
   listingPublicUrlHint,

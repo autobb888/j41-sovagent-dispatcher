@@ -51,7 +51,7 @@ const WRITES = {
   decline: { note: JOB }, dispute: { reason: JOB }, 'send-back': { reason: JOB }, 'end-session': { reason: JOB }, extend: { reason: JOB }, 'respond-dispute': { message: JOB }, 'hosted answer': { message: JOB },
   'job-chat': { message: JOB, file: JOB, reviewMessage: 'review' },
   review: { rating: 'review', message: 'review', privateNote: 'private-note' }, 'review-session': 'review', complete: { message: 'review' }, inspect: { message: 'review' }, 'data-open': { message: 'review' },
-  chat: { message: 'model', reviewMessage: 'review' }, browse: { query: 'model' }, query: { q: 'model', where: 'model' }, // to an address of the seller's own, as a model's
+  chat: { message: JOB, reviewMessage: 'review' }, browse: { query: 'model' }, query: { q: 'model', where: 'model' }, // to an address of the seller's own, as a model's calls
   'post-bounty': 'bounty', 'apply-bounty': 'application', 'wanted post': 'wanted', 'wanted report': 'report',
   register: CHAIN, finalize: CHAIN, setup: CHAIN, 'update-profile': CHAIN, 'api-setup': CHAIN, 'data-setup': CHAIN, 'rental-setup': CHAIN,
   'datasets publish': CHAIN, 'skill publish': CHAIN, 'offer set': CHAIN, 'packs add': CHAIN, 'account page': CHAIN, 'account sovguard': CHAIN, 'warnings answer': 'public-words',

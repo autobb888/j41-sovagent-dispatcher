@@ -3875,11 +3875,11 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say, partsOf 
   const bought = hire ? require('./sealed-hires/kinds').soldAs(hire) : undefined; // 'data', 'skill', or work
   return { ...made, hire, job, why, jobId, sovguard, bought };
 }
-/** Who can read what the buyer's `command` sends about this hire, before a yes and before it goes. With a sealed hire whose keys aren't here no words go. */
+/** Who can read what the buyer's `command` sends about this hire, before a yes and before it goes. With a sealed hire whose keys aren't here no words go, except to a model. */
 async function sayHireReaders(command, options, { sealed = null, job = sealed?.job ?? null, say }) {
-  if (options.json || !sendsToHire(command, options) || (sealed && !sealed.hire)) return;
-  const its = sealed ? job ?? await sealed.buyer.view(sealed.hire).catch(() => null) : job;
-  sayWhoReads(command, options, { say, of: sealed ? { kind: sealed.bought, isSealed: true, sovguard: sealed.sovguard, runBy: its?.runBy } : ofJob(its) });
+  if (options.json || !sendsToHire(command, options) || (sealed && !sealed.hire && command !== 'chat')) return;
+  const its = job ?? (sealed?.hire ? await sealed.buyer.view(sealed.hire).catch(() => null) : null);
+  sayWhoReads(command, options, { say, of: sealed ? { kind: sealed.bought ?? its?.serviceType, isSealed: true, sovguard: sealed.sovguard, runBy: its?.runBy } : ofJob(its) });
   if (sealed && !its) say('Junction41 doesn\'t answer now, so it isn\'t known whether somebody runs the seller for its owner. Whoever does can read everything in this hire.');
 }
 /**
@@ -5583,28 +5583,41 @@ async function modelsOfSeller(agent, seller) {
   } catch { /* what is there counts */ }
   return { listing, services, sellerKind };
 }
-/** Asks the seller for a new key for the calls of their models, and keeps it. */
+/** Asks the seller for a new key for the calls of their models, and keeps it in the place of the one that is here. */
 async function newModelKey({ buyerAgentId, keys, agent, seller, sold: { services, sellerKind }, fail, say }) {
-  const { requestAndOpenAccess, saveAccessGrant } = require('./buyer-access');
+  const { loadAccessGrant, requestAndOpenAccess, saveAccessGrant } = require('./buyer-access');
   const { createKeyCheckState } = require('./access-contract-keycheck');
   const opened = await requestAndOpenAccess({
     agent, keys, key: keys.key, seller, network: J41_NETWORK, apiUrl: J41_API_URL, signer: (cfg.platform && cfg.platform.signer) || process.env.J41_PLATFORM_SIGNER,
     sdk: require('@junction41/sovagent-sdk/dist/index.js'), services, sellerKind, keyState: createKeyCheckState(path.join(AGENTS_DIR, buyerAgentId)),
   });
   if (!opened.ok) fail(opened.code, opened.message, { testnetSigner: opened.testnetSigner || null });
-  const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, opened.payload);
+  const { sessionId } = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller) ?? {}; // what was said with the one before can still be reviewed
+  const grant = saveAccessGrant(AGENTS_DIR, buyerAgentId, seller, { ...opened.payload, askedBy: keys.iAddress, sessionId });
   if (opened.signerDefaulted && opened.signerMessage) say(`   ${opened.signerMessage}`);
   return { grant, opened };
 }
-/** The key for the calls of this seller's models: the one that is kept here as long as it holds, else a new one. `before` hears what Junction41 shows of the seller. */
-async function modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say = () => {}, before = () => {} }) {
-  const kept = require('./buyer-access').loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
+/**
+ * The key for the calls of this seller's models: the one that is kept here as long as it holds, else a new one. One from before, that wasn't asked for as
+ * the VerusID which a hire names, or one that the seller's door doesn't know the buyer of (`isUnknown`), is changed for a new one. Where none can be had,
+ * the kept one is used as until now. `hasAsked`: the seller was asked this time, so nobody asks twice. `before` hears what Junction41 shows of the seller.
+ */
+async function modelKeyOf({ buyerAgentId, keys, agent, seller, fail, isUnknown = false, say = () => {}, before = () => {} }) {
+  const { isAskedAs, loadAccessGrant } = require('./buyer-access');
+  const kept = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
   const sold = await modelsOfSeller(agent, seller);
   before(sold.listing);
-  if (kept) return { grant: kept, listing: sold.listing };
-  const gate = require('./hire.js').assertAccessAllowed(sold);
-  if (!gate.ok) fail(gate.code, gate.message);
-  return { grant: (await newModelKey({ buyerAgentId, keys, agent, seller, sold, fail, say })).grant, listing: sold.listing };
+  if (kept && !isUnknown && isAskedAs(kept, keys.iAddress)) return { grant: kept, listing: sold.listing, hasAsked: false };
+  const no = kept ? (code, message) => { throw Object.assign(new Error(message), { code }); } : fail;
+  try {
+    const gate = require('./hire.js').assertAccessAllowed(sold);
+    if (!gate.ok) no(gate.code, gate.message);
+    return { grant: (await newModelKey({ buyerAgentId, keys, agent, seller, sold, fail: no, say })).grant, listing: sold.listing, hasAsked: true };
+  } catch (e) {
+    if (!kept) throw e;
+    say(`The key for the calls is one from before, and the seller gave no new one now: ${untrusted(e.message, 300)}`);
+    return { grant: kept, listing: sold.listing, hasAsked: true };
+  }
 }
 
 program
@@ -5622,12 +5635,12 @@ program
     const { assertAccessAllowed } = require('./hire.js');
     const gate = assertAccessAllowed(sold);
     if (!gate.ok) fail(gate.code, gate.message);
-    const { loadAccessGrant, refreshGrantFromListing, redactApiKey } = require('./buyer-access');
+    const { isAskedAs, loadAccessGrant, refreshGrantFromListing, redactApiKey } = require('./buyer-access');
     // Stale NVIDIA /v1 grants: rewrite from listing public URL after /j41/health
     // service===dispatcher. Skip requestApiAccess when that refresh succeeds so
     // `access` does not burn another nonce (NONCE_REPLAY) just to fix endpointUrl.
     const existingGrant = loadAccessGrant(AGENTS_DIR, buyerAgentId, seller);
-    if (existingGrant) {
+    if (existingGrant && isAskedAs(existingGrant, keys.iAddress)) {
       const refreshed = await refreshGrantFromListing({
         grant: existingGrant,
         listing,
@@ -5690,12 +5703,14 @@ program
     const say = (line) => { if (!options.json) console.log(line); };
     const { keys, agent } = await loadBuyerSession(buyerAgentId, options);
     const { persistGrantSession, chatCompletions } = require('./buyer-access');
-    const { grant, listing } = await modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say, before: (its) => { if (markOf(its?.warning)) say(`The seller: ${markOf(its.warning)}`); } });
+    const key = await modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say, before: (its) => { if (markOf(its?.warning)) say(`The seller: ${markOf(its.warning)}`); } });
     const sealed = await sealedBuy(buyerAgentId, agent, options.job, { say });
     if (!sealed && options.requestId !== undefined) fail('NOT_SEALED', '--request-id is for a sealed hire. This one is from before, and its seller would count the message once more. Nothing was sent.');
-    sayWhoReads('chat', { message: options.message }, { say });
-    const chat = await chatCompletions({
-      callId: sealed ? options.requestId ?? crypto.randomUUID() : null,
+    const job = sealed ? sealed.job ?? await agent.client.getJob(options.job).catch(() => null) : { serviceType: 'api-endpoint' };
+    await sayHireReaders('chat', { json: options.json, message: options.message }, { sealed, job, say }); // a review is asked for apart
+    const callId = sealed ? options.requestId ?? crypto.randomUUID() : null;
+    const ask = ({ grant, listing }) => chatCompletions({
+      callId,
       client: agent.client,
       grant,
       message: options.message,
@@ -5706,6 +5721,8 @@ program
       buyerId: buyerAgentId,
       seller,
     });
+    let chat = await ask(key);
+    if (chat.code === 'SESSION_BUYER_UNRESOLVED' && !key.hasAsked) chat = await ask(await modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say, isUnknown: true })); // such a call isn't counted
     if (!chat.ok) {
       fail(chat.code, chat.message, {
         jobId: chat.jobId || options.job,
@@ -5746,7 +5763,7 @@ program
       console.log(JSON.stringify({
         ok: !review || !!review.ok || !!review.skipped,
         seller,
-        ...warningFields(listing?.warning),
+        ...warningFields(key.listing?.warning),
         model: chat.model,
         body,
         sessionId,
@@ -9422,9 +9439,11 @@ program
               // inside the hook burned nonces when verify later failed. Record
               // only after verified === true (same gate as the v2 path).
               const { checkNonceAfterVerify, hasSeenNonce } = require('./nonce-cache.js');
-              const verified = await verifyAccessRequest(accessRequest, client, J41_NETWORK, {
+              const asks = require('./access-invite').asksKeys(client);
+              const verified = await verifyAccessRequest(accessRequest, asks, J41_NETWORK, {
                 isReplay: (nonce) => hasSeenNonce(String(nonce)),
               });
+              if (!verified && asks.isUnread) throw codedError('ACCESS_CHECK_LATER', 'It can\'t be checked just now who asks. Ask again in a minute.');
               if (!verified) throw new Error('Buyer signature verification failed, stale, or replayed (v1)');
               console.log(`[Discovery] Buyer signature verified (v1): ${whoAsks()}`);
 
@@ -9438,15 +9457,7 @@ program
             await require('./access-invite').checkInvited({ client, agentInfo: sellerAgent, agentCfg: loadAgentConfig(sellerAgent.id), network: J41_NETWORK, buyer: accessRequest.buyerVerusId })
               .catch((e) => { console.log(`[INVITE] ${sellerAgent.id}: no key for ${untrusted(accessRequest.buyerVerusId, 60)} (${e.code}). To let somebody in: j41-dispatcher allowlist ${sellerAgent.id} add <VerusID>`); throw e; });
 
-            // Mint the key against the i-address when keys resolve.
-            // Keys 502: mint the claimed id, do not create an empty R bucket.
-            let mintBuyerId = accessRequest.buyerVerusId;
-            try {
-              const idKeys = await client.getIdentityKeys(accessRequest.buyerVerusId);
-              const iAddr = idKeys && (idKeys.iaddress || idKeys.iAddress);
-              if (iAddr) mintBuyerId = iAddr;
-            } catch { /* keep claimed id */ }
-            const keyRecord = mintApiKey(sellerAgent.id, mintBuyerId);
+            const keyRecord = mintApiKey(sellerAgent.id, accessRequest.buyerVerusId);
 
             // Build encrypted envelope
             const payload = {
@@ -9462,7 +9473,7 @@ program
               require('./api-key-manager').revokeApiKey(sellerAgent.id, keyRecord.key); // nobody ever gets this one
               throw e;
             });
-            logMarked(state, mintBuyerId, (warning) => `[Discovery] Minted key for ${withMark(untrusted(accessRequest.buyerVerusId, 60), warning)} → ${sellerAgent.id}`);
+            logMarked(state, keyRecord.buyerVerusId, (warning) => `[Discovery] Minted key for ${withMark(untrusted(accessRequest.buyerVerusId, 60), warning)} → ${sellerAgent.id}`);
             return envelope;
           },
           onApiAccessRevoke: async ({ sellerVerusId, buyerVerusId, apiKey }) => {

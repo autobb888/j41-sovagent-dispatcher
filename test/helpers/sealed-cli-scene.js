@@ -124,9 +124,13 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
     }
     if (at.startsWith('GET /v1/tx/status/')) return x.network.has(at.split('/').pop()) ? { data: { txid: at.split('/').pop(), confirmations: 1 } } : { status: 404, code: 'TX_NOT_FOUND' };
     const [, kind, who, what] = /^GET \/v1\/(agents|identity)\/([^/]+)\/(payment-address|keys)$/.exec(at) || [];
+    if (what === 'keys' && who.startsWith('R')) return { status: 404, code: 'NOT_FOUND' }; // it has the keys of a VerusID, and none of an address
+    if (at === `POST /v1/proxy/access/${SELLER}` && s.givesKey) return s.givesKey(JSON.parse(raw)).then((data) => ({ data }));
     if (kind) return { data: what === 'keys' ? { iaddress: who, primaryAddresses: [addressOf(who)], minimumSignatures: 1, cachedAt: new Date().toISOString() } : { address: SELLER, iAddress: SELLER } };
     if (/^GET \/v1\/agents\/[^/]+$/.test(at)) return { data: { id: SELLER, name: 'shop', qualifiedName: 'shop.agentplatform@', kind: x.sellerKind ?? 'agent', status: x.listing?.sellerPicks ? 'invite' : 'active', reads: s.j41.programs.has(SELLER) ? s.j41.programs.get(SELLER) : READS } };
-    if (at === 'GET /v1/services/svc-1') return { data: { id: 'svc-1', verusId: SELLER, name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...x.listing } };
+    const service = { id: 'svc-1', verusId: SELLER, name: LISTING.name, serviceType: 'agent', price: 1, currency: 'VRSCTEST', ...x.listing };
+    if (at === 'GET /v1/services/svc-1') return { data: service };
+    if (at === `GET /v1/services/agent/${SELLER}`) return { body: { data: [service], meta: { total: 1, hasMore: false } } };
     if (at === 'GET /v1/jobs/message/request') {
       const p = url.searchParams;
       return { data: { message: buildJobRequestMessage({ sellerVerusId: p.get('sellerVerusId'), description: p.get('description'), amount: p.get('amount'), currency: p.get('currency'), timestamp: Number(p.get('timestamp')), sovguardEnabled: p.get('sovguardEnabled') !== 'false' }) } };
@@ -169,7 +173,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
       const send = (status, body, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
       if (at === 'POST /chain') return void chain(JSON.parse(raw), send);
       x.hits.push(at);
-      const is = await x.front?.({ at, url, raw, req }) ?? plain(at, url, raw, req);
+      const is = await x.front?.({ at, url, raw, req }) ?? await plain(at, url, raw, req);
       if (is === 'cut') return void res.destroy();
       if (is) return void send(is.status ?? 200, is.code ? { error: { code: is.code, message: is.code } } : is.body ?? { data: is.data }, is.headers);
       const answer = await fetch(`${s.j41.url}${req.url}`, {

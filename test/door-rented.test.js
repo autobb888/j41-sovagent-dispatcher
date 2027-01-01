@@ -8,8 +8,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { mintApiKey } = require('../src/api-key-manager');
-const { saveAccessGrant } = require('../src/buyer-access');
 const { purchaseOf } = require('../src/door/routes');
 const { createDoorScene } = require('./helpers/door-scene');
 const { createComputerScene } = require('./helpers/sealed-computer-scene');
@@ -72,7 +70,6 @@ test('a computer: what it costs and who can read it, then ordered and paid. Its 
 
 test('a model: paid in advance with as much as the program says, and called at its seller\'s address with a key that stands in its file alone', async (t) => {
   const x = await open(t, createModelScene, 'model');
-  saveAccessGrant(path.join(x.dir, 'agents'), 'one', SELLER, { apiKey: mintApiKey(x.s.id, BUYER).key, endpointUrl: `http://localhost:${x.s.port}/j41/proxy/v1`, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), models: ['small'] });
   const made = await x.does('POST /v1/harness/purchases', x.wish('a', { amount: '1.5', text: 'For my shop.' }));
   assert.deepEqual([made.price, made.sealed], ['1.50000000', true], JSON.stringify(made));
   const p = await x.goesTo(made.id, 'delivered');
@@ -83,6 +80,7 @@ test('a model: paid in advance with as much as the program says, and called at i
   const { how, baseUrl, models, send, files } = is.data;
   assert.deepEqual([how, models, send], ['api', ['small'], { j41JobId: p.jobId }]);
   const key = files[0].text;
+  assert.deepEqual(x.s.asked, [BUYER], 'asked for as the VerusID that the hire names');
   assert.ok(!JSON.stringify({ ...is.data, files: null }).includes(key) && !kept(x).includes(key) && !x.log.includes(key));
   const answer = await fetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'small', ...send, messages: [{ role: 'user', content: 'Hello' }] }) });
   assert.equal(answer.status, 200, await answer.text());
@@ -93,6 +91,7 @@ test('a model: paid in advance with as much as the program says, and called at i
   assert.deepEqual([(await access(x, p.id)).code, (await access(x, p.id)).body.cause], ['wrong_state', 'paused'], 'nobody is let in there now');
   job.status = 'in_progress';
   for (const file of fs.readdirSync(path.join(x.dir, 'agents', 'one'), { recursive: true, withFileTypes: true })) if (file.isFile() && fs.readFileSync(path.join(file.parentPath, file.name), 'utf8').includes(key)) fs.rmSync(path.join(file.parentPath, file.name));
+  x.s.givesKey = null;
   const none = await access(x, p.id); // the key is gone, and its seller gives no other now
   assert.deepEqual([none.status, none.code, none.body.retryAfter], [409, 'wrong_state', 30], JSON.stringify(none.body));
   assert.match(none.body.error, /^The seller's program doesn't let anybody in just now: /);

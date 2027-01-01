@@ -60,7 +60,7 @@ below which parent a new name stands, and the program shows the name whole befor
   it is on the right computer, and refuses any other. A computer that lets people in by a password only isn't offered any more, and its seller reads what to change.
 - **`rental-access <buyer> <job-id>` gives the way in:** the command for `ssh`, and its two files, in a folder that only you can open. Ask again where it doesn't answer: through Junction41's relay its port changes.
 - **The calls of a model go straight to its seller,** and not by an address of Junction41. `access` and `chat` ask the seller's program for the key. What a hire has paid for and what it has used is right again after a restart, and an answer that got lost
-  is given once more without being counted twice. `complete` ends such a hire.
+  is given once more without being counted twice. `complete` ends such a hire. A key that you have from before is changed for a new one by itself the next time you use it.
 - **`hire` needs no `--amount` for them:** a computer costs the price of its time, and a model at least what the listing asks. `extend` buys more time from the first minute of a computer on. `accept` and `complete` end a computer at once, and say so first.
 - **As a seller you read for each listing whether somebody can order it now,** at `start` and whenever it changes, and if not what to do: the computer isn't set up with a key, the model doesn't answer, or nobody reaches it. While that is so Junction41 sends
   no such order, so nobody pays for what you can't give.
