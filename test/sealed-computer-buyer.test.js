@@ -64,6 +64,9 @@ test('through Junction41\'s relay the port is the one of now, and a computer tha
   assert.equal((await x.s.told(hired)).length, 2);
   const first = (await x.run(['rental-access', 'one', hired.job.id])).out;
   assert.deepEqual([first.host, first.port, first.relay, first.changed], ['edge.example.com', 40100, true, true], JSON.stringify(first));
+  const options = fs.readFileSync(first.config, 'utf8').split('\n').filter((line) => line.startsWith('  ')).map((line) => line.trim().split(' ')[0]);
+  assert.deepEqual(options, [...new Set(options)], 'nothing stands there twice, also not what the command of the SDK says itself');
+  assert.ok(options.includes('ServerAliveInterval'));
   port = 40101;
   assert.deepEqual((({ port: p, changed }) => [p, changed])((await x.run(['rental-access', 'one', hired.job.id])).out), [40101, false], 'another port is the same computer');
   const { stdout } = await x.run(['rental-access', 'one', hired.job.id], { typed: '' });
@@ -72,6 +75,10 @@ test('through Junction41\'s relay the port is the one of now, and a computer tha
   port = null;
   const away = (await x.run(['rental-access', 'one', hired.job.id])).out;
   assert.deepEqual([away.code, away.retryable], ['WAY_IN_AWAY', true]);
+  const gone = 'The seller\'s program isn\'t connected: for 6 minutes it has opened no way to this computer. Write to the seller in the chat.';
+  x.front = ({ at }) => (at.endsWith('/compute-edge/attach') ? { status: 409, code: 'COMPUTE_EDGE_SELLER_AWAY', message: gone } : undefined);
+  const long = await x.run(['rental-access', 'one', hired.job.id]);
+  assert.deepEqual([long.status, long.out.code, long.out.message], [1, 'RENTAL_ACCESS_FAILED', gone], 'what Junction41 says of it, as it is');
 });
 
 test('more time is asked for and paid while the computer runs, which Junction41 calls delivered: its end moves', async (t) => {

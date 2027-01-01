@@ -8,7 +8,7 @@
  * Without it the commands go by the SDK as it is shipped.
  * `x.lists(services)`: the listings in the buyer's own content map, as the node and Junction41 show them. `x.says(word)`: the word of their account about SovGuard.
  * `x.names`: what the node calls an identity that isn't one of the two.
- * `x.sellsAtOnce`: the seller has taken an order, or agreed to more, before its buyer hears that it arrived. `x.front(req)` may answer a request before anybody else does, or change the answer: { status, data } / { status, code }.
+ * `x.sellsAtOnce`: the seller has taken an order, or agreed to more, before its buyer hears that it arrived. `x.front(req)` may answer a request before anybody else does, or change the answer: { status, data } / { status, code, message }.
  */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -171,7 +171,7 @@ async function createCliScene(t, { isOn = true, sellerIsOn = true, toml = '', wo
       x.hits.push(at);
       const is = await x.front?.({ at, url, raw, req }) ?? plain(at, url, raw, req);
       if (is === 'cut') return void res.destroy();
-      if (is) return void send(is.status ?? 200, is.code ? { error: { code: is.code, message: is.code } } : is.body ?? { data: is.data }, is.headers);
+      if (is) return void send(is.status ?? 200, is.code ? { error: { code: is.code, message: is.message ?? is.code } } : is.body ?? { data: is.data }, is.headers);
       const answer = await fetch(`${s.j41.url}${req.url}`, {
         method: req.method, headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'connection', 'content-length', 'transfer-encoding'].includes(k))), ...(bytes.length ? { body: bytes } : {}),
       }).catch(() => null);

@@ -138,7 +138,7 @@ const SENTENCES = {
   WAY_IN_NONE: 'The computer isn\'t there yet. Its seller starts it once the hire is paid, and that can take some minutes. Ask again',
   WAY_IN_AWAY: 'The computer is reached through Junction41\'s relay, and the seller\'s program isn\'t connected to that now. Ask again in a minute',
   WAY_IN_OVER: 'This hire is over, and the computer went with it',
-  WAY_IN_TAKEN: 'One connection at a time goes through Junction41\'s relay to this computer, and there is one now. If it is yours, leave its window open and start the next ssh or scp with the same file: they share it. If it has just ended, try again in a few seconds',
+  WAY_IN_TAKEN: 'One connection at a time goes through Junction41\'s relay to this computer, and there is one now. If it is yours, leave its window open and start the next ssh or scp with the same file: they share it. If it has just ended, try again in a few seconds, and if its line broke, in a minute',
   WAY_IN_SILENT: 'Nothing comes back from the computer. Its seller\'s connection may have broken just now. Try again in a minute, and ask the seller if it stays so: j41-dispatcher job-chat <sovagent> <job-id> --message <text>',
   WAY_IN_NEW: 'The way into this computer is another one than your files for ssh say, as when its seller has given you another computer. The files are written anew: give the same command again',
   WAY_IN_FOLDER: 'ssh can\'t work with a folder that has a quotation mark, a backslash or ${ in its name. Say another one with --out',

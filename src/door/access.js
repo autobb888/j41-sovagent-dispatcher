@@ -13,8 +13,8 @@ const AGAIN_MS = 30_000;
 const sentWith = (jobId) => ({ j41JobId: jobId });
 
 const notYet = (message, cause, laterMs) => callError('wrong_state', message, { cause, ...(laterMs && { retryAfter: Math.ceil(laterMs / 1000) }) });
-/** The seller hasn't sent the way in yet, or their program isn't at the relay now. */
-const WAITS = ['WAY_IN_NONE', 'WAY_IN_AWAY'];
+/** The seller hasn't sent the way in yet, or their program isn't at the relay now. The last one is Junction41's own word, once it has been away for some minutes. */
+const WAITS = ['WAY_IN_NONE', 'WAY_IN_AWAY', 'COMPUTE_EDGE_SELLER_AWAY'];
 
 /**
  * @param {object} o
@@ -25,7 +25,7 @@ const WAITS = ['WAY_IN_NONE', 'WAY_IN_AWAY'];
 async function accessOf({ tools, buyer, hire, me, job }) {
   if (hire.kind === 'computer') {
     const { command, host, port, user, fingerprint, keyFile, hostFile } = await buyer.wayIn(hire)
-      .catch((e) => { throw WAITS.includes(e.code) ? notYet(e.message, e.code, e.laterMs) : e; });
+      .catch((e) => { throw WAITS.includes(e.code) ? notYet(e.message, e.code, e.laterMs ?? AGAIN_MS) : e; });
     return { how: 'ssh', command, host, port, user, fingerprint, files: [keyFile, hostFile].map(({ name, text }) => ({ name, text })) };
   }
   if (hire.kind !== 'model') throw notYet('Nothing is rented in this purchase', 'WAY_IN_KIND');

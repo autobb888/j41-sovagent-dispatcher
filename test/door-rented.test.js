@@ -12,6 +12,7 @@ const { mintApiKey } = require('../src/api-key-manager');
 const { saveAccessGrant } = require('../src/buyer-access');
 const { purchaseOf } = require('../src/door/routes');
 const { createDoorScene } = require('./helpers/door-scene');
+const { accessOf } = require('../src/door/access');
 const { createComputerScene } = require('./helpers/sealed-computer-scene');
 const { createModelScene } = require('./helpers/sealed-model-scene');
 const { createWayCli, BUYER, SELLER } = require('./helpers/sealed-way-cli');
@@ -35,6 +36,11 @@ test('a program sees what it can buy here, and which words of the way in its sel
   assert.deepEqual(about.kinds, ['agent', 'data', 'skill', 'compute', 'model']);
   assert.ok(about.sellersWords.access.includes('models'));
   assert.equal(about.door, 1);
+});
+
+test('a computer whose seller is away: the program hears what Junction41 says of that, and when to ask again', async () => {
+  const buyer = { wayIn: async () => { throw Object.assign(new Error('The seller\'s program isn\'t connected: for 6 minutes.'), { statusCode: 409, code: 'COMPUTE_EDGE_SELLER_AWAY' }); } };
+  await assert.rejects(accessOf({ buyer, hire: { kind: 'computer' } }), { status: 409, code: 'wrong_state', message: 'The seller\'s program isn\'t connected: for 6 minutes.', more: { cause: 'COMPUTE_EDGE_SELLER_AWAY', retryAfter: 30 } });
 });
 
 test('a computer: what it costs and who can read it, then ordered and paid. Its way in is a command and two files, until the program is done with it', async (t) => {

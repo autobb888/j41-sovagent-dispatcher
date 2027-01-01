@@ -147,8 +147,9 @@ async function challengeAndAttach({ client, jobId, signMessage }) {
 // TCP_KEEPIDLE from this delay, TCP_KEEPINTVL=1s, TCP_KEEPCNT=10.
 const KEEP_ALIVE_MS = 15000;
 /**
- * When the line to the relay is made again. Every buyer who comes and goes uses one up, and so do scp, an editor, a stranger at the port and half an hour in which nobody came. So
- * `free` of them in a row are made at once, and after that one in `everyMs`. While it can't be made the waits double, from `waitMs` up to `longestMs`.
+ * When the line to the relay is made again. Every buyer who comes and goes uses one up, and so do scp, an editor and a stranger at the port. So `free` of them in a row are made at
+ * once, and after that one in `everyMs`. While it can't be made the waits double, from `waitMs` up to `longestMs`. Junction41 lets one seller make 120 in a minute, for all of their
+ * computers together: that is 20 on which somebody comes and goes without end. Whoever is too many then hears 429, and waits as for any other miss.
  */
 const PACE = Object.freeze({ free: 5, everyMs: 10_000, waitMs: 1_000, longestMs: 60_000 });
 /** Nobody answers at the relay: then it is tried again, and not waited for as long as the system would. */
@@ -345,7 +346,7 @@ function pacer({ free, everyMs, waitMs, longestMs } = PACE, { now = () => perfor
  * again, with another port. It is never given up before `stopWatch` (dropEdgeSockets): a buyer who paid would have no way into their computer any more.
  *
  * `isOn`: may anybody come in now? No: nothing is made, and that is looked at again, because more time can still be paid for.
- * `onReattached`: the place is another one now.
+ * `onReattached`: the place is another one now. Where that throws, nobody heard it, and it is told again until they do: with the old port a buyer finds nothing.
  */
 function keepOutboundUntilBuyer(session, { attach = attachAndDial, attachOpts = {}, onReattached, isOn = () => true, log = console.warn, pace = PACE } = {}) {
   if (!session || !session.remote) return session;
@@ -353,9 +354,15 @@ function keepOutboundUntilBuyer(session, { attach = attachAndDial, attachOpts = 
   let stopped = false;
   let timer;
   let isAway = false;
-  let telling = Promise.resolve();
+  let heard = session.remote; // the line whose place was told. The first one is for whoever made it to tell
+  let isTelling = false;
 
   session.stopWatch = () => { stopped = true; clearTimeout(timer); };
+  /** For them, where they weren't heard: from here on it is told until it is. */
+  session.tell = () => {
+    heard = null;
+    setTimeout(tell, pacer(pace).missed()).unref();
+  };
   const later = (ms) => {
     timer = setTimeout(again, ms);
     timer.unref();
@@ -375,6 +382,25 @@ function keepOutboundUntilBuyer(session, { attach = attachAndDial, attachOpts = 
       remote.once('error', gone);
     }
     if (remote.destroyed) gone();
+  }
+
+  async function tell() {
+    if (isTelling || !onReattached) return;
+    isTelling = true;
+    const waits = pacer(pace);
+    let isSaid = false;
+    while (!stopped && heard !== session.remote) {
+      const { host, port, remote } = session;
+      try {
+        await onReattached({ host, port, session });
+        heard = remote;
+      } catch (e) {
+        if (!isSaid) log(`[Rental] the new way into the computer couldn't be told: ${e && e.message}. It is told again at least once a minute until it is heard`);
+        isSaid = true;
+        await new Promise((go) => { setTimeout(go, waits.missed()).unref(); });
+      }
+    }
+    isTelling = false;
   }
 
   async function again() {
@@ -404,8 +430,7 @@ function keepOutboundUntilBuyer(session, { attach = attachAndDial, attachOpts = 
     Object.assign(session, { host, port, dial, dialHost, dialPort, remote, stopHold });
     Object.defineProperty(session, 'local', { configurable: true, enumerable: true, get: () => next.local });
     watch(remote); // first: it can end while the new place is still being told
-    telling = telling.then(() => (stopped || !onReattached ? null : onReattached({ host: session.host, port: session.port, session })))
-      .catch((e) => log(`[Rental] the new way into the computer couldn't be told: ${e && e.message}`));
+    tell();
   }
 
   watch(session.remote);

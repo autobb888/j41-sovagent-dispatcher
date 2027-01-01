@@ -178,6 +178,7 @@ test('a place that stays taken and a seller who stays away end in a sentence aft
   assert.deepEqual(await ends([null]), ['WAY_IN_AWAY', 75_000, 26]);
   assert.deepEqual(await ends([busy()]), [503, 75_000, 26]);
   assert.deepEqual(await ends([Object.assign(new Error('no'), { code: 'WAY_IN_OVER' })]), ['WAY_IN_OVER', 0, 1]);
+  assert.deepEqual(await ends([Object.assign(new Error('away for 6 minutes'), { statusCode: 409, code: 'COMPUTE_EDGE_SELLER_AWAY' })]), ['COMPUTE_EDGE_SELLER_AWAY', 0, 1]);
   assert.deepEqual(await ends([null], (input) => input.end()), ['WAY_IN_LEFT', 0, 0]);
 });
 

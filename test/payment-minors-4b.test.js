@@ -1441,6 +1441,47 @@ test('C2: an edge re-attach that failed at restart is retried by the poll on its
   assert.equal(h.attaches.length, 3, 'no more attempts once it is up');
 });
 
+test('C2: where the line is up and Junction41 didn\'t take its place, that is told again: after a restart, by the poll, and when a hold ends', async () => {
+  for (const how of ['restart', 'poll', 'hold']) {
+    const h = edgeHarness();
+    let tells = 0;
+    h.edgeDown = how !== 'restart';
+    h.state._paymentDeps.attachEdge = async () => {
+      if (h.edgeDown) throw new Error('EDGE_UNREACHABLE');
+      const remote = new (require('node:events'))();
+      return { host: 'edge.example', port: 4022, remote: Object.assign(remote, { destroy() {} }), stopHold() {} };
+    };
+    const at = h.state._testAgentSession.client;
+    const post = at.postRentalSecret ?? at.request;
+    const isTo = (args) => at.postRentalSecret || /rental-secret/.test(args[1]);
+    const name = at.postRentalSecret ? 'postRentalSecret' : 'request';
+    let isDeaf = true;
+    at[name] = async (...args) => {
+      if (isTo(args)) { tells += 1; if (isDeaf) throw Object.assign(new Error('busy'), { statusCode: 503 }); }
+      return post.apply(at, args);
+    };
+    await captureLogs(() => restart(h));
+    const a = h.state.active.get(h.jobId);
+    if (how !== 'restart') {
+      h.edgeDown = false;
+      due(h);
+      if (how === 'poll') await captureLogs(() => pollForJobs(h.state));
+      else {
+        a.paymentHoldEdge = true;
+        a.paymentHoldAt = Date.now() - 1000;
+        await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: at, signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }));
+      }
+    }
+    assert.ok(a.edge, how);
+    assert.equal(tells, 1, how);
+    isDeaf = false;
+    const posted = h.posted.length;
+    await captureLogs(async () => { for (let i = 0; i < 300 && h.posted.length === posted; i++) await new Promise((r) => setTimeout(r, 10)); });
+    assert.equal(h.posted.length, posted + 1, `${how}: told again, and heard`);
+    a.edge.stopWatch();
+  }
+});
+
 test('C2: a re-attach that failed in a payment-hold lift is retried by the poll; a held rental is never retried', async () => {
   const h = edgeHarness();
   h.edgeDown = false;

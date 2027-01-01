@@ -749,7 +749,8 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
       await give(attached.deliverable);
     } catch (e) {
       if (active.edge) {
-        console.error(`[Rental] re-seal after payment hold failed for ${jobId}: ${(e && e.message) || e} (the edge is up)`);
+        console.error(`[Rental] re-seal after payment hold failed for ${jobId}: ${(e && e.message) || e} (the edge is up, and its port is sent again)`);
+        active.edge.tell?.();
       } else {
         // Fix round 1 (C2): the poll retries it on a bounded backoff (retryRentalEdge).
         const delay = noteEdgeAttachFailed(active, e, now);
@@ -801,7 +802,7 @@ async function attachRentalOutbound({
       isOn,
       onReattached: async ({ host, port }) => {
         // Upsert after deliver is allowed; buyer re-GETs rental-access for the live port. In a sealed hire they ask the relay for it.
-        console.warn(`[Rental] outbound TCP died — made anew${placeOf(lease, { host, port })} for ${jobId}`);
+        if (live.ssh.host !== host || live.ssh.port !== port) console.warn(`[Rental] outbound TCP died — made anew${placeOf(lease, { host, port })} for ${jobId}`);
         live = {
           ...live,
           ssh: { ...live.ssh, host, port },
@@ -1025,8 +1026,9 @@ async function adoptLiveRentalsOnce({
         } catch (secretErr) {
           console.error(
             `[Rental] re-seal after restart failed for ${lease.jobId}: ${secretErr && secretErr.message} `
-            + `(outbound is up at ${ssh && ssh.host}:${ssh && ssh.port}; buyer GET rental-access may still show the old port)`,
+            + `(outbound is up at ${ssh && ssh.host}:${ssh && ssh.port}; buyer GET rental-access shows the old port until it is sent again, which happens by itself)`,
           );
+          rec.edge?.tell?.();
         }
       } catch (e) {
         // Fix round 1 (C2): retried from the poll on a bounded backoff (retryRentalEdge).
@@ -1186,7 +1188,8 @@ async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, 
     try {
       await give(attached.deliverable);
     } catch (e) {
-      console.error(`[Rental] re-seal after edge re-attach failed for ${jobId}: ${e && e.message}`);
+      console.error(`[Rental] re-seal after edge re-attach failed for ${jobId}: ${e && e.message} (it is sent again)`);
+      active.edge?.tell?.();
     }
     return true;
   } catch (e) {
