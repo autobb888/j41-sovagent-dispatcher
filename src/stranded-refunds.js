@@ -2,7 +2,7 @@
 /**
  * Stranded payments: money a buyer paid this sovagent toward a top-up or a
  * reactivation that could no longer be finished, for a hire that ended before it
- * began (leg `hire:<jobId>`), or a second time for the same order of a dataset
+ * began (leg `hire:<jobId>`), or a second time for the same part of a hire: its price, more time, or going on after a pause
  * (leg `hire:<jobId>:again:<txid>`, one for each such payment), or for a pack on a website that
  * never began or was ended halfway (leg `order:<part>`), or a second time for one (`order:<part>:again:<txid>`, with `:<output>` where that
  * transaction pays the part more than once), or for nothing that anybody knows
@@ -58,6 +58,28 @@ const HIRE_LEG_RE = /^hire:([A-Za-z0-9_-]{1,80})(:again:[0-9a-f]{64})?$/;
 function hireLegId(jobId) { return `hire:${jobId}`; }
 function isHireLegId(legId) { return typeof legId === 'string' && HIRE_LEG_RE.test(legId); }
 
+const AGAIN = ':again:';
+/** Is this the refund of a payment that came twice, for a hire or for a pack? By its leg, or by its key in the ledger. */
+const isOfSecondPayment = (id) => String(id).includes(AGAIN);
+/** Are these the refunds of two payments? One that came twice is never what another refund pays back. (The refund of a hire itself can stand here by the hire's number and by its leg.) */
+const areTwoPayments = (a, b) => a !== b && (isOfSecondPayment(a) || isOfSecondPayment(b));
+
+/**
+ * Which refund somebody means by what they typed: its key, the id that Junction41 gives it, the number of its job, or the beginning of one of these. The number of
+ * a hire, or its own leg, never means a second payment for it: that one has to be named.
+ * @param {Record<string, object>} ledger @returns {{key?: string, many?: string[], twice?: string[]}} `many`: more than one fits; `twice`: only second payments do
+ */
+function refundNamed(ledger, typed) {
+  const whole = [typed, strandedKey(typed)].find((key) => Object.hasOwn(ledger, key));
+  if (whole) return { key: whole };
+  const fits = Object.keys(ledger).filter((key) => [key, key.replace(STRANDED_PREFIX, ''), String(ledger[key].strandedJobId || ledger[key].part?.jobId || '')].some((name) => name.startsWith(typed)));
+  const isNamed = isOfSecondPayment(`${typed}:`);
+  const own = fits.filter((key) => isNamed || !isOfSecondPayment(key));
+  if (own.length) return own.length === 1 ? { key: own[0] } : { many: own };
+  if (fits.length) return { twice: fits };
+  return LEG_ID_RE.test(typed) ? { key: strandedKey(typed) } : {}; // nothing is left here but the id
+}
+
 /**
  * What a leg of an order for a pack says itself: `isAgain` for a second payment, and `ofPart`, the leg of that part's first one. `vout`: which output of the
  * transaction it is, of money that fits nothing and where a transaction pays the part more than once. Else null.
@@ -88,7 +110,6 @@ const HIRE_ENDS = {
   unpaid: ['order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
   bad_data: ['order whose data wasn\'t what was sold: the buyer had paid', 'the order whose data wasn\'t what you ordered'],
   unknown: ['hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
-  again: ['order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
   revoked: ['payment that came after the VerusID was revoked: the buyer had paid', 'an order that you paid after the seller\'s VerusID was revoked'],
 };
 
@@ -259,6 +280,7 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
   const late = contract && leg.legId.includes(':late:');
   const ofOrder = { order: `${ORDER_ENDS[leg.why] ?? ORDER_ENDS.unpaid} ${leg.amount} ${currency} (order ${leg.orderCode})`,
     unmatched: `money that fits no order and no hire: ${leg.amount} ${currency} in ${leg.txid}. Send it back only if you don't know what it is` }[leg.kind];
+  const isTwice = leg.end === 'again';
   const [hirePaid] = HIRE_ENDS[leg.end] || HIRE_ENDS.cancelled;
   const what = hire ? hirePaid.split(':')[0] : leg.kind === 'reactivation' ? 'reactivation' : 'top-up';
   const where = contract ? `access contract ${leg.contractId}` : `job ${leg.jobId}`;
@@ -284,7 +306,9 @@ function buildStrandedRefundEntry(leg, agentInfoId, ctx = {}, nowIso = new Date(
     refundPercent: 100,
     buyerAddress: leg.payAddress,
     status: problem ? 'needs_review' : 'pending_approval',
-    reason: problem
+    reason: isTwice
+      ? `Paid twice by the buyer, by mistake${problem ? '' : '. Send it back'}: ${leg.amount} ${currency} (${where}). ${problem ? `NOT SENDABLE: ${problem}` : 'It isn\'t the refund of the hire itself, and you did nothing wrong.'}`
+      : problem
       ? `${STRANDED_REASON} — NOT SENDABLE: ${problem} (${ofOrder ?? `${contract ? (late ? 'late payment' : 'settlement') : what} on ${where}`})`
       : ofOrder
         ? `${STRANDED_REASON} — ${ofOrder}`
@@ -317,6 +341,7 @@ function strandedLegMismatch(entry, leg) {
 /** What the buyer is told in the job chat once the refund is sent. */
 function strandedRefundChatText(entry, txid, nativeCoin) {
   const sum = `${entry.refundAmount} ${(entry.orphan && entry.orphan.currency) || nativeCoin}`;
+  if (entry.hireEnd === 'again') return `Refund of what you had paid twice: ${sum}. TX: ${txid}`;
   // One that was filed before a sale existed says nothing of its end: only a buyer could cancel then.
   if (isHireLegId(entry.legId)) return `Refund of your payment for ${(HIRE_ENDS[entry.hireEnd] || HIRE_ENDS.cancelled)[1]}: ${sum}. TX: ${txid}`;
   return `Refund of your stranded payment: ${sum}. TX: ${txid}`;
@@ -450,7 +475,7 @@ function clearRefusedStrandedReport(file, key, txid) {
 
 module.exports = {
   STRANDED_PREFIX, STRANDED_REASON, SETTLED_ON_J41, PAGE_SIZE, STALE_REPORT_MS, LEG_ID_RE,
-  strandedKey, isStrandedEntry, isSettledOnJ41, contractOfLegId, orderOfLeg, isUnmatched, amountSats, parseLeg, hireLegId, isHireLegId, hireEndOf, strandedRefundChatText,
+  refundNamed, areTwoPayments, isOfSecondPayment, strandedKey, isStrandedEntry, isSettledOnJ41, contractOfLegId, orderOfLeg, isUnmatched, amountSats, parseLeg, hireLegId, isHireLegId, hireEndOf, strandedRefundChatText,
   fetchStrandedLegs, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund,
   loadClaimId, loadStrandedReports, queueStrandedReport, settleStrandedReport, clearRefusedStrandedReport, reportAgeMs,

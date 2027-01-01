@@ -1102,7 +1102,7 @@ test('W39b: an order that was paid twice: each payment is filed, approved and re
   assert.doesNotMatch(swept.text, /unreadable stranded leg/);
   assert.deepEqual(Object.keys(ledger()).sort(), [...keys].sort());
   assert.match(ledger()[keys[0]].reason, /order that you declined/);
-  assert.match(ledger()[keys[1]].reason, /order that was paid twice/);
+  assert.match(ledger()[keys[1]].reason, /^Paid twice by the buyer, by mistake\. Send it back: 4 /);
   assert.deepEqual([sends.length, j.asked], [0, ['job-hhhh']], 'only the first payment needs to know who ended it');
   await quiet(() => sweepStrandedRefunds(makeState(j, sends))); // a new program over the same files
   assert.equal(Object.keys(ledger()).length, 3);
@@ -1117,7 +1117,7 @@ test('W39b: an order that was paid twice: each payment is filed, approved and re
   assert.deepEqual(sends, [4, 4, 1.5].map((amt) => ({ addr: PAYER_R, amt })), 'three payments, three refunds');
   assert.deepEqual(legs.map((l) => j.legs.get(l.legId).refundTxid), [TX('1'), TX('2'), TX('3')]);
   assert.match(j.chat[0].text, /the order that the seller declined/);
-  assert.match(j.chat[1].text, /an order that you had paid already/);
+  assert.match(j.chat[1].text, /Refund of what you had paid twice: 4 /);
   // Paid by hand: recorded by its id alone.
   reset();
   const other = fakeJ41([legs[1]]);
@@ -1127,6 +1127,76 @@ test('W39b: an order that was paid twice: each payment is filed, approved and re
 
 const SECOND = { legId: `hire:job-hhhh:again:${TX('b')}`, kind: 'hire', why: 'paid_twice', jobId: 'job-hhhh', payAddress: PAYER_R, amount: 4, txid: TX('b') };
 const KEY_2 = `stranded:${SECOND.legId}`;
+
+test('W39g: a payment that came twice goes to the buyer\'s VerusID where its key isn\'t the buyer\'s any more, and a send that was cut off isn\'t made anew', async () => {
+  reset();
+  const j = fakeJ41([SECOND]); const sends = [];
+  const cut = Object.assign(new Error('socket hang up'), { broadcastAmbiguous: true });
+  const state = makeState(j, sends, async (addr, amt) => { sends.push({ addr, amt }); throw cut; });
+  state.chainSource = nodeOf({ own: SELF_I, addresses: ['RAnotherKeyOfTheBuyer'] });
+  await quiet(() => sweepStrandedRefunds(state));
+  await quiet(() => refundsApprove(state, KEY_2, { yes: true }));
+  assert.deepEqual([sends, Boolean(readRefundInflight(KEY_2))], [[{ addr: BUYER_I, amt: 4 }], true], 'claimed, and cut off in the send');
+  const next = makeState(j, sends); // a new program over the same files
+  next.chainSource = state.chainSource;
+  for (const go of [() => refundsApprove(next, KEY_2, { yes: true }), () => refundsApproveAll(next, { yes: true }), () => sweepStrandedRefunds(next), () => drainPendingRefunds(next, {})]) {
+    _resetDispatcherRateLimit(false);
+    await quiet(go);
+  }
+  assert.deepEqual([sends.length, ledger()[KEY_2].status === 'refunded'], [1, false], 'nobody can say whether it arrived, so it isn\'t sent a second time');
+});
+
+/** A hire whose own refund the seller has promised, and which the buyer paid twice: two refunds of the same amount to the same buyer. */
+function twoRefunds() {
+  reset();
+  fs.rmSync(path.join(dispDir, 'spend-ledger.jsonl'), { force: true }); // the made-up transactions of the tests before have the same ids
+  const job = { id: 'job-hhhh', status: 'disputed', amount: 4, currency: NATIVE_COIN, buyerVerusId: BUYER_I, sellerVerusId: SELF_I, delivery: { hash: 'x' }, payment: { verified: true, txid: TX('a') } };
+  const j = fakeJ41([{ ...SECOND, payAddress: BUYER_I }]); const sends = []; const state = makeState(j, sends);
+  const { request } = j.client;
+  const told = [];
+  Object.assign(j.client, {
+    request: async (method, p, body) => (p.startsWith('/v1/me/jobs') ? { data: [job] } : request(method, p, body)),
+    getJob: async () => job, getDispute: async () => ({ id: 'd1', action: 'refund', refund_percent: 100, raised_by: BUYER_I }), submitRefundTxid: async (...a) => { told.push(a); return { data: {} }; },
+  });
+  return { job, j, sends, state, told, file: () => quiet(async () => { await sweepDisputesForRefund(state); await sweepStrandedRefunds(state); }) };
+}
+
+test('W39h: the refund of the hire and that of its second payment: each is sent once, and the second waits while the first isn\'t in a block yet', async () => {
+  const legs = ['refund:job-hhhh', `srefund:${SECOND.legId}`];
+  for (const [first, second] of [['job-hhhh', KEY_2], [KEY_2, 'job-hhhh']]) {
+    const w = twoRefunds();
+    await w.file();
+    assert.deepEqual(Object.keys(ledger()).sort(), ['job-hhhh', KEY_2].sort());
+    await quiet(() => refundsApprove(w.state, first, { yes: true }));
+    assert.deepEqual([w.sends.length, ledger()[second].status], [1, 'pending_approval'], first);
+    // Until it has noted for which of the two it was, Junction41 sees a payment that could be either.
+    w.job.paymentAmbiguities = [{ txid: TX('1'), legs, reason: 'ambiguous' }];
+    w.j.legs.get(SECOND.legId).paymentAmbiguities = w.job.paymentAmbiguities;
+    await assert.rejects(quiet(() => refundsReport(w.state, second, TX('1'))), new RegExp(`sent ${TX('1')} for ${first}`), 'one transaction isn\'t both refunds');
+    _resetDispatcherRateLimit(false);
+    await quiet(() => refundsApprove(w.state, second, { yes: true }));
+    assert.deepEqual([w.sends.length, ledger()[second].held.txids], [1, [TX('1')]], 'it waits');
+    w.job.paymentAmbiguities = w.j.legs.get(SECOND.legId).paymentAmbiguities = []; // the first is in a block, and noted
+    const { text } = await quiet(() => refundsApprove(w.state, second, { yes: true }));
+    assert.deepEqual([w.sends, ledger()[second].status], [[{ addr: BUYER_I, amt: 4 }, { addr: BUYER_I, amt: 4 }], 'refunded'], text);
+    assert.deepEqual([w.told.at(-1), w.j.legs.get(SECOND.legId).refundTxid].map(String), [['job-hhhh', TX(first === KEY_2 ? '2' : '1')], TX(first === KEY_2 ? '1' : '2')].map(String));
+  }
+  // The refund of the hire itself is listed under its leg later: what was sent for it by the hire's number is that one.
+  const late = twoRefunds();
+  await late.file();
+  await quiet(() => refundsApprove(late.state, 'job-hhhh', { yes: true }));
+  late.j.legs.set(LEG_H.legId, { ...late.j.legs.get(SECOND.legId), ...LEG_H, payAddress: BUYER_I, why: null, claimId: null, paymentsSeen: [{ txid: TX('1') }] });
+  await quiet(() => sweepStrandedRefunds(late.state));
+  await quiet(() => refundsApprove(late.state, KEY_H, { yes: true }));
+  assert.deepEqual([late.sends.length, ledger()[KEY_H].held.txids], [1, [TX('1')]]);
+  // One that this program didn't send may be either of them, so it holds both.
+  const w = twoRefunds();
+  w.job.paymentAmbiguities = [{ txid: TX('e'), legs, reason: 'ambiguous' }];
+  w.j.legs.get(SECOND.legId).paymentAmbiguities = w.job.paymentAmbiguities;
+  await w.file();
+  for (const key of ['job-hhhh', KEY_2]) await quiet(() => refundsApprove(w.state, key, { yes: true }));
+  assert.deepEqual([w.sends, ledger()['job-hhhh'].held.txids, ledger()[KEY_2].held.txids], [[], [TX('e')], [TX('e')]]);
+});
 
 /** The notes of payments as a process that has just started has them (job-payment-notes.js). */
 function freshNotes() {

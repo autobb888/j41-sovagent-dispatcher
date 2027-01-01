@@ -1766,6 +1766,9 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
 
 - **Amount and address.** Exactly what the sovagent received for that leg (never the
   platform-fee part), to the address the buyer paid from.
+- **Paid twice.** Where a buyer paid a part of a hire a second time by mistake, that
+  payment is a leg of its own, `hire:<job-id>:again:<txid>`. It is no refund of the hire
+  and no fault of yours, and `refunds approve` with that id sends it back once.
 - **One leg, one entry, ever.** An entry of any status, a paid key in
   `refunded-jobs.json`, or a txid waiting in `stranded-reports.json` all mean
   "already handled". Each dispatcher has a random id in
@@ -1831,7 +1834,8 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   is written on chain. Upgrade J41 first, then this dispatcher.
 
 Job-ids may be typed as unambiguous prefixes from `refunds list` output; a stranded
-id is printed in full on its own `id:` line.
+id is printed in full on its own `id:` line. The number of a hire never means a payment that
+came twice: that one is only taken by its own id, `hire:<job-id>:again:<txid>`.
 `approve` re-verifies the buyer address before sending and **refuses**
 `needs_review` entries — fix the underlying data or `reject` them. Sends go
 through the same hardened outbound-value path as everything else

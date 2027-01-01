@@ -15656,7 +15656,7 @@ async function sweepDisputesForRefund(state) {
 // ── Stranded payments → the approval queue ───────────────────────────────────
 
 const {
-  strandedKey, isStrandedEntry, orderOfLeg, isUnmatched, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
+  refundNamed, areTwoPayments, strandedKey, isStrandedEntry, orderOfLeg, isUnmatched, walkStrandedLegs, buildStrandedRefundEntry, strandedLegMismatch,
   claimStrandedLeg, reportStrandedRefund, loadClaimId, loadStrandedReports, queueStrandedReport,
   settleStrandedReport, clearRefusedStrandedReport, reportAgeMs, STRANDED_REASON, STRANDED_PREFIX, STALE_REPORT_MS, LEG_ID_RE, isHireLegId, hireEndOf, strandedRefundChatText,
   contractOfLegId, SETTLED_ON_J41, isSettledOnJ41,
@@ -16414,6 +16414,8 @@ async function refundsReport(state, key, txid, ledgerPath, { confirmPaid } = {})
   txid = String(txid).toLowerCase();
   const entry = loadPendingRefunds(ledgerPath)[key];
   if (entry?.agentInfoId) refundIsOwn(entry.agentInfoId, 'Nothing was noted.');
+  const other = sentForAnother(txid, key);
+  if (other) throw new Error(`this dispatcher sent ${txid} for ${other}. That is another payment of the buyer, so this refund needs a transaction of its own. Nothing was noted`);
   const { canStillPay, differsText, lostBlocks, txidIn } = require('./lists/refunds');
   const isMined = await noteOwnIfMined(state, key, txid, entry, ledgerPath);
   if (isMined === 'unwritten') {
@@ -16457,6 +16459,16 @@ async function refundsReport(state, key, txid, ledgerPath, { confirmPaid } = {})
   return refundsReportJob(state, key, txid, entry, ledgerPath);
 }
 
+/** What this program itself sent with this transaction, as the spend ledger has it. */
+function sentHere(txid) {
+  const { SPEND_LEDGER_PATH: file } = require('./spend-policy');
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter((line) => line.includes(txid)) : [];
+  return lines.flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } }).filter((is) => is.event === 'broadcast_outcome' && String(is.txid).toLowerCase() === txid);
+}
+
+/** What else this program sent this transaction for, where that isn't the refund of the same payment. Else null. */
+const sentForAnother = (txid, key) => sentHere(txid).find((is) => areTwoPayments(is.jobId, key))?.jobId ?? null;
+
 /**
  * What this transaction already pays `to` by what is noted here: other refunds, and payments that this computer sent. In coins, NaN where one of them has no
  * amount. What it pays another address is no part of it. A note that doesn't say whom it paid is.
@@ -16466,12 +16478,7 @@ function paidWithIt(txid, to, key, ledgerPath) {
   const ledger = loadPendingRefunds(ledgerPath);
   const by = new Map(); // each refund or hire counts once
   const note = (id, amount, whom) => by.set(id, { amount, whom: [...by.get(id)?.whom ?? [], whom].filter(Boolean) });
-  const { SPEND_LEDGER_PATH: sent } = require('./spend-policy');
-  for (const line of fs.existsSync(sent) ? fs.readFileSync(sent, 'utf8').split('\n') : []) {
-    if (!line.includes(txid)) continue;
-    let is; try { is = JSON.parse(line); } catch { continue; }
-    if (is.event === 'broadcast_outcome' && isIt(is)) note(is.jobId, Number(is.amountSats) / 1e8, is.toAddress);
-  }
+  for (const is of sentHere(txid)) note(is.jobId, Number(is.amountSats) / 1e8, is.toAddress);
   for (const all of [loadStrandedReports(STRANDED_REPORTS_PATH), loadDisputeReports(DISPUTE_REPORTS_PATH), ledger]) {
     for (const [id, is] of Object.entries(all)) if (isIt(is)) note(id, Number(ledger[id]?.refundAmount ?? is.amount), ledger[id]?.payTo || ledger[id]?.buyerAddress);
   }
@@ -16752,7 +16759,7 @@ function refundsList(state, opts = {}, ledgerPath) {
       `${(differ.has(e.jobId) ? 'NOT-SETTLED' : isOnTheWay.has(e.jobId) ? 'SENT-no-block-yet' : isSigned.has(e.jobId) ? 'SIGNED-no-block' : isBlocked ? 'BLOCKED-inflight' : e.held ? 'HELD' : (e.status || '')).padEnd(W.status)} ` +
       `${age.padEnd(W.age)} ${buyer}`
     );
-    if (e.reason) console.log(`  ${untrustedField(e.reason, 80)}`);
+    if (e.reason) console.log(`  ${isStrandedEntry(e) ? untrusted(e.reason, 200) : untrustedField(e.reason, 80)}`); // a stranded payment's is written here, and nobody else's words
     if (e.status === 'owner_pays') console.log(`  ${require('./hosting/refunds').ownerPaysText(untrusted(e.ownerName || 'Its owner', 100))}`);
     // A stranded entry's id is `stranded:<legId>`: the 10-character column cannot
     // tell two apart, so print the whole id (it is what approve/reject take).
@@ -25985,19 +25992,23 @@ program
     // ledger key. Refuse on ambiguity so a prefix can never approve the wrong job.
     if (jobId && (action === 'approve' || action === 'reject' || action === 'unblock' || action === 'report')) {
       const led = { ...Object.fromEntries(require('./lists/refunds').keptRefunds(DISPATCHER_DIR).filter(require('./lists/refunds').isNews).map((is) => [is.jobId, is])), ...loadPendingRefunds() }; // the list shows both
-      if (!led[jobId]) {
-        // A stranded payment has an id of its own. The list shows its job beside it, so that names it too.
-        const matches = Object.keys(led).filter(k => k.startsWith(jobId) || String(led[k].strandedJobId || led[k].part?.jobId || '').startsWith(jobId));
-        if (matches.length === 1) {
-          jobId = matches[0];
-        } else if (matches.length > 1) {
-          console.error(`❌ Ambiguous job-id '${jobId}' — matches ${matches.length} entries; use the full id:\n${matches.map((k) => `   ${untrusted(k, 120)}`).join('\n')}`);
-          process.exit(1);
-        } else if (action === 'approve' || action === 'reject') {
-          console.error(`❌ No pending refund entry for job ${jobId}. \`j41-dispatcher refunds\` shows them all.`);
-          process.exit(1);
-        }
+      // A stranded payment has an id of its own. The list shows its job beside it, so that names it too.
+      const { key, many, twice } = refundNamed(led, jobId);
+      if (many) {
+        console.error(`❌ Ambiguous job-id '${jobId}' — matches ${many.length} entries; use the full id:\n${many.map((k) => `   ${untrusted(k, 200)}`).join('\n')}`);
+        process.exit(1);
       }
+      if (twice) {
+        const ofHire = action === 'report' && twice.some((k) => led[k].strandedJobId === jobId); // what was paid back for the hire itself can be reported with nothing left here
+        console.error(`${ofHire ? 'ℹ️ ' : '❌'} For ${untrusted(jobId, 200)} itself no refund waits here. The buyer paid twice, and that payment has an id of its own. For that one:\n${
+          twice.map((k) => `   j41-dispatcher refunds ${action} ${untrusted(k.replace(STRANDED_PREFIX, ''), 200)}${action === 'report' ? ' <txid>' : ''}`).join('\n')}`);
+        if (!ofHire) process.exit(1);
+      }
+      if (!Object.hasOwn(led, key ?? '') && (action === 'approve' || action === 'reject')) {
+        console.error(`❌ No pending refund entry for job ${jobId}. \`j41-dispatcher refunds\` shows them all.`);
+        process.exit(1);
+      }
+      jobId = key ?? jobId;
     }
 
     if (action === 'list') {
@@ -26138,7 +26149,7 @@ program
         // never an instruction to the operator — say so on the screen, because
         // one of this product's operator classes is a model reading this text.
         if (entry.buyerDisplayName) console.log(`  Name:    ${untrustedField(entry.buyerDisplayName)}`);
-        if (entry.reason) console.log(`  Reason:  ${untrustedField(entry.reason, 300)}`);
+        if (entry.reason) console.log(`  Reason:  ${isStrandedEntry(entry) ? untrusted(entry.reason, 300) : untrustedField(entry.reason, 300)}`);
         for (const [check, result] of Object.entries(checks)) {
           console.log(`  ${result ? '✓' : '✗'} ${check}`);
         }

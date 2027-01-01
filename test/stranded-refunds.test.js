@@ -307,14 +307,11 @@ test('who ended an order is read from the job, and both sides read it in the sen
     [{ ...HIRE, why: 'cancelled' }, null, 'hire cancelled before it was accepted: the buyer had paid', 'the hire you cancelled'],
     [{ ...HIRE, why: 'declined' }, null, 'order that you declined: the buyer had paid', 'the order that the seller declined'],
     [{ ...HIRE, why: 'unpaid' }, null, 'order that wasn\'t paid in full in time: the buyer had paid', 'the order that ended because it wasn\'t paid in full in time'],
-    [{ ...AGAIN, why: 'paid_twice' }, null, 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
     [{ ...AGAIN, why: 'address_revoked' }, null, 'payment that came after the VerusID was revoked: the buyer had paid', 'an order that you paid after the seller\'s VerusID was revoked'],
     [{ ...HIRE, why: 'address_revoked' }, null, 'payment that came after the VerusID was revoked: the buyer had paid', 'an order that you paid after the seller\'s VerusID was revoked'],
     [{ ...HIRE, why: 'constructor' }, null, 'hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
     // Junction41 couldn't say it: nothing is claimed.
     [HIRE, null, 'hire that ended before it began: the buyer had paid', 'the hire that ended before it began'],
-    [AGAIN, sale('released', '2026-12-17T10:00:00.000Z'), 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
-    [AGAIN, null, 'order that was paid twice: the buyer had paid another', 'an order that you had paid already'],
   ];
   for (const [raw, job, reason, chat] of SAID) {
     const leg = { ...sr.parseLeg(raw), end: sr.hireEndOf(raw.legId, job, sr.parseLeg(raw).why) };
@@ -323,6 +320,25 @@ test('who ended an order is read from the job, and both sides read it in the sen
     assert.equal(sr.strandedRefundChatText(JSON.parse(JSON.stringify(entry)), 'f'.repeat(64), 'VRSCTEST'), `Refund of your payment for ${chat}: 3 VRSCTEST. TX: ${'f'.repeat(64)}`);
     const review = sr.buildStrandedRefundEntry({ ...leg, payAddress: null }, 'agent-1', { nativeCoin: 'VRSCTEST' });
     assert.ok(review.reason.includes(`(${reason.split(':')[0]} on job job-7)`), review.reason);
+  }
+});
+
+test('which refunds pay back two payments: one that came twice and any other; the hire\'s own can stand here by its number and by its leg', () => {
+  const [own, leg, one, two] = ['job-7', 'stranded:hire:job-7', `stranded:${AGAIN.legId}`, `stranded:hire:job-7:again:${'c'.repeat(64)}`];
+  for (const [a, b, are] of [[own, leg, false], [own, 'job-8', false], [one, one, false], [own, one, true], [one, leg, true], [one, two, true]]) assert.deepEqual([sr.areTwoPayments(a, b), sr.areTwoPayments(b, a)], [are, are], `${a} ${b}`);
+});
+
+test('paid twice by the buyer: in plain words, whatever part of the hire it was paid for, and no fault of the seller', () => {
+  const sale = { sale: { stage: 'released', sealedAt: '2026-12-17T10:00:00.000Z' } };
+  for (const [raw, job] of [[{ ...AGAIN, why: 'paid_twice' }, null], [AGAIN, sale], [AGAIN, null], [{ ...AGAIN, amount: 0.12345678, currency: 'VRSCTEST' }, null]]) {
+    const leg = { ...sr.parseLeg(raw), end: sr.hireEndOf(raw.legId, job, sr.parseLeg(raw).why) };
+    const entry = sr.buildStrandedRefundEntry(leg, 'agent-1', { nativeCoin: 'VRSCTEST' });
+    assert.equal(entry.reason, `Paid twice by the buyer, by mistake. Send it back: ${raw.amount} VRSCTEST (job job-7). It isn't the refund of the hire itself, and you did nothing wrong.`);
+    assert.equal(entry.status, 'pending_approval');
+    assert.ok(entry.reason.slice(0, 80).includes(`Send it back: ${raw.amount} VRSCTEST`), 'refunds list shows the first 80 characters');
+    assert.equal(sr.strandedRefundChatText(JSON.parse(JSON.stringify(entry)), 'f'.repeat(64), 'VRSCTEST'), `Refund of what you had paid twice: ${raw.amount} VRSCTEST. TX: ${'f'.repeat(64)}`);
+    const review = sr.buildStrandedRefundEntry({ ...leg, payAddress: null }, 'agent-1', { nativeCoin: 'VRSCTEST' });
+    assert.deepEqual([review.status, review.reason], ['needs_review', `Paid twice by the buyer, by mistake: ${raw.amount} VRSCTEST (job job-7). NOT SENDABLE: no pay address — the paying transaction has no single sender`]);
   }
 });
 

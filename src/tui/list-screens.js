@@ -5,6 +5,7 @@
  */
 const { ask, saleLine, notAskedLines, overdueLines } = require('../lists/command');
 const { createLists } = require('../lists');
+const { isOfSecondPayment } = require('../stranded-refunds');
 const { untrusted } = require('../untrusted');
 const { marked, markOrNotSaid, warningOf } = require('../warning-mark');
 
@@ -100,7 +101,7 @@ function createListScreens({ prompt, run, dir, port, call, warnings, print = con
 
   return {
     attention: () => browse('Needs attention', 'attention', 'Nothing needs you', (i) => marked(`${coins(i) ? `${coins(i)}  ` : ''}${u(i.text, 110)}`, i.warning), oneThing),
-    refunds: () => browse('Refunds', 'refunds', 'No refunds wait', (r) => `${coins(r).padEnd(20)}  ${u(r.buyerName ?? r.buyer, 40)}  ${marked(STATE[r.state] ?? u(r.state, 30), r.warning)}`, oneRefund),
+    refunds: () => browse('Refunds', 'refunds', 'No refunds wait', (r) => `${coins(r).padEnd(20)}  ${u(r.buyerName ?? r.buyer, 40)}  ${marked(`${STATE[r.state] ?? u(r.state, 30)}${isOfSecondPayment(r.key) ? ' (paid twice by the buyer)' : ''}`, r.warning)}`, oneRefund),
     async sales() {
       let next = null;
       for (;;) {

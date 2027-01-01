@@ -82,6 +82,33 @@ test('a refund that may have been paid already: what was seen, how to name it, a
   assert.deepEqual(ran, [['refunds', 'approve', jobNo(1)], ['refunds', 'report', jobNo(1), one]]);
 });
 
+test('a payment that the buyer made twice: the list, what needs you and the menu say it in plain words, with a command that takes it alone', async (t) => {
+  const f = folder(t);
+  const sr = require('../src/stranded-refunds');
+  const legId = `hire:${jobNo(1)}:again:${TX}`;
+  const leg = sr.parseLeg({ legId, kind: 'hire', why: 'paid_twice', jobId: jobNo(1), payAddress: 'iBuyer', buyerVerusId: 'iBuyer', amount: 1.5, currency: 'VRSCTEST', txid: TX });
+  const entry = sr.buildStrandedRefundEntry({ ...leg, end: sr.hireEndOf(legId, null, leg.why) }, 'agent-1', { nativeCoin: 'VRSCTEST' });
+  f.put('pending-refunds.json', { [jobNo(1)]: refund('pending_approval'), [`stranded:${legId}`]: entry });
+  const words = `Paid twice by the buyer, by mistake. Send it back: 1.5 VRSCTEST (job ${jobNo(1)}). It isn't the refund of the hire itself, and you did nothing wrong.`;
+  const { items } = JSON.parse(cli(f.home, ['refunds', 'list', '--json']).stdout);
+  const is = items.find((i) => i.key === `stranded:${legId}`);
+  assert.deepEqual([is.state, is.jobId, is.text, is.do], ['pending_approval', jobNo(1), `It waits for your yes. ${words}`, `j41-dispatcher refunds approve stranded:${legId}`]);
+  const text = cli(f.home, ['refunds', 'list']).stdout;
+  assert.ok(text.includes(`\n  ${words}\n`), text);
+  assert.ok(text.includes(`id: stranded:${legId}`), text);
+  const waiting = (await createLists({ dir: f.dir }).attention()).items;
+  assert.deepEqual(waiting.map((i) => [i.do, i.text.includes(words)]).sort(), [[`j41-dispatcher refunds approve ${jobNo(1)}`, false], [`j41-dispatcher refunds approve stranded:${legId}`, true]].sort());
+  const ran = [];
+  const printed = [];
+  const rows = (q) => q.choices.map((c) => c.name.split(/ {2,}/).slice(1).join(' '));
+  const answers = [(q) => { assert.deepEqual(rows(q).slice(0, 2).sort(), ['iBuyer waits for your yes', 'iBuyer waits for your yes (paid twice by the buyer)']); return q.choices.find((c) => c.name.includes('paid twice')).value; }, 'approve', '', '__back'];
+  await createListScreens({
+    dir: f.dir, call: async () => { throw new Error('is it running?'); }, clear: () => {}, print: (line) => { printed.push(line.trim()); }, run: async (args) => { ran.push(args); },
+    prompt: async (q) => { const a = answers.shift(); return { [q.name]: typeof a === 'function' ? a(q) : a }; },
+  }).refunds();
+  assert.deepEqual([ran, printed.includes(`It waits for your yes. ${words}`)], [[['refunds', 'approve', `stranded:${legId}`]], true]);
+});
+
 test('a refund whose signed transaction can still get into a block: it isn\'t on the list of what waits for a person, and the menu offers only what works', async (t) => {
   const f = folder(t);
   const [rawhex, txid] = ['aa', TX];
