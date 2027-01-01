@@ -161,15 +161,19 @@ async function createWayScene(t, { kind, type, listing, id, parts, orderOf, serv
     const { isDone, why } = await buyerSteps.take(mine, `back-${n += 1}`, { what: 'send_back', words: { kind: 'rejection_reason', text, about: { delivery: hash } } });
     assert.ok(isDone, why);
   };
-  /** The buyer complains, the seller offers to do it again for `cost`, and the buyer agrees. */
-  s.complains = async ({ mine, job }, { cost = 0 } = {}) => {
+  /** The buyer complains, the seller offers to do it again for `cost`, and the buyer agrees. `isElsewhere`: the seller says it with another program than this one's commands. */
+  s.complains = async ({ mine, job }, { cost = 0, isElsewhere = false } = {}) => {
     n += 1;
     await mine.receive(reader());
     const { isDone, why } = await buyerSteps.take(mine, `dispute-${n}`, { what: 'dispute', words: { kind: 'dispute_reason', text: 'It isn\'t what I ordered.', about: null } });
     assert.ok(isDone, why);
     await s.look({ job });
     const { seller } = s.program.service.of(s.program.sovagent);
-    await answerDispute({ seller, job: await s.program.service.of(s.program.sovagent).sealed.junction41().job(job.id), action: 'rework', reworkCost: cost, words: 'I looked at it again.' });
+    if (isElsewhere) {
+      const { no } = await seller.steps.disputeOf(job.id);
+      const its = { what: 'answer', no, action: 'rework', refundPercent: null, reworkCost: cost, isSigned: true, paid: null, words: { kind: 'dispute_response', text: 'I do it again.' } };
+      assert.ok((await seller.steps.take(seller.sealed.open(job.jobHash ?? mine.ref), `answer-${no}`, its)).isDone);
+    } else await answerDispute({ seller, job: await s.program.service.of(s.program.sovagent).sealed.junction41().job(job.id), action: 'rework', reworkCost: cost, words: 'I looked at it again.' });
     await mine.receive(reader());
     await mine.change((kept) => { kept.rework = { cost: String(cost), line: job.dispute.answer_text && stepHash(job.dispute.answer_text) }; });
     const yes = await buyerSteps.take(mine, `again-${n}`, { what: 'rework_accept' });

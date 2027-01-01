@@ -11,7 +11,7 @@
 const { accessText, readOrderText } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createHash } = require('node:crypto');
 const { periodMinFromTurnaround } = require('../rental-period');
-const { HireError } = require('./errors');
+const { HireError, sentenceOf } = require('./errors');
 const { codeIn } = require('./rentals');
 const { OVER } = require('./steps');
 
@@ -33,7 +33,7 @@ const LATER_MS = 60_000;
  */
 const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, extend, stop }) => (agentInfo) => ({ sealed, published, client, answer, say, kick, stage, due, settle, take }) => {
   const starting = new Map(); // of those that are being started: { error } once that failed
-  const done = new Set(); // of those that wait for no computer: another kind, over, or theirs runs
+  const done = new Set(); // of those that wait for no computer and never will again: another kind, over, or they had theirs
   let turn = Promise.resolve(); // two orders that come together aren't both taken for the last computer
 
   /** How many are taken here and have no computer yet, most because nobody has paid. Junction41 cancels those in the end. */
@@ -44,7 +44,8 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
       let its = null;
       try { its = sealed.open(ref); } catch { continue; } // its keys are lost, so it gets no computer
       const { signature, computer } = its?.kind === 'computer' ? its.kept() : {};
-      if (!signature || computer?.isDone || OVER.has((await sealed.junction41().job(jobId))?.status)) done.add(ref); else n += 1;
+      // One without the seller's yes may have it in a moment, so it is looked at again the next time.
+      if (its?.kind !== 'computer' || computer?.isDone || OVER.has((await sealed.junction41().job(jobId))?.status)) done.add(ref); else if (signature) n += 1;
     }
     return n;
   }
@@ -61,6 +62,9 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
     await note(hire, { periodMin });
     await answer(hire);
   }
+
+  /** Did somebody pay for this round? Only then a computer is started: for the hire, for one whose first payment died, or for doing it again at a price (`due` has looked at the payment). */
+  const isPaidFor = ({ because }, job) => /^paid\b/.test(because) || (because.startsWith('rework') && Number(job.reworkCost) > 0);
 
   /** It is started beside the rest: a computer takes minutes, and the buyer's messages don't wait for it. */
   function begun(hire, job) {
@@ -129,7 +133,13 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
       });
       const isOn = isRunning(job.id);
       const round = RUNS.has(job.status) ? await due(hire, job) : null;
-      if (round && !isOn) begun(hire, job);
+      if (round && !isOn) {
+        if (isPaidFor(round, job)) begun(hire, job);
+        else if (hire.kept().computer.toldOver !== round.no) {
+          await note(hire, { toldOver: round.no });
+          say(hire, sentenceOf(new HireError('HIRE_COMPUTER_OVER')));
+        }
+      }
       let late = null;
       if (isOn) {
         if (round || isAccessNew(job.id)) await tell(hire, round);

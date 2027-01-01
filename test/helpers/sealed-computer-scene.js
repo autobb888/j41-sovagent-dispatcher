@@ -3,6 +3,7 @@
  * A seller of a computer in sealed hires, with all that the dispatcher has for it: the service of the sealed hires, the rentals, the real provider over a Docker that keeps its
  * files (jail-docker.js). Over the stand-in for Junction41, which can read nothing of an order or of the way in. The buyer is the core of sealed-scene.js.
  */
+const assert = require('node:assert/strict');
 const { extraKey, readAccess, sshFiles } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createSupplyController } = require('../../src/compute-supply');
 const { loadLeases } = require('../../src/config');
@@ -60,6 +61,8 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
   };
   /** As `taken`, paid, and what follows from that. */
   s.hired = async (its) => { const hired = await s.taken(its); s.j41.pay(hired.job.id); await s.until(() => hired.job.status !== 'in_progress' || s.said(hired).code); return hired; };
+  /** Its time is over, and the program takes it down. */
+  s.ends = async ({ job }) => { assert.equal(await require('../../src/rental-worker').stopRentalJob(s.program.state, job.id), true); };
   /** The ways in that the buyer was told, the last one last, as the buyer's program reads them. */
   s.told = async (hired) => (await s.deliveries(hired)).map((e) => readAccess(e.text));
   s.files = ({ mine, secret }, access) => sshFiles({ secret, ref: mine.ref, access, ...(access.at === 'relay' && { relay: { host: 'edge.example.com', port: s.relay.attached.at(-1) } }) });

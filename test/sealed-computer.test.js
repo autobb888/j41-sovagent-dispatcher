@@ -93,6 +93,30 @@ test('two orders that come in one moment don\'t both get the one computer', asyn
   assert.deepEqual(both.map((h) => h.job.status).sort(), ['accepted', 'requested']);
 });
 
+test('two orders that wait for the one computer: the first that is taken has it, and the others wait on, also after a new start', async (t) => {
+  for (const isNew of [false, true]) {
+    const s = await createComputerScene(t);
+    const has = await s.hired();
+    const three = [await s.order(), await s.order(), await s.order()];
+    for (let i = 0; i < 2; i++) { for (const h of three) await s.look(h); } // each was seen while it waited
+    assert.deepEqual(three.map((h) => [h.job.status, s.said(h).code]), Array(3).fill(['requested', 'HIRE_COMPUTER_TAKEN']));
+    if (isNew) await s.restart();
+    has.job.status = 'completed';
+    await s.program.poll();
+    for (let i = 0; i < 2; i++) { for (const h of three) await s.look(h); }
+    assert.deepEqual(three.map((h) => h.job.status).sort(), ['accepted', 'requested', 'requested'], String(isNew));
+    const taken = three.find((h) => h.job.status === 'accepted');
+    s.j41.pay(taken.job.id);
+    await s.until(() => taken.job.status === 'delivered');
+    for (const h of three) await s.look(h);
+    assert.deepEqual(three.map((h) => h.job.status).sort(), ['delivered', 'requested', 'requested']);
+    taken.job.status = 'completed';
+    await s.program.poll();
+    for (let i = 0; i < 2; i++) { for (const h of three) await s.look(h); }
+    assert.deepEqual(three.map((h) => h.job.status).sort(), ['accepted', 'completed', 'requested'], 'then it is the turn of one more');
+  }
+});
+
 test('an order that nobody pays lets go of the computer once Junction41 has cancelled it', async (t) => {
   const s = await createComputerScene(t);
   const [first] = [await s.taken()];
@@ -175,14 +199,46 @@ test('after a restart the buyer hears nothing new where the way in is the same, 
   assert.equal(hired.job.deliveries, 1, 'and it is no new delivery');
 });
 
-test('a buyer who sends the computer back is told the way in anew, for the same computer', async (t) => {
+test('a buyer who sends the computer back is told the way in anew, for the same computer and the same time', async (t) => {
   const s = await createComputerScene(t);
   const hired = await s.hired();
+  const { expiresAt } = s.lease(hired);
   await s.sendBack(hired, 'It doesn\'t let me in.');
   await s.until(() => hired.job.deliveries === 2);
   assert.equal(hired.job.status, 'delivered');
   assert.equal((await s.told(hired)).length, 2);
-  assert.equal(s.docker.containers.length, 1);
+  assert.deepEqual([s.docker.containers.length, s.lease(hired).expiresAt], [1, expiresAt]);
+});
+
+test('once its time is over, a computer that is sent back isn\'t started again: nobody paid for that. Its owner hears it once, also over a new start', async (t) => {
+  const s = await createComputerScene(t);
+  const hired = await s.hired();
+  await s.ends(hired);
+  await s.sendBack(hired, 'I want to go on.');
+  const heard = () => s.lines.filter((line) => /its time is over, so it isn't started again/.test(line)).length;
+  for (const isNew of [false, true]) {
+    if (isNew) await s.restart();
+    for (let i = 0; i < 3; i++) await s.look(hired);
+    assert.deepEqual([hired.job.status, hired.job.deliveries, s.docker.containers.length, s.said(hired).code, heard()], ['in_progress', 1, 1, null, 1], String(isNew));
+  }
+  const next = await s.hired(); // and the computer is there for somebody who pays
+  assert.equal(next.job.status, 'delivered');
+});
+
+test('a dispute starts no computer that nobody paid for: to do it again is no answer here, and one that was given elsewhere starts one only if it was paid', async (t) => {
+  const s = await createComputerScene(t);
+  const hired = await s.hired();
+  await assert.rejects(s.complains(hired), { code: 'HIRE_COMPUTER_NO_REWORK', message: /--action refund/ });
+  assert.equal(hired.job.status, 'disputed');
+  for (const [cost, computers] of [[0, 1], [0.5, 2]]) {
+    const one = await createComputerScene(t);
+    const theirs = await one.hired();
+    await one.ends(theirs);
+    await one.complains(theirs, { cost, isElsewhere: true });
+    if (cost) one.j41.pay(theirs.job.id);
+    for (let i = 0; i < 3; i++) await one.look(theirs);
+    assert.deepEqual([one.docker.containers.length, theirs.job.deliveries], [computers, computers], `${cost}`);
+  }
 });
 
 test('a payment that dies takes the computer away. Paid once more, the buyer gets another one, with all that was paid for', async (t) => {

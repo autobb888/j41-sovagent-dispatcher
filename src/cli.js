@@ -23399,6 +23399,10 @@ program
             + 'and the dispatcher sends it by itself. Answer with --action refund or --action rejected.');
           process.exit(1);
         }
+        if (isSealed && job.serviceType === 'gpu-rental') {
+          console.error(`❌ ${require('./sealed-hires/errors').sentenceOf({ code: 'HIRE_COMPUTER_NO_REWORK' })}.`);
+          process.exit(1);
+        }
       }
 
       // Do not promise a rework the worker is going to refuse. Round 8: the operator
