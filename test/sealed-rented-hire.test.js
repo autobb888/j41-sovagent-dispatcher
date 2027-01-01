@@ -13,6 +13,7 @@ process.env.J41_ALLOW_INSECURE = '1';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readOrderText } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { createComputerScene } = require('./helpers/sealed-computer-scene');
 const { createModelScene } = require('./helpers/sealed-model-scene');
 const { createWayCli, SELLER } = require('./helpers/sealed-way-cli');
@@ -37,6 +38,8 @@ async function world(t, name, o) {
     await x.goes(() => is(x.job(out.jobId)));
     return { out, job: x.job(out.jobId) };
   };
+  /** The order as its seller reads it. */
+  x.reads = (jobId) => { const { sealed } = x.s.program.service.of(x.s.program.sovagent); return sealed.open(sealed.list().find((h) => h.jobId === jobId).ref).orderText(); };
   /** The wallet has only so much. */
   x.hasOnly = (satoshis) => { x.front = ({ at }) => (at === 'GET /v1/tx/utxos' ? { data: { utxos: [{ txid: 'ab'.repeat(32), vout: 0, satoshis, height: 10, address: x.me.address }] } } : undefined); };
   x.nothingOrdered = () => assert.deepEqual([x.s.j41.jobs.size, x.ordered.length, x.broadcasts.length], [0, 0, 0]);
@@ -58,6 +61,15 @@ test('a model: the words are optional, more than its least can be paid in advanc
   const x = await world(t, 'model');
   const { out, job } = await x.rents([], () => [...x.s.j41.jobs.values()].every((j) => x.s.book({ job: j })?.sealed?.isOpen));
   assert.deepEqual([out.sealed, x.ordered.length, job.status], [true, 0, 'in_progress']);
+  assert.equal(readOrderText('model', x.reads(job.id)), '', 'nobody wrote anything, and nothing of ours is put in its place');
+});
+
+test('who orders a computer without a word sends its seller none: only the key', async (t) => {
+  const x = await world(t, 'computer');
+  const { out } = await x.order();
+  await x.s.program.poll();
+  const { note, ssh } = readOrderText('computer', x.reads(out.jobId));
+  assert.deepEqual([note, ssh.split(' ')[0]], ['', 'ssh-ed25519']);
 });
 
 for (const name of Object.keys(KINDS)) {
@@ -140,6 +152,12 @@ for (const name of Object.keys(KINDS)) {
     const job = await x.orderedBefore('old', { description: WORDS, amount });
     const { out } = await x.order(['--request-id', 'old', '--description', WORDS, '--pay']);
     assert.deepEqual([out.code, out.jobId, out.sealed, out.isAgain, out.paid, x.broadcasts.length], ['HIRED', job.id, undefined, true, true, 1], JSON.stringify(out));
+    await x.orderedBefore('lost', { description: 'Another film.', amount, isNowhere: true });
+    const reads = x.s.j41.programs.get(SELLER);
+    x.s.j41.programs.set(SELLER, ['hire-1']);
+    const no = (await x.order(['--request-id', 'lost', '--description', 'Another film.'])).out;
+    assert.deepEqual([no.code, no.ordered, no.jobId], ['SELLER_PROGRAM_TOO_OLD', false, undefined], 'it never got there, so nothing is ordered');
+    x.s.j41.programs.set(SELLER, reads);
     await x.orderedBefore('lost', { description: 'Another film.', amount, isNowhere: true });
     const anew = (await x.order(['--request-id', 'lost', '--description', 'Another film.'])).out;
     assert.deepEqual([anew.code, anew.sealed, x.ordered.length, x.readable.length, x.s.j41.jobs.size], ['HIRED', true, 0, 1, 1], JSON.stringify(anew));
