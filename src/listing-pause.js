@@ -66,6 +66,7 @@ async function runListingPause({
   const result = {
     txid: null,
     statusWritten: false,
+    isStanding: false,
     statusSkip: null,
     chainChanged: [],
     chainSkipped: [],
@@ -119,6 +120,7 @@ async function runListingPause({
     const { planned } = written;
     result.txid = written.written ? written.txid : null;
     result.statusWritten = planned.statusWritten;
+    result.isStanding = planned.isStanding;
     result.chainChanged = planned.changed;
     result.leftPaused.push(...planned.leftAsIs);
     result.leftOpen = planned.leftOpen ?? [];
@@ -183,6 +185,7 @@ async function runListingPause({
 function printListingPauseResult(result, { paused, agentId, indent = '   ', log = console.log, warn = console.warn } = {}) {
   const verb = paused ? 'paused' : 'reactivated';
   if (result.txid) log(`${indent}On-chain txid: ${result.txid}`);
+  if (result.isStanding) log(`${indent}It is ${paused ? 'inactive' : 'active'} on its VerusID already, so nothing was written there, and it cost nothing.`);
   if (result.chainChanged.length > 0) log(`${indent}On-chain services ${verb}: ${result.chainChanged.join(', ')}`);
   if (result.leftOpen?.length > 0) {
     log(`${indent}Its listings stay as they are on its VerusID, because all of them don't fit into one update: ${result.leftOpen.join(', ')}. Its own status closes them, so nobody can hire it.`);
@@ -228,7 +231,10 @@ function writeFailureLines(e, { agentId, command, platformOnly = false } = {}) {
       + 'minutes), retry after it confirms.');
   }
   if (e && e.code === 'J41_TOO_OLD') return lines; // --platform-only needs the same route
-  if (!(e && e.txid) && !platformOnly && command) {
+  const isWaiting = e?.code === 'NODE_WRITE_WAITS';
+  if (isWaiting && command) lines.push(`Once it is in a block, mostly within minutes: j41-dispatcher ${command} ${agentId || '<agent-id>'}`);
+  // What the chain says of its status gates its hires, so switching it on beside the chain helps nobody while the chain's change is on its way.
+  if (!(e && e.txid) && !platformOnly && command && !(isWaiting && command === 'activate')) {
     lines.push(`Nothing was changed. To ${command === 'deactivate' ? 'stop hires' : 'take hires again'} without an `
       + `on-chain write: j41-dispatcher ${command} ${agentId || '<agent-id>'} --platform-only`);
   }

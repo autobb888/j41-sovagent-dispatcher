@@ -221,6 +221,12 @@ test('pause of a seller whose listings don\'t fit into one update: the status al
     if (isTooMuch) assert.match(said.join('\n'), /Its listings stay as they are on its VerusID, because all of them don't fit into one update: one, two, three, four, five, six, seven\. Its own status closes them, so nobody can hire it\./);
     else assert.doesNotMatch(said.join('\n'), /stay as they are/);
   }
+  // Where its status closes them already, closing it again writes nothing.
+  const shut = testKey();
+  const shutChain = movedChain(ids.map((id) => ({ ...TRANSLATE, id, name: id, status: 'active', text: 'y'.repeat(900) })), shut);
+  shutChain.elsewhere((cmm) => { delete cmm[offerKey]; Object.assign(cmm, require('../src/onchain-listing').textAdditions('listing.status', 'inactive', { network: 'verustest', form: 'new' })); });
+  const twice = await harness({ key: shut, over: { getIdentityRaw: shutChain.client.getIdentityRaw, broadcast: shutChain.client.broadcast } }).run({ paused: true, onChain: true });
+  assert.deepEqual([shutChain.sent, twice.txid, twice.statusWritten, twice.isStanding, twice.leftOpen], [[], null, false, true, ids]);
   // Turning them on again is refused where they don't fit: with the status alone it would look on, and nobody could hire it.
   const off = testKey();
   const closed = movedChain(ids.map((id) => ({ ...TRANSLATE, id, name: id, status: 'inactive', text: 'y'.repeat(900) })), off);
@@ -280,6 +286,23 @@ test('unpause with nothing to change on chain writes nothing', async () => {
   const r = await h.run({ paused: false, onChain: true });
   assert.equal(h.builds.length, 0);
   assert.equal(r.txid, null);
+});
+
+test('where all of it stands on the chain already, in either direction, nothing is written, nothing is paid, and that is said', async () => {
+  for (const [paused, word, services] of [[false, 'active', [svc('Chain A', 'active'), svc('Chain B', 'deprecated')]], [true, 'inactive', [svc('Chain A', 'inactive')]]]) {
+    const h = harness({ chain: { status: word, services } });
+    const r = await h.run({ paused, onChain: true });
+    assert.deepEqual([h.builds.length, h.calls.filter((c) => c.startsWith('broadcast')), r.txid, r.statusWritten, r.isStanding], [0, [], null, false, true], word);
+    assert.ok(h.calls.includes(`POST status:${word}`), 'the live switch is turned all the same');
+    const said = [];
+    printListingPauseResult(r, { paused, agentId: 'a1', log: (line) => said.push(line), warn: (line) => said.push(line) });
+    assert.match(said.join('\n'), new RegExp(`It is ${word} on its VerusID already, so nothing was written there, and it cost nothing\\.`));
+  }
+  const one = harness({ chain: { status: 'active', services: [svc('Chain A', 'inactive')] } });
+  const r = await one.run({ paused: false, onChain: true });
+  assert.deepEqual([one.builds.length, r.isStanding, statusOf(one.builds[0].vdxfAdditions)], [1, false, 'active'], 'one listing that is closed is enough to write');
+  const none = require('../src/onchain-listing').planPauseWrite({ identity: { ...identity({ services: [] }, testKey()).identity, contentmultimap: {} } }, { paused: false });
+  assert.deepEqual([none.isStanding, none.statusWritten, statusOf(none.vdxfAdditions)], [false, true, 'active'], 'a status that isn\'t there is none');
 });
 
 test('shouldWriteChainActiveOnActivate: invite is the floodgate', () => {
@@ -421,6 +444,14 @@ test('a failed write shows J41\'s detail and the retry-after-confirm hint (m-4)'
   assert.deepEqual(other, [], 'no detail, no rejection, --platform-only: nothing to add');
   assert.equal(writeFailureLines(Object.assign(new Error('x'), { txid: 'ab' }), { agentId: 'a1', command: 'activate' }).length, 0,
     'a txid was sent: never "nothing was changed"');
+});
+
+test('while an earlier change waits for its block: activate says that, and not to go on without the chain, which doesn\'t help', () => {
+  const waits = Object.assign(new Error('An earlier change of this VerusID isn\'t in a block yet.'), { code: 'NODE_WRITE_WAITS' });
+  assert.deepEqual(writeFailureLines(waits, { agentId: 'a1', command: 'activate' }), ['Once it is in a block, mostly within minutes: j41-dispatcher activate a1']);
+  const off = writeFailureLines(waits, { agentId: 'a1', command: 'deactivate' }).join('\n');
+  assert.match(off, /Once it is in a block, mostly within minutes: j41-dispatcher deactivate a1/);
+  assert.match(off, /deactivate a1 --platform-only/, 'hires can be stopped at once all the same');
 });
 
 test('the pause commands fail the exit code on a listing error, and keep the local state in step (m-1)', () => {

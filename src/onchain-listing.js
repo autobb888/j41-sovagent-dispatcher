@@ -332,7 +332,8 @@ function planReprice(identityData, { name, priceText, listingType, listingCurren
  * inactive service active, or only those in `onlyNames` when given, and the agent status active when writeStatus). A
  * retired (deprecated) service is never touched. keepServices writes the status only. Returns the additions (null
  * when nothing changes), the names changed, and every service name the identity lists (those are never edited
- * through the API). A pause that changes listings has `ifTooLong`: the status alone, which closes all of them too.
+ * through the API). A pause that changes listings has `ifTooLong`: the status alone, which closes all of them too. `isStanding`: no listing changes and the
+ * status is that one already, so nothing is written, and nothing paid.
  */
 function planPauseWrite(identityData, { paused, keepServices = false, writeStatus = true, onlyNames = null }) {
   const additions = {};
@@ -361,12 +362,15 @@ function planPauseWrite(identityData, { paused, keepServices = false, writeStatu
     });
     if (changed.length > 0) Object.assign(additions, servicesAdditions(services, identityData));
   }
-  const statusWritten = paused || writeStatus;
-  if (statusWritten) Object.assign(additions, textAdditions('listing.status', paused ? 'inactive' : 'active', namesOf(identityData && identityData.identity)));
+  const word = paused ? 'inactive' : 'active';
+  const isStanding = (paused || writeStatus) && changed.length === 0 && require('./buyer-allowlist').readChainSalesStatus(identityData) === word;
+  const statusWritten = (paused || writeStatus) && !isStanding;
+  if (statusWritten) Object.assign(additions, textAdditions('listing.status', word, namesOf(identityData && identityData.identity)));
   return {
     ok: true,
     vdxfAdditions: Object.keys(additions).length > 0 ? additions : null,
     statusWritten,
+    isStanding,
     changed,
     leftAsIs,
     onChainNames,
@@ -818,6 +822,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
     try { rawhex = await build(); } catch (e) {
       if (e.code !== 'IDENTITY_TOO_LARGE' || !planned.ifTooLong) throw e;
       planned = planned.ifTooLong;
+      if (!planned.vdxfAdditions) return { written: false, txid: null, planned }; // it is closed already, and that closes all of them
     }
   }
   // The guard (Task 3 review I-1): decode the identity being spent and the one just built, and refuse to broadcast

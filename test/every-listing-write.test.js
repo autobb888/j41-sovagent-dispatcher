@@ -251,5 +251,5 @@ test('a sovagent whose status and listings say two things: activate brings back 
     assert.doesNotMatch(said, /✅|unset/, args[0]);
   }
   await n.go(1, 'sales-mode', 'a', 'open');
-  await n.go(1, 'activate', 'a');
+  assert.match(await n.go(0, 'activate', 'a'), /It is active on its VerusID already, so nothing was written there, and it cost nothing\./);
 });
