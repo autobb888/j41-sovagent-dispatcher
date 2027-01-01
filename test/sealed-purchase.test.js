@@ -186,6 +186,23 @@ test('Junction41 can\'t see that two orders are for the same, so this program sa
   assert.equal(x.j41.jobs.size, 3);
 });
 
+test('an open order from before its file said what is the same: found by what its terms ask, in the form of then and of now', async (t) => {
+  const x = await createPurchaseScene(t);
+  const file = (id) => x.files().map((name) => path.join(x.agentDir, 'data-purchases', name)).find((at) => JSON.parse(fs.readFileSync(at, 'utf8')).jobId === id);
+  for (const [asks, isOld] of [[RED, false], [RED, true], [{ whole: true }, true], [{ where: ['color:eq:red', 'n:gte:3'], sort: 'n:desc', limit: '4', q: 'row' }, true]]) {
+    const before = (await x.buy(asks)).result;
+    assert.equal(before.code, 'DATA_READY', before.message);
+    const at = file(before.jobId);
+    const { same, ...state } = JSON.parse(fs.readFileSync(at, 'utf8'));
+    assert.match(same, /^[0-9a-f]{64}$/);
+    const { bytes, ...terms } = state.terms;
+    fs.writeFileSync(at, JSON.stringify(isOld ? { ...state, terms: { ...terms, v: 2, sale: 7 } } : state));
+    const { result } = await x.buy(asks, { purchase: 'p-1' });
+    assert.deepEqual([result.code, result.message.includes(before.jobId)], ['ORDER_OPEN_ALREADY', true], `${JSON.stringify(asks)} ${result.message}`);
+    fs.writeFileSync(at, JSON.stringify({ ...state, over: { stage: 'closed' } }));
+  }
+});
+
 test('the seller declines: it ends here with their reason, and the next command orders anew', async (t) => {
   const x = await createPurchaseScene(t);
   await x.program.service.stop();

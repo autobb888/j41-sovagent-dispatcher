@@ -242,6 +242,8 @@ function costOf({ terms, price }) {
 const askedOf = ({ record: { seller, datasetId }, question, purchase }) => toHex(hashes.sha256(Buffer.from(canonicalJson({ seller, dataset: datasetId, question, ...(purchase && { purchase }) }))));
 /** The same without whose purchase it is: two of them ask the same. */
 const sameOf = ({ record, question }) => askedOf({ record, question });
+/** That of a purchase's file. One from before has none, and the terms of its order say what was asked. */
+const sameIn = ({ same, record, terms }) => same ?? (record && terms && sameOf({ record, question: Object.fromEntries(['buy', 'where', 'q', 'sort', 'limit'].filter((key) => terms[key] !== undefined).map((key) => [key, terms[key]])) }));
 /** The purchases that haven't ended. */
 const byNewest = (states) => states.filter((s) => s && !s.over).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (b.sale ?? 0) - (a.sale ?? 0));
 const newest = (o) => byNewest(readPurchases(o.agentDir)).find((s) => s.asked === o.asked);
@@ -380,7 +382,7 @@ async function findOrder(o) {
 /** Another purchase from here that asks the same and isn't paid. Junction41 can't see that two orders are for the same thing, so nobody else would say it. */
 async function openBeside(o) {
   for (const s of byNewest(readPurchases(o.agentDir))) {
-    if (s.same !== sameOf(o) || s.asked === o.asked || !['hired', 'sealed'].includes(s.step)) continue;
+    if (s.asked === o.asked || !['hired', 'sealed'].includes(s.step) || sameIn(s) !== sameOf(o)) continue;
     const job = await jobById({ client: o.client }, s.jobId).catch((e) => { if (e.statusCode === 404) return null; throw e; });
     if (job && OPEN.includes(checkJob(job).sale.stage) && !job.payment?.txid) return s;
   }

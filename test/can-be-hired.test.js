@@ -31,7 +31,7 @@ const isNot = async (o, code, text) => {
 test('one whose listing, mark and key are there, with its dispatcher running, can be hired; who reads its hires is said', async () => {
   assert.deepEqual(await says(), [true, null, 'shop can be hired now. No server of Junction41 can read its hires']);
   // Of data and skills Junction41 sees more, so there it says less.
-  for (const kind of ['data', 'skill']) assert.deepEqual(await says({ kind }), [true, null, 'shop can sell now. Its orders are sealed: Junction41 doesn\'t get them'], kind);
+  for (const kind of ['data', 'skill']) assert.deepEqual(await says({ kind }), [true, null, 'shop can sell now. Its orders are sealed: Junction41 doesn\'t get them, unless a buyer sends them as proof in a dispute'], kind);
 });
 
 test('each thing in the way is named, with what to do', async () => {

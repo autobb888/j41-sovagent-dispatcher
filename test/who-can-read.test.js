@@ -87,7 +87,7 @@ test('the orders of a sovagent: never "can\'t" where Junction41 can', () => {
   for (const type of LISTING_KINDS) assert.doesNotMatch(ordersLine('x', type), /undefined/, type);
   for (const type of ['data', 'skill']) {
     assert.match(ordersLine('x', type), /nobody can order from it now, because every order is sealed and it takes none yet\. What to do says j41-dispatcher doctor\.$/);
-    assert.match(ordersLine('x', type, { isSealed: true, sovguard: 'off' }), /: no server of Junction41 can read them\. It sees what was paid and how large each delivery is, and from that (often|nearly always) which /);
+    assert.match(ordersLine('x', type, { isSealed: true, sovguard: 'off' }), /: no server of Junction41 can read them, unless a buyer sends them as proof in a dispute\. It sees what was paid and how large each delivery is, and from that (often|nearly always) which /);
   }
   for (const [type, kind, also] of [['compute', 'computer', 'nor the way into the computer'], ['model', 'model', 'nor the calls']]) {
     assert.deepEqual([whoCanRead(kind).junction41, whoCanRead(`sealed-${kind}`).junction41], ['yes', 'no']);
@@ -135,7 +135,7 @@ test('privacy: a line for each sovagent that sells, by what it sells and what it
   };
   fs.writeFileSync(path.join(base, 'agents', 'seals', 'sovguard-said.json'), JSON.stringify({ said: 'off' }));
   const said = await run();
-  for (const line of ['Buyers\' orders to seals: no server of Junction41 can read them.\n', 'Buyers\' orders to reads: it can\'t be hired now, ', 'Buyers\' orders to rows: nobody can order from it now, ', 'Buyers\' orders to folder: nobody can order from it now, ', 'Buyers\' orders to sold: no server of Junction41 can read them. It sees what was paid', 'Buyers\' orders to calls: nobody can order from it now, ', 'Buyers\' orders to gpu: nobody can order from it now, ', 'Buyers\' orders to box: no server of Junction41 can read them, nor the way into the computer.']) assert.ok(said.includes(line), said);
+  for (const line of ['Buyers\' orders to seals: no server of Junction41 can read them.\n', 'Buyers\' orders to reads: it can\'t be hired now, ', 'Buyers\' orders to rows: nobody can order from it now, ', 'Buyers\' orders to folder: nobody can order from it now, ', 'Buyers\' orders to sold: no server of Junction41 can read them, unless a buyer sends them as proof in a dispute. It sees what was paid', 'Buyers\' orders to calls: nobody can order from it now, ', 'Buyers\' orders to gpu: nobody can order from it now, ', 'Buyers\' orders to box: no server of Junction41 can read them, nor the way into the computer.']) assert.ok(said.includes(line), said);
   assert.doesNotMatch(said, /orders to buys/);
   assert.ok(said.includes(whoCanRead('sealed-hire').short) && said.includes('Payments are on the public chain'), said);
   // A Junction41 that doesn't take these kinds sealed yet: whoever orders one orders it readably.

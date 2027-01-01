@@ -88,8 +88,8 @@ const READABLE_ORDERS = {
 const SEALED_ORDERS = {
   computer: 'no server of Junction41 can read them, nor the way into the computer',
   model: 'no server of Junction41 can read them, nor the calls',
-  data: 'no server of Junction41 can read them. It sees what was paid and how large each delivery is, and from that often which data it was',
-  skill: 'no server of Junction41 can read them. It sees what was paid and how large each delivery is, and from that nearly always which skill it was',
+  data: 'no server of Junction41 can read them, unless a buyer sends them as proof in a dispute. It sees what was paid and how large each delivery is, and from that often which data it was',
+  skill: 'no server of Junction41 can read them, unless a buyer sends them as proof in a dispute. It sees what was paid and how large each delivery is, and from that nearly always which skill it was',
 };
 /**
  * What Junction41 can read of the orders that a sovagent gets. All of it is only hired sealed: `isSealed` says whether it takes such hires, and `sovguard` is

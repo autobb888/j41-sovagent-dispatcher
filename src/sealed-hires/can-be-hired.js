@@ -69,7 +69,7 @@ const HERE = {
 };
 const PUBLISH = { data: 'j41-dispatcher datasets publish <sovagent>', skill: 'j41-dispatcher skill publish <sovagent> <folder>' };
 /** What Junction41 gets of a hire. Of data and skills it sees more than of work (who-can-read.js), so there it says no more than this. */
-const READS = { agent: 'No server of Junction41 can read its hires', data: 'Its orders are sealed: Junction41 doesn\'t get them' };
+const READS = { agent: 'No server of Junction41 can read its hires', data: 'Its orders are sealed: Junction41 doesn\'t get them, unless a buyer sends them as proof in a dispute' };
 /**
  * { id, canBe, code, text, why, todo }: `text` is one line for a person, of the two. `canBe` is null where that can't be known just now. `kind`: what it sells, 'agent' (work), 'data'
  * or 'skill'.
