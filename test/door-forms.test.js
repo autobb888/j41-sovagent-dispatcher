@@ -10,6 +10,7 @@ const { runPurchasesCommand } = require('../src/door/command');
 const { purchaseOf } = require('../src/door/routes');
 const { runApprovalsCommand } = require('../src/harness-approvals');
 const { door } = require('../src/junction41-rules');
+const { readersOf } = require('../src/who-can-read');
 const { createDataScene } = require('./helpers/door-data-scene');
 const { createDoorScene } = require('./helpers/door-scene');
 const { asOurs, madeUpSovguard } = require('./helpers/made-up-sovguard');
@@ -65,7 +66,8 @@ test('a hire of the version before that Junction41 can read says so, and data sa
   const d = await createDataScene(t, { rules: [] });
   await d.open();
   const data = await saidOf(d, d.wish('a'));
-  assert.deepEqual(data.price.readers, ['Junction41 can read this order, but not its data', 'Junction41 reads the question and the messages, and in a dispute the data too: the buyer then hands over its key']);
+  assert.deepEqual(data.price.readers, readersOf({ kind: 'data', isSealed: true }));
+  assert.match(data.price.readers.join(' '), /^Junction41 doesn't get your order or what you buy Junction41 sees what was paid and how large the delivery is/);
   assert.deepEqual(data.p.readers, data.price.readers);
   for (const text of data.texts) for (const line of data.price.readers) assert.ok(text.includes(line), text);
 });

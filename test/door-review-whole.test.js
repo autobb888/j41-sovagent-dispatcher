@@ -273,8 +273,7 @@ test('data that the owner complained about elsewhere: the program doesn\'t take 
   await x.open();
   const { id } = await x.goesTo((await x.does(POST, x.wish('a'))).id, 'delivered');
   const job = x.jobs()[0];
-  Object.assign(job, { dispute: { raised_by: job.view.buyerVerusId, action: 'pending', reason_signature: 'the owner\'s' } });
-  job.view.status = 'disputed';
-  x.tells('job.disputed', job.view.id);
-  await leavesItAlone(x, id, () => job.view.status);
+  x.j41.dispute(job.id, job.buyer, 'the owner\'s');
+  x.tells('job.disputed', job.id);
+  await leavesItAlone(x, id, () => job.status);
 });

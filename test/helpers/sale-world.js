@@ -389,6 +389,7 @@ function orderRoutes(j41, identities, { refusal, viewOf }) {
     ['POST', /^\/auth\/consent\/verify$/, 'login', () => ({ data: { success: true }, cookie: 'verus_session=test-session; Path=/' })],
     ['GET', /^\/v1\/agents\/([^/]+)$/, 'agent', (id) => (identities.get(id) ? { data: { id, verusId: id, name: 'shop', qualifiedName: 'shop.sovdata@', kind: 'data', status: 'active' } } : refusal(404, 'NOT_FOUND'))],
     ['GET', /^\/v1\/datasets\/([^/]+)\/([^/]+)$/, 'dataset', (seller, id) => (j41.shelf.has(`${seller}/${id}`) ? { data: structuredClone(j41.shelf.get(`${seller}/${id}`).view) } : refusal(404, 'DATASET_NOT_FOUND'))],
+    ['GET', /^\/v1\/datasets$/, 'dataset', () => ({ data: [...j41.shelf.values()].map(({ view }) => structuredClone(view)).filter((view) => view.kind !== 'package') })],
     ['POST', /^\/v1\/datasets\/([^/]+)\/([^/]+)\/price$/, 'price', price],
     ['POST', /^\/v1\/datasets\/sales$/, 'number', number],
     ['GET', /^\/v1\/jobs\/message\/request$/, 'text', textToSign],
@@ -640,19 +641,22 @@ function copyWithoutRoot({ agentDir, id, edition, fields, rows, source }) {
 /**
  * What `datasets publish` leaves: the copies, editions.json and the catalog. Each dataset: {id, edition, content, kind?,
  * price?, wholePrice?, currency?, fields?, status?, rowsWithoutRoot?}. Without `content` the copy that is there is published again.
+ * Of a skill `pack` is what packFolder of skills/package.js gives, and `needs` what it was packed with.
  */
 async function publish(agentDir, datasets, now = () => new Date()) {
   const records = [];
-  for (const { id, edition = 1, content, kind = 'rows', price, wholePrice, currency = 'VRSCTEST', fields = kind === 'rows' ? FIELDS : [], status = 'active', rowsWithoutRoot } of datasets) {
+  for (const { id, pack, needs, edition = 1, content = pack?.zip, kind = pack ? 'package' : 'rows', price, wholePrice, currency = 'VRSCTEST', fields = kind === 'rows' ? FIELDS : [], status = 'active', rowsWithoutRoot } of datasets) {
     const source = path.join(agentDir, `${id}.${kind === 'rows' ? 'jsonl' : 'bin'}`);
+    const ofPack = pack && { format: 'skill-md', licence: 'MIT', needs };
     if (content !== undefined) fs.writeFileSync(source, content);
     if (rowsWithoutRoot) copyWithoutRoot({ agentDir, id, edition, fields, rows: rowsWithoutRoot, source });
     const copy = content === undefined || rowsWithoutRoot ? readEdition(agentDir, id, edition)
-      : await buildEdition({ agentDir, dataset: { id, kind, edition, fields }, sourceFile: source, now });
+      : await buildEdition({ agentDir, dataset: { id, kind, edition, fields, ...ofPack }, sourceFile: source, now });
     records.push({
       datasetId: id, title: 'T', description: '', kind, rows: copy.rows, bytes: copy.bytes, fields, status,
       ...(price && { pricing: { currency, amount: price } }), ...(wholePrice && { wholePrice: { currency, amount: wholePrice } }),
       ...(kind === 'file' && { fileName: 'a.txt', mediaType: 'text/plain' }),
+      ...(pack && { fileName: `${id}.zip`, mediaType: 'application/zip', ...ofPack, filesSha256: pack.list.sha256 }),
       edition: { number: edition, date: copy.date, sha256: copy.sha256, ...(copy.rowsRoot && { rowsRoot: copy.rowsRoot }) },
     });
   }

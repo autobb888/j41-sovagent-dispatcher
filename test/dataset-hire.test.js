@@ -3,8 +3,8 @@
  * The buyer names a dataset (design 2026-12-15 §3.4).
  *  - `hire … --dataset <id>` makes a question of --where, --q, --sort, --limit or --whole, by the fields that the
  *    dataset declares and the rules that Junction41 has too. What becomes of it: dataset-sale-buyer.test.js;
- *  - no auto-pick when a seller has several datasets; one `default` dataset keeps the legacy hire unchanged;
- *  - the quote, the open and the paid pages of `default` use the legacy path;
+ *  - nothing is picked when no dataset is named, and `default`, whose order Junction41 could read, can't be ordered any more;
+ *  - the open and the paid pages of a hire of `default` from before use the path of then;
  *  - a busy door's Retry-After is honoured with a bounded retry.
  * Every Junction41 and door call here is a fake: nothing is signed or posted against a live network.
  */
@@ -13,12 +13,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const goldens = require('./fixtures/dataset-terms-goldens.json');
-const {
-  parseWhereFlags, planDatasetHire, createDatasetHire,
-} = require('../src/dataset-hire');
-const { fetchDatasetQuote, datasetQuoteUrl, fetchHonouringRetryAfter } = require('../src/dataset-quote');
+const { parseWhereFlags, planDatasetHire } = require('../src/dataset-hire');
+const { fetchHonouringRetryAfter } = require('../src/dataset-quote');
 const { fetchDatasetPage } = require('../src/dataset-fetch');
 const { keyOf } = require('./helpers/key-of');
 const { goldenWif } = require('./helpers/signing-goldens');
@@ -122,8 +119,6 @@ test('--new-since asks for what was seen from the first second of that day on, b
   const old = await ask({ where: ['observed_at:contains:2026-12'] }, text);
   assert.deepEqual(old.question, { buy: 'rows', where: [{ field: 'observed_at', op: 'contains', value: '2026-12' }] });
   assert.equal((await ask({ whole: true }, text)).ok, true);
-  const legacy = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, color: 'red', newSince: '2026-12-20' });
-  assert.match(legacy.message, /legacy dataset \(default\)/);
 });
 
 test('--where: an undeclared field, a missing op or value, or an unknown op is refused', () => {
@@ -137,80 +132,13 @@ test('--where: an undeclared field, a missing op or value, or an unknown op is r
 
 // ── choosing the dataset ───────────────────────────────────────────────────────
 
-test('the hire of `default`: the line with DataFilter in it is signed, the terms are posted without v', async () => {
-  const golden = goldens.hireLines.find((c) => !('v' in c.datasetTerms));
-  const p = golden.params;
-  const base = golden.line.replace(`DataFilter:${golden.termsHash}|`, '');
-  const posted = [];
-  const signed = [];
-  const agent = {
-    defaultCurrency: 'VRSCTEST',
-    client: {
-      async getService(id) { assert.equal(id, 'svc-default'); return { sovguard: true }; }, // as the golden line says it
-      async getJobRequestMessage(q) {
-        assert.equal(q.sovguardEnabled, true);
-        assert.equal(q.timestamp, p.timestamp);
-        assert.equal(q.sellerVerusId, p.sellerVerusId);
-        assert.equal(Object.prototype.hasOwnProperty.call(q, 'datasetTerms'), false, 'the filter never rides the GET');
-        return { message: base };
-      },
-      async createJob(body) { posted.push(body); return { id: 'job-1', status: 'requested' }; },
-    },
-  };
-  const plan = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, ...golden.datasetTerms });
-  const job = await createDatasetHire({
-    agent, sellerVerusId: p.sellerVerusId, description: p.description,
-    amount: p.amount, currency: p.currency, serviceId: 'svc-default', terms: plan.terms,
-    now: () => p.timestamp * 1000,
-    key: keyOf({ wif: 'wif' }, { signMessage: async (message) => { signed.push(message); return 'sig'; } }),
-  });
-  assert.equal(job.id, 'job-1');
-  assert.deepEqual(signed, [golden.line]);
-  assert.deepEqual(posted, [{
-    sellerVerusId: p.sellerVerusId, description: p.description, amount: p.amount, currency: p.currency, serviceId: 'svc-default',
-    sovguardEnabled: true, timestamp: p.timestamp, signature: 'sig', datasetTerms: golden.datasetTerms,
-  }]);
-});
-
-test('the hire of `default` has SovGuard only where the listing says yes, and says which in the line and in the order', async () => {
-  const golden = goldens.hireLines.find((c) => !('v' in c.datasetTerms));
-  const { params: p } = golden;
-  for (const listing of [{ sovguard: false }, {}]) {
-    const [signed, posted] = [[], []];
-    const client = { getService: async () => listing, getJobRequestMessage: async (q) => ({ message: buildJobRequestMessage(q) }), createJob: async (body) => { posted.push(body); return { id: 'job-1' }; } };
-    await createDatasetHire({
-      agent: { client }, ...p, serviceId: 'svc-default', terms: golden.datasetTerms, now: () => p.timestamp * 1000,
-      key: keyOf({ wif: 'wif' }, { signMessage: async (message) => { signed.push(message); return 'sig'; } }),
-    });
-    assert.deepEqual([signed, posted.map((b) => b.sovguardEnabled)], [[golden.line.replace('SovGuard:yes', 'SovGuard:no')], [false]]);
-  }
-});
-
-test('the hire of `default` signs nothing when Junction41\'s line isn\'t the one of this order, or its own could be read in two ways', async () => {
-  const golden = goldens.hireLines.find((c) => !('v' in c.datasetTerms));
-  const { params: p } = golden;
-  const base = golden.line.replace(`DataFilter:${golden.termsHash}|`, '');
-  const hire = (order, client) => createDatasetHire({
-    agent: { client: { getService: async () => ({ sovguard: true }), createJob: () => assert.fail('it was sent'), ...client } }, ...p, ...order, terms: golden.datasetTerms, now: () => p.timestamp * 1000,
-    key: keyOf({ wif: 'wif' }, { signMessage: () => assert.fail('it was signed') }),
-  });
-  for (const [message, field] of [
-    [undefined, 'kind of text'], [base.replace('J41-JOB', 'J41-ACCEPT'), 'kind of text'], [base.replace(p.sellerVerusId, 'iSomebodyElse'), 'seller'], [base.replace(`Ts:${p.timestamp}`, 'Ts:1'), 'time'],
-    [base.replace(/Amt:[^ ]+/, 'Amt:9.0000'), 'amount'], [base.replace(p.description, `${p.description} and more`), 'description'], [golden.line, 'dataset terms'],
-  ]) {
-    await assert.rejects(hire({}, { getJobRequestMessage: async () => ({ message }) }), (e) => e.code === 'HIRE_TEXT_DIFFERS' && e.message.includes(`It differs in: ${field}.`), field);
-  }
-  const description = base.slice(base.indexOf('|Amt:'), base.indexOf('|Ts:'));
-  await assert.rejects(hire({ description }, { getJobRequestMessage: async (q) => ({ message: buildJobRequestMessage(q) }) }), { code: 'HIRE_LINE_UNCLEAR' });
-});
-
 test('the flags make a question, typed by the fields of the dataset that Junction41 lists', async () => {
   const client = fakeClient([record(), DEFAULT]);
   const ask = (flags) => planDatasetHire({ client, seller: SELLER, dataset: 'orchard-2026', ...flags });
   const plan = await ask({ where: ['color:eq:red'] });
   assert.equal(plan.ok, true, plan.message);
-  assert.deepEqual(client.calls, [['getDataset', SELLER, 'orchard-2026']]);
-  assert.deepEqual([plan.version, plan.datasetId, plan.record.serviceId, plan.notes], [2, 'orchard-2026', 'svc-orchard', []]);
+  assert.deepEqual(client.calls, [['getDatasets', { seller: SELLER, limit: 100 }]], 'the seller\'s whole list is asked for, and not this one');
+  assert.deepEqual([plan.datasetId, plan.record.serviceId, plan.notes], ['orchard-2026', 'svc-orchard', []]);
   assert.deepEqual(plan.question, { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] });
   const all = await ask({
     where: ['color:in:red,green', 'weight_g:gte:150', 'weight_g:lte:220.5', 'organic:eq:true', 'variety:contains:crisp'], q: 'ripe firm', sort: 'weight_g:desc', limit: '25',
@@ -255,23 +183,17 @@ test('a dataset of another seller is not the one that was asked for', async () =
     const plan = await planDatasetHire({ client: fakeClient([record({ seller: of })]), seller, dataset: 'orchard-2026' });
     assert.deepEqual([plan.ok, plan.code], [false, 'SELLER_DIFFERS'], `${seller} ${of}`);
   }
-  // Also the one that is chosen because the seller has no other.
-  const chosen = await planDatasetHire({ client: fakeClient([{ ...DEFAULT, seller: other }]), seller: SELLER, color: 'red' });
-  assert.deepEqual([chosen.ok, chosen.code], [false, 'SELLER_DIFFERS']);
 });
 
 test('a seller with two datasets needs --dataset (no auto-pick), and is told which', async () => {
   const client = fakeClient([record(), DEFAULT]);
-  const plan = await planDatasetHire({ client, seller: SELLER, color: 'red' });
+  const plan = await planDatasetHire({ client, seller: SELLER });
   assert.equal(plan.ok, false);
   assert.equal(plan.code, 'DATASET_REQUIRED');
   assert.match(plan.message, /orchard-2026/);
   assert.match(plan.message, /default/);
   assert.match(plan.message, /--dataset/);
   assert.deepEqual(client.calls, [['getDatasets', { seller: SELLER, limit: 100 }]]);
-  // More than one page is several too.
-  const paged = await planDatasetHire({ client: fakeClient([DEFAULT], { nextCursor: 'abc' }), seller: SELLER, color: 'red' });
-  assert.equal(paged.code, 'DATASET_REQUIRED');
 });
 
 test('a seller whose one dataset is a catalog dataset still needs --dataset, and is told its name', async () => {
@@ -281,51 +203,29 @@ test('a seller whose one dataset is a catalog dataset still needs --dataset, and
   assert.match(plan.message, /--dataset orchard-2026/);
 });
 
-test('legacy hire unchanged: one `default` dataset, no --dataset, the v1 bytes, the legacy quote path naming the seller', async () => {
-  const client = fakeClient([DEFAULT]);
-  const plan = await planDatasetHire({ client, seller: SELLER, color: 'red' });
-  assert.equal(plan.ok, true, plan.message);
-  assert.equal(plan.version, 1);
-  assert.equal(plan.datasetId, 'default');
-  assert.equal(plan.named, false);
-  assert.match(plan.note, /default/);
-  const golden = goldens.hireLines.find((c) => !('v' in c.datasetTerms));
-  assert.deepEqual(plan.built.posted, golden.datasetTerms);
-  assert.equal(plan.built.hash, golden.termsHash);
-  assert.equal(plan.built.canonical, goldens.v1[0].canonical);
-  // --dataset default is the same hire.
-  const named = await planDatasetHire({ client: fakeClient([DEFAULT, record()]), seller: SELLER, dataset: 'default', color: 'red' });
-  assert.equal(named.ok, true, named.message);
-  assert.equal(named.built.hash, golden.termsHash);
-  // The legacy quote: today's params, then seller= last.
-  assert.equal(
-    datasetQuoteUrl(ORIGIN, SELLER, plan.terms),
-    `${ORIGIN}/j41/datasets/orchard-apples.json?quote=1&color=red&seller=${SELLER}`,
-  );
-  const seen = [];
-  const q = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, terms: plan.terms,
-    fetchImpl: async (url) => { seen.push(String(url)); return { ok: true, status: 200, json: async () => ({ quote: true, matchCount: 2, unitPrice: '0.00010000', amount: '0.00020000' }) }; },
-  });
-  assert.equal(q.ok, true, q.message);
-  assert.deepEqual(seen, [`${ORIGIN}/j41/datasets/orchard-apples.json?quote=1&color=red&seller=${SELLER}`]);
-});
-
-test('the legacy flags are for `default` only; --where is for a catalog dataset only', async () => {
+test('`default` can\'t be ordered any more, whichever way it is named, and nothing is ordered in its place', async () => {
+  for (const flags of [{ color: 'red' }, { dataset: 'default', color: 'red' }, { dataset: 'default' }, { dataset: 'default', where: ['color:eq:red'] }, { dataset: 'default', whole: true }, {}]) {
+    const plan = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, ...flags });
+    assert.deepEqual([plan.ok, plan.code], [false, 'DATASET_OLD_FORM'], JSON.stringify(flags));
+    assert.match(plan.message, /could be read by Junction41\. Every order is sealed now, so nothing was ordered/);
+  }
   const catalog = await planDatasetHire({ client: fakeClient([record()]), seller: SELLER, dataset: 'orchard-2026', color: 'red' });
   assert.equal(catalog.code, 'VALIDATION_ERROR');
-  assert.match(catalog.message, /--where/);
-  for (const flags of [{ where: ['color:eq:red'] }, { sort: 'color:asc' }, { limit: '5' }, { whole: true }]) {
-    const legacy = await planDatasetHire({ client: fakeClient([DEFAULT]), seller: SELLER, dataset: 'default', color: 'red', ...flags });
-    assert.equal(legacy.code, 'VALIDATION_ERROR', JSON.stringify(flags));
-    assert.match(legacy.message, /--color/);
+  assert.match(catalog.message, /takes --where/);
+});
+
+test('a dataset on a later page is found, and every page is asked for whichever it is', async () => {
+  const list = Array.from({ length: 5 }, (_, i) => record({ datasetId: `d-${i}` }));
+  for (const wanted of ['d-0', 'd-4']) {
+    const asked = [];
+    const client = { getDatasets: async ({ cursor = 0, seller }) => { asked.push([seller, cursor]); return { data: list.slice(cursor, cursor + 2), nextCursor: cursor + 2 < 5 ? cursor + 2 : null }; } };
+    assert.equal((await planDatasetHire({ client, seller: SELLER, dataset: wanted, whole: true })).record.datasetId, wanted);
+    assert.deepEqual(asked, [[SELLER, 0], [SELLER, 2], [SELLER, 4]]);
   }
 });
 
 test('the CLI refuses locally what Junction41 refuses, with its codes', async () => {
   const c = () => fakeClient([record(), DEFAULT]);
-  // The legacy dataset is sold by a filter, never whole.
-  assert.equal((await planDatasetHire({ client: c(), seller: SELLER, dataset: 'default' })).code, 'DATASET_TERMS_REQUIRED');
   // Nine conditions, an op that does not fit, an enum value not declared, a bad question: VALIDATION_ERROR.
   const nine = Array.from({ length: 9 }, () => 'weight_g:gte:1');
   for (const where of [nine, ['variety:gte:5'], ['color:contains:re'], ['color:eq:purple']]) {
@@ -337,14 +237,13 @@ test('the CLI refuses locally what Junction41 refuses, with its codes', async ()
   // A dataset id that is not one, a dataset the seller does not sell, a seller with none for sale.
   assert.equal((await planDatasetHire({ client: c(), seller: SELLER, dataset: 'Bad_ID' })).code, 'VALIDATION_ERROR');
   assert.equal((await planDatasetHire({ client: c(), seller: SELLER, dataset: 'pears' })).code, 'DATASET_NOT_FOUND');
-  const none = await planDatasetHire({ client: fakeClient([], { state: 'unreachable' }), seller: SELLER, color: 'red' });
+  const none = await planDatasetHire({ client: fakeClient([], { state: 'unreachable' }), seller: SELLER });
   assert.equal(none.code, 'DATASET_NOT_AVAILABLE');
   assert.match(none.message, /unreachable/);
 });
 
-// ── the quote ──────────────────────────────────────────────────────────────────
+// ── a door that is busy ─────────────────────────────────────────────────────────
 
-const aQuote = (over = {}) => ({ quote: true, unit: 'row', unitPrice: '0.00010000', matchCount: 3, units: 3, amount: '0.00030000', ...over });
 const reply = (status, body, headers = {}) => ({
   ok: status >= 200 && status < 300,
   status,
@@ -352,63 +251,36 @@ const reply = (status, body, headers = {}) => ({
   json: async () => body,
 });
 
-test('a quote is refused when its price isn\'t the rows times the price of one, or it holds rows', async () => {
-  const ask = (body) => fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
-    fetchImpl: async () => reply(200, body),
-  });
-  assert.equal((await ask(aQuote())).ok, true);
-  assert.equal((await ask(aQuote({ items: [{ color: 'red' }] }))).code, 'DATASET_QUOTE');
-  assert.equal((await ask(aQuote({ amount: '0.00010000' }))).code, 'DATASET_QUOTE');
-});
-
-test('a door that does not serve the seller is DATASET_SELLER_UNKNOWN; a currency refusal keeps its code', async () => {
-  const unknown = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
-    fetchImpl: async () => reply(404, { error: 'DATASET_SELLER_UNKNOWN', message: 'No data agent of this door has that i-address.' }),
-  });
-  assert.equal(unknown.ok, false);
-  assert.equal(unknown.code, 'DATASET_SELLER_UNKNOWN');
-  assert.match(unknown.message, /i-address/);
-});
-
 test('a busy or rate-limited door is asked again after its Retry-After, a bounded number of times, never in a tight loop', async () => {
   const run = async (status, headers, okAfter = Infinity) => {
     let calls = 0;
     const sleeps = [];
-    const r = await fetchDatasetQuote({
-      origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
-      sleep: async (ms) => { sleeps.push(ms); },
-      fetchImpl: async () => {
-        calls += 1;
-        if (calls > 10) throw new Error('unbounded retry');
-        if (calls > okAfter) return reply(200, aQuote());
-        return reply(status, { error: status === 503 ? 'DATASET_BUSY' : 'DATASET_RATE_LIMITED', message: 'Try again shortly.' }, headers);
-      },
-    });
+    const r = await fetchHonouringRetryAfter(async () => {
+      calls += 1;
+      if (calls > 10) throw new Error('unbounded retry');
+      return calls > okAfter ? reply(200, {}) : reply(status, {}, headers);
+    }, `${ORIGIN}/x`, undefined, { sleep: async (ms) => { sleeps.push(ms); } });
     return { r, calls, sleeps };
   };
   const recovered = await run(503, { 'retry-after': '5' }, 1);
-  assert.equal(recovered.r.ok, true, recovered.r.message);
+  assert.equal(recovered.r.res.status, 200);
   assert.equal(recovered.calls, 2);
   assert.deepEqual(recovered.sleeps, [5000]);
 
   const busy = await run(503, { 'retry-after': '2' });
-  assert.equal(busy.r.ok, false);
-  assert.equal(busy.r.code, 'DATASET_BUSY');
+  assert.equal(busy.r.res.status, 503);
   assert.equal(busy.calls, 3, 'three asks in all');
   assert.deepEqual(busy.sleeps, [2000, 2000]);
   assert.equal(busy.r.retryAfter, 2);
 
   const limited = await run(429, { 'retry-after': '0' });
-  assert.equal(limited.r.code, 'DATASET_RATE_LIMITED');
+  assert.equal(limited.r.res.status, 429);
   assert.deepEqual(limited.sleeps, [1000, 1000], 'a zero Retry-After still waits a second');
 
   const long = await run(429, { 'retry-after': '60' });
   assert.equal(long.calls, 1, 'a wait past the bound is not taken: the caller is told to come back');
   assert.deepEqual(long.sleeps, []);
-  assert.equal(long.r.code, 'DATASET_RATE_LIMITED');
-  assert.match(long.r.message, /60 s/);
+  assert.equal(long.r.retryAfter, 60);
 
   const none = await run(503, {});
   assert.equal(none.calls, 1, 'no Retry-After: not asked again');
@@ -440,27 +312,6 @@ test('a retried answer\'s body is released before the wait (a web stream is canc
   ];
   const again = await fetchHonouringRetryAfter(async () => broken.shift(), 'http://door/x', undefined, { sleep: async () => {} });
   assert.equal(again.res.status, 200);
-});
-
-test('a busy answer that is not JSON keeps its wait in the refusal', async () => {
-  const notJson = (status, headers) => ({ ...reply(status, null, headers), json: async () => { throw new SyntaxError('Unexpected token <'); } });
-  const r = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
-    sleep: async () => {},
-    fetchImpl: async () => notJson(503, { 'retry-after': '60' }),
-  });
-  assert.equal(r.ok, false);
-  assert.equal(r.code, 'DATASET_QUOTE_UNAVAILABLE');
-  assert.equal(r.retryAfter, 60);
-  assert.match(r.message, /503/);
-  assert.match(r.message, /60 s/);
-  // A 200 that is not JSON is still a plain refusal, with no wait.
-  const plain = await fetchDatasetQuote({
-    origin: ORIGIN, seller: SELLER, terms: { color: 'red' },
-    fetchImpl: async () => notJson(200, {}),
-  });
-  assert.equal(plain.code, 'DATASET_QUOTE_UNAVAILABLE');
-  assert.equal(plain.retryAfter, undefined);
 });
 
 // ── the paid pages ─────────────────────────────────────────────────────────────
@@ -530,20 +381,14 @@ const between = (from, to) => {
   return CLI.slice(a, b);
 };
 
-test('cli hire: --dataset and repeatable --where; the dataset is planned before the gate, and quoted before it is signed', () => {
+test('cli hire: --dataset and repeatable --where; the dataset is planned before the gate, and data goes no other way than sealed', () => {
   const hire = between(".command('hire <buyer-agent-id> <seller>')", ".command('buyers')") + fs.readFileSync(path.join(__dirname, '../src/buy/hire-run.js'), 'utf8');
   assert.match(hire, /\.option\('--dataset <id>'/);
   assert.match(hire, /\.option\('--where <field:op:value>',[^\n]*\(value, acc\) => \{ acc\.push\(value\); return acc; \}, \[\]\)/);
   const plan = hire.indexOf('planDatasetHire(');
-  const gate = hire.indexOf('assertHireAllowed(');
-  const quote = hire.indexOf('fetchDatasetQuote(');
-  const create = hire.indexOf('createDatasetHire(');
-  assert.ok(plan > -1 && plan < gate, 'the dataset is chosen before the hire gate');
-  assert.ok(quote < create, 'the quote is read before the hire is signed');
-  assert.match(hire.slice(quote, quote + 400), /seller: datasetPlan\.record\.seller/);
-  assert.match(hire.slice(create, create + 600), /terms: datasetPlan\.terms/);
-  assert.match(hire.slice(create, create + 600), /serviceId: options\.service/);
-  assert.doesNotMatch(hire, /pickDatasetService/, 'no auto-pick of a single dataset service');
+  assert.ok(plan > -1 && plan < hire.indexOf('assertHireAllowed('), 'the dataset is chosen before the hire gate');
+  assert.match(hire, /buyData\(\{\s*client: agent\.client, sealed: tools\.sealedBuyerOf\(/);
+  assert.doesNotMatch(hire, /pickDatasetService|createDatasetHire/);
 });
 
 // ── final fix wave (I-1 b): every page with one bearer ──

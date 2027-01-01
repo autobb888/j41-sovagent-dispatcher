@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  datasetTermsCanonical, datasetTermsHash, datasetDeliveryHash, descriptionCarriesFilter,
+  datasetTermsCanonical, datasetTermsHash, datasetDeliveryHash,
 } = require('../src/dataset-terms');
 const { mintDatasetToken, readDatasetToken } = require('../src/dataset-token');
 const { jobPaymentReady } = require('../src/job-payment');
@@ -15,8 +15,6 @@ test('dataset terms hash is stable', () => {
   assert.equal(datasetTermsCanonical({ color: 'red', taste: 'sweet' }), '{"color":"red","taste":"sweet","v":1}');
   assert.equal(datasetTermsCanonical({ color: 'red', kind: '' }).includes('kind'), false);
   assert.equal(datasetDeliveryHash({ datasetTerms: { hash: a, color: 'red' } }), a);
-  assert.equal(descriptionCarriesFilter('color=red'), true);
-  assert.equal(descriptionCarriesFilter('Dataset hire'), false);
 });
 
 test('a dataset job is paid only when payment.verified is true', () => {

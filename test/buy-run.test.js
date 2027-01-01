@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scene, JOB, SELLER } = require('./helpers/pay-scene');
-const { setUp, buy, jobsOf } = require('./helpers/sale-buyer');
+const { createPurchaseScene } = require('./helpers/sealed-purchase-scene');
 const { whyOver, withFee, sumOf } = require('../src/buy/max-total');
 const { runHire } = require('../src/buy/hire-run');
 
@@ -52,12 +52,12 @@ test('a fee that is higher in the order than it should be isn\'t paid either', a
 });
 
 test('data: above --max-total nothing is ordered, and an open order isn\'t gone on with', async (t) => {
-  const world = await setUp(t);
-  const none = await buy(world, undefined, { maxTotal: '0.01364999' });
-  assert.deepEqual([none.result.code, none.result.total, none.asked.length, jobsOf(world).length], ['OVER_MAX_TOTAL', '0.01365', 0, 0]);
-  const made = await buy(world, undefined, { maxTotal: '0.01365' });
-  assert.deepEqual([made.result.code, jobsOf(world).length], ['DATA_READY', 1]);
-  assert.equal((await buy(world, undefined, { maxTotal: '0.01' })).result.code, 'OVER_MAX_TOTAL');
+  const x = await createPurchaseScene(t);
+  const none = await x.buy(undefined, { maxTotal: '0.02099999' });
+  assert.deepEqual([none.result.code, none.result.total, none.asked.length, x.j41.jobs.size], ['OVER_MAX_TOTAL', '0.021', 0, 0]);
+  const made = await x.buy(undefined, { maxTotal: '0.021' });
+  assert.deepEqual([made.result.code, x.j41.jobs.size], ['DATA_READY', 1]);
+  assert.equal((await x.buy(undefined, { maxTotal: '0.01' })).result.code, 'OVER_MAX_TOTAL');
 });
 
 test('to the satoshi, for every kind of number', () => {

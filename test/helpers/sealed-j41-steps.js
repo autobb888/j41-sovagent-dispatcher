@@ -145,7 +145,7 @@ function createSteps({ No, add, now, checkSigned, shownOf }) {
       add(job, { by: who, event: 'dispute_withdrawn', text, signature: b.signature });
     },
     async 'end-session'(job) { inStatus(job, 'in_progress'); job.endAsked = (job.endAsked ?? 0) + 1; },
-    async cancel(job, who) { only(who, job.buyer); inStatus(job, 'requested'); job.status = 'cancelled'; },
+    async cancel(job, who) { only(who, job.buyer); inStatus(job, 'requested'); job.status = 'cancelled'; if (job.sale) Object.assign(job.sale, { stage: 'closed', answerBy: null }); },
     async 'worker-attached'(job, who) { only(who, job.seller); job.attached = (job.attached ?? 0) + 1; },
     async 'worker-attach-failed'(job, who, b) { only(who, job.seller); job.attachFailed = b.reason; },
     async pause(job, who) { only(who, job.seller); if (job.status !== 'in_progress') throw new No(400, 'INVALID_STATE'); job.status = 'paused'; },

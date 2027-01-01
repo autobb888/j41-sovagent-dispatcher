@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isScript, readPackageResult, scriptsFirst } = require('@junction41/sovagent-sdk/sovskills');
 const { allSkills } = require('../src/skills/store');
+const { sealedSkillShop } = require('./helpers/sealed-skill-shop');
+const { BUYER } = require('./helpers/sealed-purchase-scene');
 const { skillShop } = require('./helpers/skill-buyer');
 const { paymentsOf, run } = require('./helpers/sale-buyer');
 const { SKILL, folderWith, newFolder, serveSeller, skillSeller } = require('./helpers/skills');
@@ -62,13 +64,11 @@ test('a paid skill, from the folder of its seller to that of an AI, and a list t
   const folder = folderWith(t, SKILL);
   const published = await seller.publish(folder, { ...GIVEN, id: 'get-weather', price: '0.5', currency: 'VRSCTEST' });
   assert.equal(published.ok, true, published.message);
-  const shop = await skillShop(t, folder);
-  Object.assign(shop.page, pageOf(seller, 'get-weather', { seller: shop.seller, serviceId: 'svc-skill' }));
-  shop.world.j41.shelf.get(`${shop.seller}/get-weather`).view = shop.page;
-  shop.sold = fs.readFileSync(seller.copy('get-weather', 1).file);
-  const { said, stderr } = await shop.json(['get', shop.seller, 'get-weather', '--as', 'buyer-1', '--yes', '--max-total', '0.6']);
+  const shop = await sealedSkillShop(t, folder, { needs: GIVEN.needs });
+  Object.assign(shop.page, pageOf(seller, 'get-weather', { seller: shop.seller, serviceId: 'svc-skill', catalogState: 'verified' }));
+  const { said, stderr } = await shop.json(['get', shop.seller, 'get-weather', '--as', 'one', '--yes', '--max-total', '0.6']);
   assert.equal(said.ok, true, `${said.message} ${stderr}`);
-  assert.equal(paymentsOf(shop.world).length, 1);
+  assert.equal(shop.x.payments().length, 1);
   const ai = fs.realpathSync(newFolder(t, 'ai-'));
   const good = shop.skills.answer;
   shop.skills.answer = { ...good, signature: `${good.signature.slice(0, -8)}AAAAAAA=` };
@@ -84,10 +84,10 @@ test('a paid skill, from the folder of its seller to that of an AI, and a list t
 });
 
 test('show, updates, trust and result', async (t) => {
-  const shop = await skillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
+  const shop = await sealedSkillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
   const page = await shop.run(['show', `${shop.seller}/get-weather`]);
   assert.match(page.stdout, /isn't on this computer yet/);
-  const { said } = await shop.json(['get', shop.seller, 'get-weather', '--as', 'buyer-1', '--yes']);
+  const { said } = await shop.json(['get', shop.seller, 'get-weather', '--as', 'one', '--yes']);
   assert.equal(said.ok, true, said.message);
   const file = await shop.run(['show', 'get-weather', 'scripts/get.py']);
   assert.match(file.stdout, /│ import sys/);
@@ -100,28 +100,28 @@ test('show, updates, trust and result', async (t) => {
   assert.deepEqual(news.said.skills.map((s) => [s.newEdition, s.files.added, s.newNeeds.keys]), [[2, ['b.md'], ['API key of example.com']]]);
 
   shop.world.identities.add({ iAddress: shop.seller, address: shop.world.agent.address });
-  const trust = await shop.json(['trust', 'add', shop.world.buyer.iAddress]);
-  assert.deepEqual(trust.said.trusted.map((w) => w.who), [shop.world.buyer.iAddress]);
-  assert.equal((await shop.json(['trust', 'remove', shop.world.buyer.iAddress])).said.trusted.length, 0);
+  const trust = await shop.json(['trust', 'add', BUYER]);
+  assert.deepEqual(trust.said.trusted.map((w) => w.who), [BUYER]);
+  assert.equal((await shop.json(['trust', 'remove', BUYER])).said.trusted.length, 0);
 
   const sent = [];
-  shop.skills.client.postSkillResult = (body) => { sent.push(body); return { signer: shop.world.buyer.iAddress, ...body }; };
-  const shown = await shop.json(['result', 'get-weather', '--as', 'buyer-1', '--warning', 'takes']);
+  shop.skills.client.postSkillResult = (body) => { sent.push(body); return { signer: BUYER, ...body }; };
+  const shown = await shop.json(['result', 'get-weather', '--as', 'one', '--warning', 'takes']);
   assert.deepEqual([shown.said.code, sent.length], ['SKILL_RESULT_PREVIEW', 0]);
-  const done = await shop.json(['result', 'get-weather', '--as', 'buyer-1', '--warning', 'takes', '--yes']);
+  const done = await shop.json(['result', 'get-weather', '--as', 'one', '--warning', 'takes', '--yes']);
   assert.equal(done.said.ok, true, done.said.message);
   const { package: about, result, reason } = readPackageResult(sent[0].text);
   assert.deepEqual([about, result, reason], [shop.sha256, 'warning', 'takes']);
   assert.ok(sent[0].signature);
 
   const agents = path.join(shop.dir, 'agents');
-  fs.cpSync(path.join(agents, 'buyer-1'), path.join(agents, 'buyer-2'), { recursive: true });
+  fs.cpSync(path.join(agents, 'one'), path.join(agents, 'two'), { recursive: true });
   const which = await shop.json(['result', 'get-weather', '--nothing-found']);
   assert.deepEqual([which.said.code, which.said.message], ['BUYER_NEEDED', 'Say with --as which sovagent of this computer signs it. They are listed by: j41-dispatcher buyers']);
 });
 
 test('the mark of the seller stands beside its skills, before one is bought and after', async (t) => {
-  const shop = await skillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
+  const shop = await sealedSkillShop(t, folderWith(t, SKILL), { needs: GIVEN.needs });
   const warning = [{ kind: 'made_up', text: 'Junction41 stopped this account.' }];
   const { before } = shop.world.j41;
   shop.world.j41.before = async (...args) => (args[4].url.startsWith('/v1/warnings?') ? { data: [{ account: shop.seller, warning }] } : before(...args));
@@ -131,7 +131,7 @@ test('the mark of the seller stands beside its skills, before one is bought and 
   assert.deepEqual(JSON.parse((await run(shop.world, ['listings', '--kind', 'skill', '--json'])).stdout).rows[0].warning, warning);
   shop.page.warning = warning;
   assert.match((await shop.run(['show', `${shop.seller}/get-weather`])).stdout, mark);
-  assert.equal((await shop.json(['get', shop.seller, 'get-weather', '--as', 'buyer-1', '--yes'])).said.ok, true);
+  assert.equal((await shop.json(['get', shop.seller, 'get-weather', '--as', 'one', '--yes'])).said.ok, true);
   assert.match((await shop.run(['show', 'get-weather'])).stdout, mark);
   assert.deepEqual((await shop.json(['show', 'get-weather'])).said.warning, warning);
   assert.match((await shop.run(['add', 'get-weather', '--to', newFolder(t, 'ai-')], atTerminal('n'))).stdout, mark);

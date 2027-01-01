@@ -78,7 +78,7 @@ function skillWorld(t) {
     const before = pages.get(key) ?? [];
     const page = {
       seller, sellerName: 'shop.agentplatform@', datasetId: id, title: 'Get weather', description: 'Says the weather of a place.', kind: 'package', format: format ?? 'skill-md', licence: 'MIT',
-      serviceId: 'svc-skill', free: true, wholePrice: null, pricing: null, rows: 0, bytes: pack.bytes, fields: [], fileName: `${id}.zip`, mediaType: 'application/zip',
+      serviceId: 'svc-skill', free: true, wholePrice: null, pricing: null, catalogState: 'verified', rows: 0, bytes: pack.bytes, fields: [], fileName: `${id}.zip`, mediaType: 'application/zip',
       edition: { number: before.length + 1, date: '2026-12-20T10:00:00.000Z', sha256: pack.sha256, rowsRoot: null }, needs: needsOf(needs), filesSha256: pack.list.sha256,
       files: scriptsFirst(pack.list.files).map((f) => ({ ...f, isScript: isScript(f.path) })), freeAt: `https://shop.example.com/j41/skills/${seller}/${id}/${before.length + 1}/package.zip`,
       found: { nothing: 0, warnings: 0 }, results: [], warning: null, says: { notLookedAt: SAYS.notLookedAt, laterEditions: 'You get this edition. A later one isn\'t included.' }, ...over,

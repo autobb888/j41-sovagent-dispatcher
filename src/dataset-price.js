@@ -54,35 +54,6 @@ function quoteDataset({ matchCount, unitPrice } = {}) {
   };
 }
 
-/** The amount is exactly the door's quote. */
-function assertDatasetHireAmount({ amount, quote } = {}) {
-  if (!quote || quote.ok !== true) {
-    return {
-      ok: false,
-      code: (quote && quote.code) || 'DATASET_QUOTE',
-      message: (quote && quote.message) || 'No price for this question.',
-    };
-  }
-  if (quote.units === 0) {
-    return {
-      ok: false,
-      code: 'DATASET_NO_ROWS',
-      message: 'This question matches nothing, so there is nothing to charge and no hire is created.',
-    };
-  }
-  const paid = satsOf(amount);
-  if (!paid.ok) return { ok: false, code: 'BAD_AMOUNT', message: paid.error || 'amount is not valid' };
-  if (paid.sats !== quote.amountSats) {
-    return {
-      ok: false,
-      code: 'DATASET_PRICE',
-      message: `This question matches ${quote.units} row${quote.units === 1 ? '' : 's'} at ${quote.unitPrice} each. The price is ${quote.amount}. Pass --amount ${quote.amount}.`,
-      quote,
-    };
-  }
-  return { ok: true, quote };
-}
-
 function paymentCoversQuote({ paid, quote } = {}) {
   if (!quote || quote.ok !== true) {
     return { ok: false, code: (quote && quote.code) || 'DATASET_QUOTE', quote };
@@ -112,6 +83,5 @@ module.exports = {
   satsOf,
   quoteDataset,
   sameCurrency,
-  assertDatasetHireAmount,
   paymentCoversQuote,
 };

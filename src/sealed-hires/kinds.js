@@ -9,7 +9,7 @@
 const { orderKindOf } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { serviceTypeOf } = require('../onchain-listing');
 
-const TAKEN = Object.freeze(['work']);
+const TAKEN = Object.freeze(['work', 'data']);
 /** So often it is asked for a kind that wasn't there the last time. */
 const ASK_AGAIN_MS = 60_000;
 
@@ -18,6 +18,12 @@ const kindOf = (entry) => orderKindOf(serviceTypeOf(entry, null));
 const isOn = (entry) => (entry.status ?? 'active') === 'active';
 /** Is this one on, and of one of these kinds? */
 const isHiredSealed = (takes = TAKEN) => (entry) => isOn(entry) && takes.includes(kindOf(entry));
+
+/**
+ * What was bought in this sealed hire, in the words of who-can-read.js: 'data', 'skill', or undefined for work. A skill is ordered as data is: only its record says that it
+ * is one, which the buyer keeps with the hire, and the seller notes when they open the order (`soldAs`).
+ */
+const soldAs = (hire) => (hire.kind !== 'data' ? undefined : hire.kept().soldAs ?? (hire.kept().saleRecord?.kind === 'package' ? 'skill' : 'data'));
 
 /**
  * What Junction41 takes sealed, one for the whole program: `(types, client)` gives a function that says it for a kind of listing. One that was named stays, and nobody
@@ -36,4 +42,4 @@ function createKindsThere({ now = Date.now } = {}) {
   };
 }
 
-module.exports = { TAKEN, createKindsThere, isHiredSealed, kindOf };
+module.exports = { TAKEN, createKindsThere, isHiredSealed, kindOf, soldAs };

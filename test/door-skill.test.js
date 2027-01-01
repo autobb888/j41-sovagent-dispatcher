@@ -8,9 +8,7 @@ const { harnessRoutes } = require('../src/harness-api');
 const { purchaseOf } = require('../src/door/routes');
 const { allSkills } = require('../src/skills/store');
 const { createDataScene } = require('./helpers/door-data-scene');
-const { doorGoesFirst } = require('./helpers/door-scene');
-const { deliverBytes } = require('./helpers/sale-world');
-const { skillShop } = require('./helpers/skill-buyer');
+const { sealedSkillShop } = require('./helpers/sealed-skill-shop');
 const { SKILL, folderWith } = require('./helpers/skills');
 const { NOT_SAID } = require('../src/warning-mark');
 
@@ -18,11 +16,9 @@ const POST = 'POST /v1/harness/purchases';
 const RULE = { effect: 'allow', kind: 'skill', modes: ['once'], maxTotal: '5', dailyCap: '20' };
 
 async function scene(t, { rules = [RULE, { ...RULE, kind: 'any' }], ...over } = {}) {
-  const ends = doorGoesFirst(t);
-  const shop = await skillShop(t, folderWith(t, SKILL), { needs: { programs: ['python3'], websites: ['api.example.com'] }, ...over });
-  const x = await createDataScene(t, { world: shop.world, ends, rules });
+  const shop = await sealedSkillShop(t, folderWith(t, SKILL), { needs: { programs: ['python3'], websites: ['api.example.com'] }, make: createDataScene, scene: { rules }, ...over });
+  const { x } = shop;
   x.shop = shop;
-  x.answers = (job) => deliverBytes(shop.world, job, shop.sold);
   x.wish = (key, more = {}) => ({ idempotencyKey: key, kind: 'skill', seller: shop.seller, listingId: 'svc-skill', datasetId: 'get-weather', maxTotal: '1', ...more });
   await x.open();
   return x;
@@ -35,7 +31,7 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   assert.deepEqual([found.purchase.available, found.purchase.price, found.purchase.total, found.purchase.currency], [true, '0.50000000', '0.52500000', 'VRSCTEST']);
   const price = await x.does(`${POST}/price`, x.wish('a'));
   assert.deepEqual([price.state, price.total, price.edition, price.sovguard], ['placed', '0.52500000', 1, { toBuyer: null, toSeller: null }]);
-  assert.match(price.readers.join(' '), /^Junction41 can read this order, but not the skill /);
+  assert.match(price.readers.join(' '), /^Junction41 doesn't get your order or what you buy .*From that it can nearly always tell which skill it was/);
   assert.match(price.terms.lines.join(' '), /If the skill fails its check, the seller has 24 hours for a second try\..* Junction41 checks the skill only if you send the key/);
   assert.doesNotMatch([...price.readers, ...price.terms.lines].join(' '), /\bdata\b/);
 
@@ -44,7 +40,8 @@ test('a skill is found, bought once and checked; it lies with the others, and no
   const p = await x.goesTo(id, 'delivered');
   assert.deepEqual([p.kind, p.datasetId, p.whole, p.spent, p.files.length, x.sent()], ['skill', 'get-weather', true, '0.52500000', 1, 1]);
   assert.deepEqual(p.next, ['accept', 'dispute']);
-  assert.ok((await x.call(`GET /v1/harness/purchases/${id}/files/1`)).body.equals(x.shop.zip));
+  const zip = await x.call(`GET /v1/harness/purchases/${id}/files/1`);
+  assert.ok(Buffer.isBuffer(zip.body) && zip.body.equals(x.shop.zip), JSON.stringify([zip.status, zip.body]).slice(0, 400));
   assert.equal((await x.call(`GET /v1/harness/purchases/${id}/rows`)).code, 'wrong_state');
   const [about] = allSkills(x.dir).skills;
   assert.deepEqual([about.id, about.sha256, about.jobId, about.added ?? []], ['get-weather', x.shop.sha256, p.jobId, []]);

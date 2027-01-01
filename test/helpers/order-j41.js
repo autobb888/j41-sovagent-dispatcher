@@ -13,6 +13,8 @@
 const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const { J41Agent } = require('@junction41/sovagent-sdk');
+const { checkedOrderFacts } = require('@junction41/sovagent-sdk/dist/hires/facts.js');
+const { READS_HIRE, newOrder } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const texts = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { listingTermsHash } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { jobHashOf } = require('../../src/hire-signature');
@@ -336,12 +338,24 @@ async function serveOrders(t, o = {}) {
   return w;
 }
 
-/** Orders work as the version before did, readable. The SDK of now looks which kind a listing is, and refuses work: here it hears that it is a model. */
-async function orderedAsBefore(agent, order) {
-  const listing = await agent.client.getService(order.serviceId);
-  const getService = agent.client.getService;
-  agent.client.getService = async () => ({ ...listing, serviceType: 'api-endpoint' });
-  try { return await agent.createJob(order); } finally { agent.client.getService = getService; }
+/** Orders as the version before did, readable: a whole order where both programs read those, else the line of before. The SDK of now makes neither any more, and signs only what it is given. */
+async function orderedAsBefore(agent, { sellerVerusId, serviceId, description, amount, currency, termsHash, sovguardEnabled, ...more }) {
+  const { client } = agent;
+  const post = async (body) => (await client.request('POST', '/v1/jobs', body)).data;
+  const isChecked = await agent.isCheckedForMe(sovguardEnabled);
+  const timestamp = Math.floor(Date.now() / 1000);
+  const listing = await client.getService(serviceId);
+  if (client.reads.includes(READS_HIRE) && listing.reads?.includes(READS_HIRE) && !more.deadline && !more.dataTerms) {
+    const facts = checkedOrderFacts(await client.getOrderFacts(serviceId), sellerVerusId);
+    if (termsHash !== undefined && termsHash !== facts.termsHash) throw new Error('OFFER_CHANGED');
+    const { line } = newOrder({
+      from: await agent.ownIAddressForSigning(), facts, words: description, amount, currency, payTo: more.paymentAddress, sovguardToBuyer: isChecked ? 'j41' : null, now: timestamp,
+    });
+    return post({ line, words: description, signature: await agent._signMessageBuilt(line) });
+  }
+  const asked = { sellerVerusId, description, amount, currency, deadline: more.deadline, timestamp, sovguardEnabled: sovguardEnabled ?? (listing.sovguard === true || isChecked), dataTerms: more.dataTerms };
+  const paymentAddress = more.paymentAddress ?? (await client.getAgentPaymentAddress(sellerVerusId).catch(() => ({}))).address;
+  return post({ ...more, ...asked, serviceId, ...(paymentAddress && { paymentAddress }), signature: await agent._signMessageBuilt(texts.buildJobRequestMessage(asked)) });
 }
 
 module.exports = { orderedAsBefore, createOrders, serveOrders, No };

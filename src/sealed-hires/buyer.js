@@ -45,7 +45,7 @@ function createBuyer(o) {
   /** The files of a delivery come here by themselves, sealed: Junction41 deletes them some days after the end, and the hire may end without the buyer. */
   async function bringFiles(hire, job) {
     const at = `${job.status} ${job.sealed.last}`;
-    if (!DELIVERED.has(job.status) || !hire.isAccepted || ['now', at].includes(brought.get(hire.ref))) return;
+    if (hire.kind === 'data' || !DELIVERED.has(job.status) || !hire.isAccepted || ['now', at].includes(brought.get(hire.ref))) return;
     brought.set(hire.ref, 'now');
     let is = null;
     try {

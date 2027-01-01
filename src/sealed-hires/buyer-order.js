@@ -8,12 +8,14 @@
  * sent. So a crash at any point leaves one order, and never a paid one that can't be read.
  */
 const { randomUUID } = require('node:crypto');
-const { hireAmount } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { hireAmount, saleKeyPair, saleOrder } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { saleAmount, toHex } = require('@junction41/sovagent-sdk/sovdata');
 const { paymentDiffers, viewDiffers } = require('@junction41/sovagent-sdk/dist/hires/view.js');
 const { declinedLine, jobAlreadyPaid } = require('../hire-pay');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
 const { fateOf, partsOf, waitOf } = require('./junction41');
+const { createKindsThere } = require('./kinds');
 const { askedOf, satsOf } = require('./order-check');
 const { takesNoneOfOurs } = require('./other-side');
 
@@ -43,13 +45,14 @@ function checkShown(hire, job, { isToPay = false } = {}) {
  * @param {(text: string) => Promise<string>} o.sign - createSealedBuyerSigner
  * @param {(o: object) => Promise<boolean|null>} o.checkSigned - signedBy of hire-signature.js
  * @param {object} o.sovguard - sovguard.js: whose this side has, and whom it doesn't order from
+ * @param {(types: string[], client: object) => Promise<(type: string) => boolean>} [o.kindsThere] - what Junction41 takes sealed (kinds.js)
  * @param {(jobId: string, o: {who: string, amount: number, payTo?: string}) => boolean} o.noteSeller - whom it is ordered from, and `payTo`, their owner, who is paid where
  *   somebody runs the seller; false: this job was somebody else's
  */
-function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned, sovguard, noteSeller, now = Date.now, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
+function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned, sovguard, noteSeller, now = Date.now, kindsThere = createKindsThere({ now }), sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }) }) {
   const seconds = () => Math.floor(now() / 1000);
-  /** `bounty`: the hash of the line of the bounty that this is the award of (award.js). */
-  const wishOf = ({ seller, service, amount, currency, deadline, text, bounty }) => ({ seller, service, amount: hireAmount(amount), currency, deadline, text, ...(bounty && { bounty }) });
+  /** `bounty`: the hash of the line of the bounty that this is the award of (award.js). `sale`: what is bought of data or a skill, `terms` and `record` of the SDK's readSale; it has no text of its own. */
+  const wishOf = ({ seller, service, amount, currency, deadline, text, bounty, sale }) => ({ seller, service, amount: hireAmount(amount), currency, deadline, ...(sale ? { sale: sale.terms } : { text }), ...(bounty && { bounty }) });
 
   /** The order that was made with this number before, or null. */
   function noted(id) {
@@ -75,13 +78,22 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     await sealed.drop(hire.ref);
   }
 
-  async function make(id, wish, says, { listing, guard, entered }) {
-    const saysForm = listing.form === 'offer' || Boolean(wish.bounty) || await says.readsForm(); // an offer has no other order, nor has a bounty
+  /** The text of an order for data or a skill: its terms, with the address that only this hire has the key of. That key and the record stay with the hire, for the look before it is paid and to open what comes. */
+  function saleText({ terms, record }, parties) {
+    return {
+      kind: 'data',
+      text: saleOrder(terms, record, parties),
+      async keepToo({ jobSecret }) { return { saleKey: toHex((await saleKeyPair(jobSecret, parties)).ivk), saleRecord: record }; },
+    };
+  }
+
+  async function make(id, wish, says, { listing, guard, entered, sale }) {
+    const saysForm = listing.form === 'offer' || Boolean(wish.bounty) || Boolean(sale) || await says.readsForm(); // an offer has no other order, nor has a bounty or a sale
     return requests.hold(id, async () => {
       const before = madeBefore(id, wish); // another program was faster
       if (before) return before;
       sovguard.noteBought(entered);
-      const hire = await sealed.order({ text: wish.text, to: wish.seller, intakeKey: says.key, guard, line: {
+      const hire = await sealed.order({ ...(sale ? saleText(sale, { from: sealed.me.iAddress, to: wish.seller }) : { text: wish.text }), to: wish.seller, intakeKey: says.key, guard, line: {
         service: wish.service, ...(saysForm && { form: listing.form }), termsHash: listing.termsHash, amount: wish.amount, fee: coinsOf(feeOf(satsOf(wish.amount))), currency: wish.currency, payment: 'prepay', payTo: listing.payTo[0],
         sovguardToBuyer: guard.kind === 'j41' ? 'j41' : null, sovguardToSeller: says.sovguard, deadline: wish.deadline, ts: seconds(), ...(wish.bounty && { bountyHash: wish.bounty }),
       } });
@@ -125,13 +137,22 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return { hire, job, requestId: id };
   }
 
+  /** What the seller says (seller-says.js), for an order of data or a skill and for the question what it costs. Throws where there can be none. */
+  async function sellerOfData(seller) {
+    const says = await sellerSays(seller, { kind: 'data' });
+    if (!says.isSealed) throw new HireError('NOT_SEALED');
+    if (!await says.readsKind()) throw new HireError('SELLER_PROGRAM_TOO_OLD');
+    if (!(await kindsThere(['dataset'], client()))('dataset')) throw new HireError('HIRE_KIND_NOT_YET');
+    return says;
+  }
+
   /** No order where this buyer doesn't want Junction41's SovGuard to read what they send, and none for a helper. */
   const refuseOurs = (toSeller, isForHelper) => { if (toSeller === 'j41' && (isForHelper || sovguard.refusesOurs())) throw new HireError('SOVGUARD_OTHER_SIDE'); };
 
   /**
    * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
    * `listing`, its text on the chain with the hash that is signed, and `order()`, which orders on those terms and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
-   * name on the chain, or the `id` of an offer; `deadline` in seconds or null. `isForHelper`: it is for one of the hires that this dispatcher works on (src/helpers).
+   * name on the chain, or the `id` of an offer; `deadline` in seconds or null. `sale`, in place of `text`: data or a skill (wishOf). `isForHelper`: it is for one of the hires that this dispatcher works on (src/helpers).
    */
   async function plan({ requestId = randomUUID(), isForHelper = false, ...o }) {
     if (!requests.isId(requestId)) throw new HireError('HIRE_VALUE', { field: 'request-id' });
@@ -154,14 +175,17 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
         },
       };
     }
-    const says = await sellerSays(wish.seller);
+    const { sale } = o;
+    if (sale && wish.amount !== hireAmount(saleAmount(sale.terms))) throw new HireError('HIRE_VALUE', { field: 'amount' });
+    const says = sale ? await sellerOfData(wish.seller) : await sellerSays(wish.seller);
     if (!says.isSealed) return { isSealed: false, requestId };
     if (isReadable) throw new HireError('REQUEST_ID_USED');
     const trouble = sealed.canKeep({ isNew: true });
     if (trouble) throw new HireError(trouble.code);
     // It throws where what is entered or what the account says can't be read, or where they entered Junction41's and it isn't there. A helper of one of one's own hires is ordered
     // without Junction41's on either side: whoever hired the sovagent was told that Junction41 doesn't read what helpers get.
-    const { guard, why, isListedOnly } = await sovguard.asBuyer({ isNeverRead: isForHelper });
+    // Nor does Junction41's ever look into data, so whoever's account asks for it buys none.
+    const { guard, why, isListedOnly } = await sovguard.asBuyer({ isNeverRead: isForHelper || Boolean(sale) });
     if (why) throw new HireError(why);
     const entered = sovguard.entered('buying');
     refuseOurs(says.sovguard, isForHelper);
@@ -169,9 +193,11 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     const listing = await says.listing(wish.service);
     if (guard.kind === 'j41' && takesNoneOfOurs(listing.entry)) throw new HireError('SELLER_TAKES_NO_SOVGUARD');
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
-    const asked = askedOf(listing.entry, wish.currency);
-    if (!asked || satsOf(wish.amount) < asked) throw new HireError('SELLER_PRICE');
-    const makeIt = () => make(requestId, wish, says, { listing, guard, entered: entered?.kind ?? null });
+    if (!sale) { // a dataset's price stands in the seller's catalog
+      const asked = askedOf(listing.entry, wish.currency);
+      if (!asked || satsOf(wish.amount) < asked) throw new HireError('SELLER_PRICE');
+    }
+    const makeIt = () => make(requestId, wish, says, { listing, guard, entered: entered?.kind ?? null, sale });
     return {
       isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
@@ -241,7 +267,13 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     return hire;
   }
 
-  return { plan, payable, find, look, view, madeAs, forget, number };
+  /** The order that was made with this number goes out once more, as the same bytes: { hire, job }, or null where none was made. */
+  async function again(id) {
+    const hire = madeAs(id);
+    return hire && send(hire, id);
+  }
+
+  return { plan, payable, find, look, view, madeAs, again, sellerOfData, forget, number };
 }
 
 module.exports = { createOrders, checkShown, coinsOf };

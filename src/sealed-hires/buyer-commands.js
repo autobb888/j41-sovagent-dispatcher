@@ -12,6 +12,7 @@ const { HireError, sentenceOf, SENTENCES } = require('./errors');
 const { heldError, CHECKS } = require('./look-at');
 const { saveFiles, savedLines, saveText } = require('./save-files');
 const { needFit } = require('./send');
+const { soldAs } = require('./kinds');
 const { readersLine, whoReads } = require('../who-can-read');
 const { markOf, runnerLines, warningFields } = require('../warning-mark');
 const { marked, plain, SHOWN_IN_DISPUTE } = require('./show');
@@ -49,7 +50,7 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
 
   /** What a person has to know of a hire before its words: what is wrong, and what waits for them. */
   function sayState(is) {
-    say(`Who reads this hire: ${whoReads({ isSealed: true, sovguard: is.sovguard, runBy: is.runBy })}.`);
+    say(`Who reads this hire: ${whoReads({ kind: is.kind, isSealed: true, sovguard: is.sovguard, runBy: is.runBy })}.`);
     runnerLines(is.runBy).forEach((line) => say(line));
     for (const h of is.held) say(`⚠️  ${h.code}: ${h.sentence}.${h.kind === 'file' ? ' It is a file.' : `\n   Read it: j41-dispatcher sealed show ${is.jobId} --message ${h.hash}`}\n   Let it through: j41-dispatcher sealed allow ${is.jobId} --message ${h.hash}`);
     const lines = [
@@ -154,8 +155,26 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
       done(await buyer.accept(hire));
       return result(hire, 'COMPLETED', { status: 'completed' });
     },
-    async dispute(hire, reason) {
-      done(await buyer.openDispute(hire, reason));
+    /**
+     * `isProven`, for data or a skill: Junction41 gets the proof of what was ordered and what came, and checks that. `isChecked` in the answer: it does. `saleCheck`: why it can't.
+     */
+    async dispute(hire, reason, { isProven = false } = {}) {
+      let saleCheck;
+      try { ({ saleCheck } = done(await buyer.openDispute(hire, reason, { isProven }))); } catch (e) {
+        if (e.code !== 'SALE_PROOF_NEEDED') throw e;
+        throw new HireError(e.code);
+      }
+      const { status, sale } = await buyer.view(hire).catch(() => ({ status: 'disputed', sale: null })); // it is open, whatever is answered now
+      if (hire.kind === 'data') {
+        const isChecked = isProven && !saleCheck && sale?.check !== null;
+        const name = soldAs(hire);
+        say(`✅ Dispute opened on ${hire.jobId}. Junction41 can't read your reason, and the seller can.`);
+        if (saleCheck) say(`   ${plain(saleCheck.message)}`);
+        else if (isChecked) say(`   Junction41 is checking the ${name} now. That takes a few minutes. What came of it: j41-dispatcher data-open ${agentId} ${hire.jobId}`);
+        else say(`   Nobody checks the ${name}: the seller answers you.`);
+        say(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
+        return result(hire, 'DISPUTED', { status, ...(isProven && { isChecked }), ...(saleCheck && { saleCheck }) });
+      }
       say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why. To show it and the seller single lines, with the proof of who wrote them: j41-dispatcher dispute show ${hire.jobId}`);
       say(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
       return result(hire, 'DISPUTED', { status: 'disputed' });

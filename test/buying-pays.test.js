@@ -53,7 +53,7 @@ for (const [what, { args, sats, job = {}, extensions = [], world = scene }] of O
   });
 }
 
-test('data and a skill are paid for like the rest: `pay` after an order, and `hire --pay` in one', async (t) => {
+test('data and a skill are paid for like the rest: with `pay`, and with `hire --pay`, which goes on with the order that is there', async (t) => {
   for (const isOne of [false, true]) {
     const world = await setUp(t);
     world.j41.ordered = (job) => deliver(world, job);
@@ -61,12 +61,9 @@ test('data and a skill are paid for like the rest: `pay` after an order, and `hi
     const file = path.join(world.buyerDir, 'keys.json');
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), role: 'buyer' }), { mode: 0o600 });
     world.j41.network.purse = purse(i, r, HAS);
-    let args = ['hire', 'buyer-1', world.agent.iAddress, '--dataset', 'apples', '--where', 'color:eq:red', '--pay', '--json', '--yes'];
-    if (!isOne) {
-      const { result } = await buy(world, undefined, { start: Date.now(), now: Date.now });
-      assert.equal(result.code, 'DATA_READY', result.message);
-      args = ['pay', 'buyer-1', result.jobId, '--json', '--yes'];
-    }
+    const { result } = await buy(world, undefined, { start: Date.now(), now: Date.now });
+    assert.equal(result.code, 'DATA_READY', result.message);
+    const args = isOne ? ['hire', 'buyer-1', world.agent.iAddress, '--dataset', 'apples', '--where', 'color:eq:red', '--pay', '--json', '--yes'] : ['pay', 'buyer-1', result.jobId, '--json', '--yes'];
     world.j41.now = Date.now;
     const { stdout, stderr } = await runData(world, args, { env });
     assert.doesNotMatch(stdout + stderr, /Cannot read|undefined/);
@@ -114,4 +111,12 @@ test('a network that is away is no mistake of this program', () => {
   const away = new TypeError('fetch failed');
   assert.deepEqual([isOwnFault(away), isOwnFault(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') })), saidOf(away)], [false, false, 'fetch failed']);
   assert.equal(isOwnFault(new TypeError('x is not a function')), true);
+});
+
+test('what the library and Junction41 say to whoever writes programs never reaches the person who runs one', () => {
+  const { saidOf } = require('../src/own-fault');
+  const { inWords } = require('../src/buy/ending');
+  const over = Object.assign(new Error('Every hire is sealed. Use agent.orderSealed in place of createJob: it takes `derive`.'), { name: 'J41Error', code: 'FORM_OVER', statusCode: 410 });
+  const words = 'Every order is sealed now, and this version of the program can\'t make one for this. Nothing was ordered. Bring it up to date and try again.';
+  assert.deepEqual([saidOf(over), inWords(over, 'HIRE_NOT_MADE', { ordered: false })], [words, { ok: false, code: 'FORM_OVER', message: words, ordered: false }]);
 });

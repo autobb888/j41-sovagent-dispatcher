@@ -4,7 +4,7 @@
  * process, asks on its own, or prints but through what it was given: a command and the local door use the same.
  */
 
-const { isOwnFault, saidOf } = require('../own-fault');
+const { isFormOver, isOwnFault, saidOf } = require('../own-fault');
 
 /** Of a sealed hire: the same command again goes on with what was begun. */
 const LATER_CODES = new Set(['SOVGUARD_NOT_CHECKED', 'HIRE_STEP_LATER', 'HIRE_NOT_SENT_YET', 'HIRE_ORDER_WAITS', 'ACCEPT_PENDING', 'ACCEPT_UNCHECKED', 'HIRE_BUSY', 'SELLER_UNREAD', 'DELIVERY_UNCHECKED']);
@@ -35,7 +35,7 @@ function inWords(e, code, at) {
   const m = /^([A-Z][A-Z0-9_]+):\s*([\s\S]*)$/.exec(text);
   // Too many requests from this address in a minute: refused before anything was done.
   const sent = !isOwnFault(e) ? '' : at.txid ? `The payment went out (transaction ${at.txid}), so don't pay again. ` : PAYS.has(code) ? 'Nothing was paid now. ' : '';
-  return { ok: false, code: m ? m[1] : code, message: `${sent}${m ? m[2] : text}`, ...at, ...(e?.statusCode === 429 ? { retryable: true } : {}) };
+  return { ok: false, code: m ? m[1] : isFormOver(e) ? e.code : code, message: `${sent}${m ? m[2] : text}`, ...at, ...(e?.statusCode === 429 ? { retryable: true } : {}) };
 }
 
 /** Runs `work` to its answer. Never throws. */

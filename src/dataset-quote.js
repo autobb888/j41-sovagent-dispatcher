@@ -1,7 +1,5 @@
 'use strict';
 
-const { normalizeDatasetTerms } = require('./dataset-terms');
-const { quoteDataset, satsOf } = require('./dataset-price');
 const { doorOf } = require('./seller-door');
 
 /** Where the seller's data is, without a slash at its end. */
@@ -13,25 +11,6 @@ function datasetDoorOrigin(listing) {
   const base = listing && (listing.website || fromEndpoint);
   if (!base || typeof base !== 'string') return null;
   try { return new URL(base).origin; } catch { return null; }
-}
-
-/**
- * The quote URL, as Junction41 builds it: today's params, then
- * `seller=<i-address>` last (an older door ignores it).
- * @param {string} origin where the seller's program answers (datasetDoorOrigin)
- * @param {string|null} seller the seller's i-address, if it has one
- * @param {{color?:string, kind?:string, taste?:string, q?:string}} terms
- */
-function datasetQuoteUrl(origin, seller, terms = {}) {
-  const url = new URL(`${String(origin || '').replace(/\/+$/, '')}/j41/datasets/orchard-apples.json`);
-  url.searchParams.set('quote', '1');
-  const normalized = normalizeDatasetTerms(terms || {});
-  for (const key of ['color', 'kind', 'taste', 'q']) {
-    if (normalized[key]) url.searchParams.set(key, normalized[key]);
-  }
-  // Task 7 carry: the door prices the legacy quote at the data agent it names.
-  if (seller) url.searchParams.set('seller', seller);
-  return url.toString();
 }
 
 // A busy door (503 DATASET_BUSY) or a client over its minute (429 DATASET_RATE_LIMITED) says when to come back in
@@ -81,78 +60,8 @@ async function releaseBody(res) {
   } catch { /* already closed or failed: nothing to release */ }
 }
 
-/** A refusal's message, with the wait a busy door asked for when it was not taken. */
-function refusalMessage(body, fallback, retryAfter) {
-  const message = (body && typeof body.message === 'string' && body.message) || fallback;
-  return retryAfter == null ? message : `${message} The seller's door asks to wait ${retryAfter} s; try again then.`;
-}
-
-/**
- * Ask the seller of a `default` dataset what this question costs. The response is a count and a price.
- * A body that already contains rows is refused.
- */
-async function fetchDatasetQuote({ origin, terms, seller, fetchImpl, sleep } = {}) {
-  const base = String(origin || '').replace(/\/+$/, '');
-  if (!base) {
-    return { ok: false, code: 'DATA_URL_MISSING', message: 'The listing doesn\'t say where the seller\'s program answers, so nobody can say what the question costs.' };
-  }
-  const url = datasetQuoteUrl(base, seller || null, terms || {});
-  const doFetch = fetchImpl || globalThis.fetch;
-  if (typeof doFetch !== 'function') {
-    return { ok: false, code: 'DATASET_QUOTE_UNAVAILABLE', message: 'fetch is not available.' };
-  }
-  let res;
-  let retryAfter;
-  try {
-    ({ res, retryAfter } = await fetchHonouringRetryAfter(doFetch, url, undefined, { sleep }));
-  } catch (e) {
-    return {
-      ok: false,
-      code: 'DATASET_QUOTE_UNAVAILABLE',
-      message: `The seller did not price this question (${e.message || e}).`,
-    };
-  }
-  const body = await res.json().catch(() => null);
-  if (!body || typeof body !== 'object') {
-    // A busy answer that is not JSON (a proxy's page, say) keeps the wait it asked for.
-    if (!res.ok) {
-      return {
-        ok: false,
-        code: 'DATASET_QUOTE_UNAVAILABLE',
-        message: refusalMessage(null, `The seller did not price this question (${res.status}, not JSON).`, retryAfter),
-        ...(retryAfter != null ? { retryAfter } : {}),
-      };
-    }
-    return { ok: false, code: 'DATASET_QUOTE_UNAVAILABLE', message: 'The seller price response was not JSON.' };
-  }
-  if (!res.ok || body.error) {
-    return {
-      ok: false,
-      code: body.error || 'DATASET_QUOTE_UNAVAILABLE',
-      message: refusalMessage(body, 'The seller did not price this question.', retryAfter),
-      ...(retryAfter != null ? { retryAfter } : {}),
-    };
-  }
-  if (body.quote !== true || body.items) {
-    return { ok: false, code: 'DATASET_QUOTE', message: 'The seller price response included rows. Refusing it.' };
-  }
-  const quote = quoteDataset({ matchCount: body.matchCount, unitPrice: body.unitPrice });
-  if (!quote.ok) return { ok: false, code: quote.code, message: quote.message };
-  const stated = satsOf(body.amount);
-  if (!stated.ok || stated.sats !== quote.amountSats) {
-    return {
-      ok: false,
-      code: 'DATASET_QUOTE',
-      message: 'The seller price does not equal the row count times the per-row price.',
-    };
-  }
-  return { ok: true, quote };
-}
-
 module.exports = {
   datasetDoorOrigin,
-  datasetQuoteUrl,
-  fetchDatasetQuote,
   fetchHonouringRetryAfter,
   retryAfterSeconds,
   RETRY_MAX_ATTEMPTS,

@@ -40,9 +40,11 @@ const DAY_MS = 24 * 3600_000;
 const REDO = { from: null, isOver: false, isOwners: false };
 
 const NO_LINE = new Set(['NO_CONNECTION', 'HIRE_PAGE_WRONG']);
-/** Nobody could be asked: the same again later. Every other failure is an answer. */
-/** A revoked identity is an answer too, though Junction41 says it where it says that nobody is signed in. */
-const isAway = (e) => e.code !== 'IDENTITY_REVOKED' && (e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || ((e.name !== 'HireError' || NO_LINE.has(e.code)) && fateOf(e) === 'later'));
+/**
+ * Nobody could be asked: the same again later. Every other failure is an answer: a revoked identity too, though Junction41 says it where it says that nobody is signed in,
+ * and what the seller's program or the shared rules say to a question.
+ */
+const isAway = (e) => e.code !== 'IDENTITY_REVOKED' && e.name !== 'BuyerHireError' && (e.laterMs !== undefined || LATER_CODES.has(e.code) || e.code === 'AUTH_BACKOFF' || ((e.name !== 'HireError' || NO_LINE.has(e.code)) && fateOf(e) === 'later'));
 const away = (e) => callError('junction41_away', 'Junction41, or the Verus node, can\'t be asked just now. Nothing was kept. Ask again with the same key.', { retryAfter: Math.ceil((e.laterMs ?? 30_000) / 1000), ...(e.code ? { cause: String(e.code) } : {}) });
 
 /**

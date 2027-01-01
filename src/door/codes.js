@@ -20,9 +20,10 @@ const EVENTS = [...[...OPEN, ...ENDS].map((state) => `purchase.${state}`), ...Ob
 /** What a run of src/buy refuses, as a reason. Every other code of theirs is `error`, with the code in `cause`. */
 const REASON_OF = {
   OVER_MAX_TOTAL: 'over_max_total', OFFER_CHANGED: 'offer_changed',
-  NOT_SEALED: 'not_sealed', SEALED_ONLY: 'not_sealed', SEALED_HIRES_OFF: 'not_sealed', SELLER_KEY_HIDDEN: 'not_sealed', SELLER_KEY_OLD: 'not_sealed', CLOCK_WRONG: 'not_sealed', SELLER_KEY_WRONG: 'not_sealed',
+  NOT_SEALED: 'not_sealed', SEALED_ONLY: 'not_sealed', SEALED_HIRES_OFF: 'not_sealed', SELLER_KEY_HIDDEN: 'not_sealed', SELLER_KEY_OLD: 'not_sealed', CLOCK_WRONG: 'not_sealed', SELLER_KEY_WRONG: 'not_sealed', HIRE_KIND_NOT_YET: 'not_sealed',
   LISTING_PRICE: 'price_changed', SELLER_PRICE: 'price_changed', AMOUNT_NOT_PRICE: 'price_changed', DATASET_PRICE_CHANGED: 'price_changed', OPEN_ORDER_COSTS_MORE: 'price_changed',
   CURRENCY_NOT_ACCEPTED: 'currency_not_taken', SELLER_LISTING: 'not_for_sale', DATASET_NOT_FOUND: 'not_for_sale', SKILL_NOT_FOUND: 'not_for_sale', SKILL_IS_FREE: 'not_for_sale',
+  SALE_NOT_LISTED: 'not_for_sale', SALE_NOT_SOLD_SO: 'not_for_sale', SALE_FREE: 'not_for_sale', SALE_OTHER_LISTING: 'not_for_sale', SALE_FACTS_WRONG: 'not_for_sale', DATASET_NOT_AVAILABLE: 'seller_unavailable',
   SELLER_REVOKED: 'seller_revoked', SELLER_DIFFERS: 'seller_mismatch', DATASET_UNAVAILABLE: 'seller_unavailable', PAY_NOBODY: 'seller_unavailable',
   HOST_ENDED: 'seller_unavailable', HOST_NOT_READY: 'seller_unavailable', HOST_BROKEN: 'seller_unavailable', OWNER_STOPPED: 'seller_unavailable', SELLER_PROGRAM_TOO_OLD: 'seller_unavailable', FORM_NOT_READ: 'invalid_request', HOSTED_NOT_HERE: 'kind_not_available',
   SELLER_DECLINED: 'seller_declined', PAY_DECLINED: 'seller_declined', ACCEPT_NEVER: 'seller_silent', SELLER_DIDNT_ANSWER: 'seller_silent', ORDER_EXPIRED: 'expired_unpaid', PAY_TOO_LATE: 'expired_unpaid', ORDER_CANCELLED: 'cancelled_elsewhere',

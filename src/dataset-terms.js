@@ -54,10 +54,6 @@ function hasDatasetFilter(input) {
   return TERM_KEYS.some((key) => terms[key] !== '');
 }
 
-function descriptionCarriesFilter(text) {
-  return /\b(?:color|kind|taste|q)\s*=/.test(String(text || ''));
-}
-
 module.exports = {
   TERM_KEYS,
   DATASET_TERMS_VERSION,
@@ -67,6 +63,5 @@ module.exports = {
   datasetTermsHash,
   datasetDeliveryHash,
   hasDatasetFilter,
-  descriptionCarriesFilter,
   hireTerms,
 };

@@ -7,6 +7,7 @@
  * `show` is the only place where a text of a hire is shown, and it goes to the terminal and nowhere else.
  */
 const { HireError, sentenceOf, SENTENCES } = require('./errors');
+const { soldAs } = require('./kinds');
 const { orderOf } = require('./order-check');
 const { heldSentence } = require('./look-at');
 const { saveFiles, savedLines } = require('./save-files');
@@ -89,12 +90,12 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
 
   const timeOf = (t) => `${new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
   const noted = async (line, role = 'seller') => warnings?.one(role === 'seller' ? line.from : line.to);
-  function showLine(p, line, jobId, { role = 'seller', guard = null, warning } = {}) {
+  function showLine(p, line, jobId, { role = 'seller', guard = null, warning, kind } = {}) {
     out(`Sealed hire ${jobId}, ${role === 'seller' ? `from ${line.from}` : `ordered from ${line.to}`}`);
     const mark = markOrNotSaid(warning, role === 'seller' ? 'buyer' : 'seller');
     if (mark) out(`  ${mark}`);
     out(`  listing ${plain(line.service)}, ${line.amount} ${line.currency}, ordered ${timeOf(line.ts)}${line.deadline ? `, wanted by ${timeOf(line.deadline)}` : ''}`);
-    out(`  ${whoReads({ isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role, line, guard }) } })}`);
+    out(`  ${whoReads({ kind, isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role, line, guard }) } })}`);
   }
 
   /** Buyer and seller may both be sovagents of this computer. Then a person reads whose side this is, and how to see the other one. */
@@ -147,11 +148,12 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
       const { showEntry, showText } = createEntries(hire?.role ?? 'seller', json ? () => {} : out);
       const say = json ? () => {} : out;
       if (!hire) {
-        const { text, order, line } = await orderAt(p, id);
-        const opened = await p.sealed.openOrder({ line: text, order, intakeKeys: await p.announcer.keys(), isAllowed: true });
+        const { job, text, order, line } = await orderAt(p, id);
+        const kind = job.sale ? 'data' : 'work';
+        const opened = await p.sealed.openOrder({ line: text, order, intakeKeys: await p.announcer.keys(), kind, isAllowed: true });
         const warning = await noted(line);
         if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: 'seller', agentId: p.agentInfo.id, isTaken: false, line, ...warningFields(warning), text: opened.text, entries: [] }, null, 2)); return; }
-        showLine(p, line, id, { warning });
+        showLine(p, line, id, { warning, kind: job.sale ? kind : undefined });
         sideLine(p, line, id, 'seller');
         out('  It isn\'t taken. What the buyer writes here was sealed for this sovagent, and nobody has checked it for you.');
         showText('the order', opened.text);
@@ -176,7 +178,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
       }
       const line = hire.facts();
       const warning = await noted(line, hire.role);
-      if (!json) { showLine(p, line, id, { role: hire.role, guard: hire.guard, warning }); sideLine(p, line, id, hire.role); showText('the order', hire.orderText()); }
+      if (!json) { showLine(p, line, id, { role: hire.role, guard: hire.guard, warning, kind: soldAs(hire) }); sideLine(p, line, id, hire.role); showText('the order', hire.orderText()); }
       const entries = [];
       if (hire.isAccepted) for await (const e of entriesOf(hire)) { entries.push(e); showEntry(e); }
       else say(`\n${hire.role === 'buyer' ? 'The seller hasn\'t taken it yet, or their answer wasn\'t checked here yet.' : 'It has no messages yet.'}`);

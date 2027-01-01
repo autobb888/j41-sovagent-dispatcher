@@ -1,7 +1,7 @@
 'use strict';
 /**
- * Part 3 of SovData sales, Task 8b: `pay` and `hire --pay` for an order of data as they are run, each a process of its own,
- * against helpers/sale-world.js. Whatever kills them, one transaction pays: it is counted at the network.
+ * `pay` and `hire --pay` for an order of data from before every order was sealed, as they are run, each a process of its own, against helpers/sale-world.js: `hire` finds that
+ * order again and goes on with it. Whatever kills them, one transaction pays: it is counted at the network. What is ordered now is in sealed-purchase-cli.test.js.
  */
 process.env.NODE_ENV = 'test';
 
@@ -32,13 +32,14 @@ async function sceneWithData(t) {
 }
 const ROWS = Array.from({ length: 13 }, (_, i) => `{"n":${2 * i + 1},"color":"red","text":"row ${2 * i + 1}"}\n`).join('');
 /** An order that waits for its payment. */
-async function ordered(t) {
-  const world = await scene(t);
+async function ordered(t, made = scene) {
+  const world = await made(t);
   const { result } = await buy(world, undefined, { start: Date.now(), now: Date.now });
   world.j41.now = Date.now;
   assert.equal(result.code, 'DATA_READY', result.message);
   return { world, id: result.jobId };
 }
+const orderedWithData = async (t) => (await ordered(t, sceneWithData)).world;
 /** The network confirms a payment when it was looked at for the third time, so that the program waits for it. */
 function slowly(world) {
   const { network } = world.j41;
@@ -86,7 +87,7 @@ test('pay --json: one object, and one payment; the same again says the same', as
 });
 
 test('before the money for data leaves, the order, the note and the wallet\'s stamp are on the disk itself', async (t) => {
-  for (const [what, args, begin] of [['pay', ({ id }) => ['pay', 'buyer-1', id], ordered], ['hire --pay', ({ world }) => hireArgs(world), async (tt) => ({ world: await sceneWithData(tt) })]]) {
+  for (const [what, args, begin] of [['pay', ({ id }) => ['pay', 'buyer-1', id], ordered], ['hire --pay', ({ world }) => hireArgs(world), async (tt) => ({ world: await orderedWithData(tt) })]]) {
     const order = await begin(t);
     const { world } = order;
     const report = path.join(world.home, 'on-disk.json');
@@ -159,17 +160,14 @@ test('what `pay` is told reaches the payment: the spend limits, a wallet that is
   assert.deepEqual([named.status, named.code, named.txid, found.world.j41.reports, found.world.j41.network.broadcasts.length], [0, 'PAID', OTHER, [OTHER], 0], named.message);
 });
 
-test('hire without --pay orders, and pays nothing', async (t) => {
-  const world = await scene(t);
-  const args = hireArgs(world).filter((arg) => arg !== '--pay');
-  for (const at of ['ordered', 'the same again']) {
-    const out = await run(world, [...args, '--json', '--yes']);
-    assert.deepEqual([out.code, said(out, at).code, jobsOf(world).length, world.j41.network.broadcasts.length], [0, 'DATA_READY', 1, 0], at);
-  }
+test('hire without --pay finds the order, and pays nothing', async (t) => {
+  const { world } = await ordered(t);
+  const out = await run(world, [...hireArgs(world).filter((arg) => arg !== '--pay'), '--json', '--yes']);
+  assert.deepEqual([out.code, said(out, 'found').code, jobsOf(world).length, world.j41.network.broadcasts.length], [0, 'DATA_READY', 1, 0]);
 });
 
-test('hire --pay: orders, waits, pays and ends with the data; a person is asked once', async (t) => {
-  const world = await sceneWithData(t);
+test('hire --pay: finds the order, waits, pays and ends with the data; a person is asked once', async (t) => {
+  const world = await orderedWithData(t);
   const out = await run(world, [...hireArgs(world), '--json', '--yes']);
   const { ok, code, step, txid, file, warning, warningUnknown } = said(out, 'hire --pay');
   assert.deepEqual([warning, warningUnknown], [null, true]);
@@ -182,7 +180,7 @@ test('hire --pay: orders, waits, pays and ends with the data; a person is asked 
   assert.equal(fs.readFileSync(path.join(to, 'apples-edition-1.jsonl'), 'utf8'), ROWS);
   hidesSecrets(world, out, again);
 
-  const other = await sceneWithData(t);
+  const other = await orderedWithData(t);
   const person = await run(other, hireArgs(other), { stdin: 'y\ny\n' });
   assert.equal(person.code, 0, person.stderr);
   assert.equal(person.stdout.split('(y/N)').length, 2, person.stdout);
@@ -190,22 +188,16 @@ test('hire --pay: orders, waits, pays and ends with the data; a person is asked 
   assert.match(person.stdout, /✅ It is paid for, and the data is yours\.\n[\s\S]*Fetching part 1 of 2[\s\S]*✅ Your data is in /);
   paidOnce(other, 'a person');
 
-  // An order from before: nobody has agreed to pay for it yet.
+  // Nobody has agreed to pay for it yet.
   const { world: third } = await ordered(t);
   const asked = await run(third, hireArgs(third), { stdin: 'n\n' });
   assert.deepEqual([asked.code, asked.stdout.split('(y/N)').length, third.j41.network.broadcasts.length], [0, 2, 0], asked.stdout);
-
-  const without = await scene(t);
-  const unanswered = await run(without, hireArgs(without), { isTerminal: false });
-  assert.deepEqual([unanswered.code, jobsOf(without).length], [1, 0]);
-  assert.match(unanswered.stderr, /Nobody answered, so nothing was ordered\. Without a terminal, pass --yes\./);
-  const nobody = await run(without, hireArgs(without), { stdin: 'n\n' });
-  assert.deepEqual([nobody.code, jobsOf(without).length, without.j41.network.broadcasts.length], [0, 0, 0], nobody.stderr);
 });
 
 test('what the seller stored is wrong: both commands end with 1, and nothing is paid', async (t) => {
   const world = await setUp(t);
   world.j41.ordered = (job) => deliver(world, job, { change: (m) => ({ ...m, parts: m.parts.slice(1) }) });
+  await ordered(t, async () => world);
   const hired = await run(world, [...hireArgs(world), '--json', '--yes']);
   const first = said(hired, 'hire');
   assert.deepEqual([hired.code, first.ok, first.code, first.step], [1, false, 'PAY_MANIFEST_WRONG', 'sealed']);
@@ -214,7 +206,7 @@ test('what the seller stored is wrong: both commands end with 1, and nothing is 
 });
 
 test('hire --pay: the money is gone and the data can\'t be opened: it says that it is paid, and how it goes on', async (t) => {
-  const world = await sceneWithData(t);
+  const world = await orderedWithData(t);
   const folder = path.join(world.home, 'taken');
   // Somebody puts a file there while it is paid for.
   world.j41.before = async (what) => { if (what === 'sealed') fs.writeFileSync(folder, ''); };
@@ -224,35 +216,12 @@ test('hire --pay: the money is gone and the data can\'t be opened: it says that 
   assert.match(message, /^It is paid for, and the data is yours\. .* isn't a folder\. Name another one with --out\./);
   const opened = said(await run(world, ['data-open', 'buyer-1', jobId, '--json', '--yes']), 'data-open');
   assert.deepEqual([opened.code, fs.readFileSync(opened.file, 'utf8')], ['DATA_OPENED', ROWS]);
-
-  const without = await scene(t);
-  const unpaid = await run(without, [...hireArgs(without).filter((arg) => arg !== '--pay'), '--out', '/nowhere', '--json', '--yes']);
-  assert.deepEqual([unpaid.code, said(unpaid, '--out alone').code, jobsOf(without).length], [1, 'OUT_NOT_USED', 0]);
-});
-
-test('hire --pay --out: a folder that the data can\'t go into is found before anything is ordered', async (t) => {
-  const world = await sceneWithData(t);
-  const inHome = (name) => path.join(world.home, name);
-  fs.writeFileSync(inHome('a file'), '');
-  fs.mkdirSync(inHome('full'));
-  fs.writeFileSync(inHome('full/mine'), '');
-  for (const [out, code] of [[inHome('a file'), 'OUT_NOT_A_FOLDER'], [inHome('full'), 'OUT_NOT_EMPTY'], ['', 'OUT_NOT_A_FOLDER'], ['/proc/nope/data', 'OUT_NOT_USABLE']]) {
-    const ran = await run(world, [...hireArgs(world), '--json', '--yes', '--out', out]);
-    const end = said(ran, out);
-    assert.deepEqual([ran.code, end.ok, end.code, jobsOf(world).length], [1, false, code, 0], `${out}: ${end.message}`);
-    assert.match(end.message, /Nothing was ordered\./);
-  }
-  // The folder of this order from before is no stranger's.
-  const args = [...hireArgs(world), '--json', '--yes', '--out', inHome('mine')];
-  assert.equal(said(await run(world, args), 'first').code, 'DATA_OPENED');
-  const again = said(await run(world, args), 'again');
-  assert.notEqual(again.code, 'OUT_NOT_EMPTY', again.message);
 });
 
 test('hire --pay and pay: what somebody owes the buyer is said, to a person and to a program', async (t) => {
   const note = 'You paid 5 VRSCTEST too much. The seller owes it to you.';
   const overpaid = async () => {
-    const world = await sceneWithData(t);
+    const world = await orderedWithData(t);
     world.j41.after = async () => { for (const { payment } of jobsOf(world)) payment.overpaid = [{ txid: 'dd'.repeat(32), part: 'seller', amount: 5, message: note }]; };
     return world;
   };
@@ -267,7 +236,7 @@ test('hire --pay and pay: what somebody owes the buyer is said, to a person and 
 });
 
 test('hire --pay: it is paid, and the data doesn\'t come: nobody is sent back to `hire`, which could order a newer edition', async (t) => {
-  const world = await sceneWithData(t);
+  const world = await orderedWithData(t);
   for (const [what, code, answer] of [['sealed', 'HTTP_ERROR', { status: 502 }], ['get', 'PART_UNREADABLE', { status: 500, code: 'PART_UNREADABLE' }]]) {
     world.j41.before = async (w) => (w === what && jobsOf(world)[0].sale.stage === 'released' ? answer : undefined);
     const out = await run(world, [...hireArgs(world), '--json', '--yes']);
@@ -295,7 +264,6 @@ async function cutOffEverywhere(t, begin, places, [endCode, endStep] = ['PAID', 
     const second = await run(world, args);
     const out = said(second, at);
     assert.deepEqual([out.ok, out.code, out.step, out.txid], [true, endCode, endStep, paidOnce(world, at)], `${at}: ${out.message}`);
-    // `sale`: a number that was given out and never written down is lost.
     assert.deepEqual([jobsOf(world).length, stateOf(world, out.sale).step, [...new Set(world.j41.reports)]], [1, endStep, [out.txid]], at);
     if (out.file) assert.equal(fs.readFileSync(out.file, 'utf8'), ROWS, at);
     hidesSecrets(world, first, second);
@@ -326,13 +294,13 @@ test('pay: killed before and after every write and every call: the next run ends
   assert.ok(writes >= 9, `the purchase, the payment's note and the wallet's stamp, ${writes} writes`);
 });
 
-test('hire --pay: killed before and after every write and every call: one order, one payment, and the data', async (t) => {
+test('hire --pay of an order that is there: killed before and after every write and every call: one payment, and the data', async (t) => {
   const begin = async () => {
-    const world = slowly(await sceneWithData(t));
+    const world = slowly(await orderedWithData(t));
     return { world, args: [...hireArgs(world), '--json', '--yes'] };
   };
-  const writes = await cutOffEverywhere(t, begin, ['priced', 'keyed', 'hired', 'sealed', 'paying', 'paid', 'released', 'opened', '/v1/jobs', ...CALLS, '/parts/1', '/parts/2'], ['DATA_OPENED', 'opened']);
-  assert.ok(writes >= 16, `${writes} writes`);
+  const writes = await cutOffEverywhere(t, begin, ['paying', 'paid', 'released', 'opened', ...CALLS, '/parts/1', '/parts/2'], ['DATA_OPENED', 'opened']);
+  assert.ok(writes >= 12, `${writes} writes`);
 });
 
 test('no other way pays for data: pay-shielded and scripts/pay-jobs.js', async (t) => {
