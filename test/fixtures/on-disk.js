@@ -57,7 +57,7 @@ fs.fsyncSync = function fsyncSync(fd) {
 const { fetch } = globalThis;
 globalThis.fetch = async function fetchAndLook(url, options) {
   if (new URL(url).pathname.endsWith(process.env.ON_DISK_AT)) {
-    const there = [...everything].filter((f) => real.existsSync(f) && real.statSync(f).isFile() && !/\.lock|\.tmp/.test(f));
+    const there = [...everything].filter((f) => real.existsSync(f) && real.statSync(f).isFile() && !/\.lock|\.tmp/.test(path.basename(f)));
     const hasName = (f) => !names.has(f) && (f === base || hasName(path.dirname(f)));
     const lost = there.filter((f) => !hasName(f) || contents.has(inode(f)));
     const short = (list) => list.map((f) => path.relative(base, f)).sort();

@@ -139,13 +139,14 @@ function partsIn(world, client, askPlatform) {
 }
 
 /** The program that pays, as buy() runs the one that orders. `sent`: what the spend ledger got. */
-async function pay(world, jobId, { onNap = () => {}, start = world.j41.now(), askPlatform = () => { throw new Error('a sale has a look of its own'); }, ...over } = {}) {
+async function pay(world, jobId, { onNap = () => {}, bring, start = world.j41.now(), askPlatform = () => { throw new Error('a sale has a look of its own'); }, ...over } = {}) {
   const { wif, identity, iAddress } = world.buyer;
   const agent = newAgent(keyOf({ wif, identity, iAddress, network: NETWORK }), { apiUrl: world.j41.url });
   await agent.authenticate();
   const { client } = agent;
   client.maxRetries = 1; // the SDK asks again by itself, after real seconds
   const { parts, stamps, recorded } = partsIn(world, client, askPlatform);
+  if (bring) stamps.bring = bring; // as for a VerusID that only buys, whose money comes over from another one
   const lines = [];
   const [asked, naps] = [[], []];
   let clock = start;

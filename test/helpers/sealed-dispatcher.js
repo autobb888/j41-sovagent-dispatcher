@@ -58,8 +58,10 @@ async function dispatcher(t, { listing = LISTING, isMarked = true, sealedKinds, 
     await mine.setJob(job.id);
     return { mine, job };
   };
+  /** A job as it stands in a list. */
+  d.viewOf = (job) => ({ id: job.id, jobHash: job.ref, status: job.status, amount: job.amount, sellerVerusId: job.seller, payment: { verified: job.paid }, sealed: { last: 0, accepted: Boolean(job.accept) } });
   d.poll = async () => {
-    for (const a of sovagents) d.service.poll(a, [...j41.jobs.values()].filter((job) => job.seller === a.iAddress).map((job) => ({ id: job.id, jobHash: job.ref, status: job.status, amount: job.amount, sellerVerusId: job.seller, payment: { verified: job.paid }, sealed: { last: 0, accepted: Boolean(job.accept) } })));
+    for (const a of sovagents) d.service.poll(a, [...j41.jobs.values()].filter((job) => job.seller === a.iAddress).map(d.viewOf));
   };
   t.after(async () => {
     await d.service.stop();

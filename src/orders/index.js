@@ -56,7 +56,7 @@ const viewOf = ({ code, unit, units, used, endsAt, state }) => ({ code, unit, un
  * @param {(agentId: string, listing: string) => boolean} o.isSoldHere   is a website on for this listing?
  * @param {(agentId: string) => Promise<string|null>} o.whyNoAnswer      why its model can't answer now
  * @param {() => string|null} [o.whyNotNow]                why no new order can be signed now (node-gate.js)
- * @param {() => (txid: string, since: number) => string|null} o.jobPaying   the hire that a transaction paid for (job-payment-notes.js)
+ * @param {(agent) => (txid: string, since: number) => Promise<string|null>} o.jobPaying   the hire that a transaction paid for (job-payment-notes.js)
  * @param {() => Promise<boolean>} o.areSold                does Junction41 sell packs?
  */
 function createOrders({ dir, network, node, agents, client, signer, published, isSoldHere, whyNoAnswer, whyNotNow = () => null, jobPaying, areSold, feeProblem, now = Date.now, log = console.log, emit = () => {} }) {
@@ -148,7 +148,7 @@ function createOrders({ dir, network, node, agents, client, signer, published, i
     const txid = leg?.txid ?? null;
     const how = await seePayment({ source: node(), txid, address: agent.iAddress, sats: order.sats, signedAt: order.signedAt, depth });
     if (how === 'word' && !said.has('word')) { said.set('word', true); log('[Packs] Your Verus node looks up no payments, so what Junction41 says of them counts. To check them yourself, set [chain] rpc_url to a node of your own.'); }
-    if (jobPaying()(txid, Math.floor(order.signedAt / 1000)) || !store.takePayment(txid, order.sats, order.code)) throw new OrderNo('PAYMENT_NOT_FOUND', `its payment ${txid} has paid for something else already`);
+    if (await jobPaying(agent)(txid, Math.floor(order.signedAt / 1000)) || !store.takePayment(txid, order.sats, order.code)) throw new OrderNo('PAYMENT_NOT_FOUND', `its payment ${txid} has paid for something else already`);
     return order.txid === txid ? order : store.change(order.code, (is) => ({ ...is, txid }));
   }
 

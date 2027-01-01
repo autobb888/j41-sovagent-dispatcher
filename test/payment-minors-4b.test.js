@@ -1382,8 +1382,8 @@ test('M5: a failed job with an open retry gets no hold and no late / mined emits
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// Fix round 1, C2: a failed edge re-attach is retried from the poll with a bounded backoff
-// (1m, 2m, 4m, 8m, then every 15m), one log line per failed attempt, until the edge is up.
+// Fix round 1, C2: a failed edge re-attach is retried from the poll, about a
+// minute apart, one log line per failed attempt, until the edge is up.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 function edgeHarness() {
   const h = harness({ kind: 'gpu-rental' });
@@ -1400,13 +1400,11 @@ function edgeHarness() {
 }
 const due = (h) => { h.state.active.get(h.jobId).edgeRetry.nextAt = 0; };
 
-test('C2: the backoff is 1m, 2m, 4m, 8m, then capped at 15m', () => {
+test('C2: a line that can\'t be made is due again with the next poll, however often it failed: its buyer has no other way in', () => {
   const rec = {};
-  const delays = [];
-  for (let i = 0; i < 7; i++) delays.push(rw.noteEdgeAttachFailed(rec, new Error('x'), 1000));
-  assert.deepEqual(delays.map((d) => d / 60_000), [1, 2, 4, 8, 15, 15, 15]);
+  for (let i = 0; i < 7; i++) assert.ok(rw.noteEdgeAttachFailed(rec, new Error('x'), 1000) <= 60_000);
   assert.equal(rec.edgeRetry.failures, 7);
-  assert.equal(rec.edgeRetry.nextAt, 1000 + 15 * 60_000);
+  assert.ok(rec.edgeRetry.nextAt <= 1000 + 60_000);
   assert.equal(rec.edgeAttachError, 'x');
 });
 
@@ -1421,7 +1419,7 @@ test('C2: an edge re-attach that failed at restart is retried by the poll on its
   const quiet = await captureLogs(() => pollForJobs(h.state));
   assert.deepEqual(h.attaches, [h.jobId]);
   assert.equal(quiet.some((l) => /re-attach/i.test(l)), false, quiet.join('\n'));
-  // Due, still down: one attempt, one log line, the next wait doubles.
+  // Due, still down: one attempt, one log line, and a minute again.
   due(h);
   const fail2 = await captureLogs(() => pollForJobs(h.state));
   assert.deepEqual(h.attaches, [h.jobId, h.jobId]);
@@ -1429,7 +1427,7 @@ test('C2: an edge re-attach that failed at restart is retried by the poll on its
   const lines2 = fail2.filter((l) => /edge re-attach/i.test(l));
   assert.equal(lines2.length, 1, fail2.join('\n'));
   assert.match(lines2[0], /attempt 2/);
-  assert.match(lines2[0], /retrying in 2m/);
+  assert.match(lines2[0], /retrying in 1m/);
   // Due, up: attached, re-posted, retry state cleared.
   due(h);
   h.edgeDown = false;
@@ -1441,6 +1439,47 @@ test('C2: an edge re-attach that failed at restart is retried by the poll on its
   assert.equal(h.posted.length, posted + 1, 'the new endpoint is re-posted to the buyer');
   await pollForJobs(h.state);
   assert.equal(h.attaches.length, 3, 'no more attempts once it is up');
+});
+
+test('C2: where the line is up and Junction41 didn\'t take its place, that is told again: after a restart, by the poll, and when a hold ends', async () => {
+  for (const how of ['restart', 'poll', 'hold']) {
+    const h = edgeHarness();
+    let tells = 0;
+    h.edgeDown = how !== 'restart';
+    h.state._paymentDeps.attachEdge = async () => {
+      if (h.edgeDown) throw new Error('EDGE_UNREACHABLE');
+      const remote = new (require('node:events'))();
+      return { host: 'edge.example', port: 4022, remote: Object.assign(remote, { destroy() {} }), stopHold() {} };
+    };
+    const at = h.state._testAgentSession.client;
+    const post = at.postRentalSecret ?? at.request;
+    const isTo = (args) => at.postRentalSecret || /rental-secret/.test(args[1]);
+    const name = at.postRentalSecret ? 'postRentalSecret' : 'request';
+    let isDeaf = true;
+    at[name] = async (...args) => {
+      if (isTo(args)) { tells += 1; if (isDeaf) throw Object.assign(new Error('busy'), { statusCode: 503 }); }
+      return post.apply(at, args);
+    };
+    await captureLogs(() => restart(h));
+    const a = h.state.active.get(h.jobId);
+    if (how !== 'restart') {
+      h.edgeDown = false;
+      due(h);
+      if (how === 'poll') await captureLogs(() => pollForJobs(h.state));
+      else {
+        a.paymentHoldEdge = true;
+        a.paymentHoldAt = Date.now() - 1000;
+        await captureLogs(() => rw.releaseRentalPaymentHold(h.state, h.jobId, { client: at, signMessage: () => 's', attachEdge: h.state._paymentDeps.attachEdge }));
+      }
+    }
+    assert.ok(a.edge, how);
+    assert.equal(tells, 1, how);
+    isDeaf = false;
+    const posted = h.posted.length;
+    await captureLogs(async () => { for (let i = 0; i < 300 && h.posted.length === posted; i++) await new Promise((r) => setTimeout(r, 10)); });
+    assert.equal(h.posted.length, posted + 1, `${how}: told again, and heard`);
+    a.edge.stopWatch();
+  }
 });
 
 test('C2: a re-attach that failed in a payment-hold lift is retried by the poll; a held rental is never retried', async () => {

@@ -67,10 +67,10 @@ test('entered with the command, it counts from the next order on; a mistake in t
   assert.deepEqual([(await x.run(['sovguard', 'off', '--buying'])).out.code, fs.readFileSync(file, 'utf8')], ['SOVGUARD_SETTINGS_WRONG', '[sovguard]\nbuying = of']);
 });
 
-test('the help says for what the listing decides, and what a no in it means', async (t) => {
+test('the help says what a no in the listing means, and in which hires each of them reads', async (t) => {
   const x = await createCliScene(t);
   const help = (await x.run(['sovguard', '--help'], { typed: '' })).stdout.replace(/\s+/g, ' ');
-  assert.match(help, /its no, or no listing, is off\. Not for data, computers and models: there the listing decides\. For what sellers send you the word of your account counts: j41-dispatcher account sovguard <account>/);
+  assert.match(help, /its no, or no listing, is off\. Junction41's only reads where work is hired\. One of your own also gets the messages about data, skills, computers and models\. For what sellers send you the word of your account counts: j41-dispatcher account sovguard <account>/);
   assert.doesNotMatch(help, /always follow the listing/);
 });
 

@@ -83,7 +83,7 @@ function sovguardOf(p) {
   if (!p.offer) return null;
   const { toBuyer, toSeller, mine, theirs } = sovguardIn(p);
   const whose = (reads, own) => (reads ? 'junction41' : own === 'own' ? 'own' : null);
-  return isLikeData(p.kind) ? { toBuyer: null, toSeller: null } : { toBuyer: whose(toBuyer, mine), toSeller: whose(toSeller, theirs) };
+  return { toBuyer: whose(toBuyer, mine), toSeller: whose(toSeller, theirs) };
 }
 
 module.exports = { termsOf, readersOfPurchase, sovguardOf };

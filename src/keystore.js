@@ -180,24 +180,24 @@ async function resolvePassphrase({ env = process.env, promptFn } = {}) {
  * rest when they were not. Silence is the one outcome a passphrase prompt must
  * never produce.
  */
-function promptHidden(question) {
+function promptHidden(question, { input = process.stdin, output = process.stdout } = {}) {
   return new Promise((resolve) => {
-    if (!process.stdin.isTTY) {
+    if (!input.isTTY) {
       // Nothing can be typed. Say so rather than block or pretend.
       return resolve(null);
     }
-    const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    const rl = require('readline').createInterface({ input, output, terminal: true });
     let settled = false;
     const done = (v) => { if (settled) return; settled = true; try { rl.close(); } catch { /* already closed */ } resolve(v); };
     // Suppress echo of typed characters.
     rl._writeToOutput = () => {};
-    process.stdout.write(question);
+    output.write(question);
     rl.question('', (answer) => {
-      process.stdout.write('\n');
+      output.write('\n');
       done(answer);
     });
     // EOF (^D, closed pipe) fires 'close' without ever calling the callback.
-    rl.on('close', () => { if (!settled) { process.stdout.write('\n'); done(null); } });
+    rl.on('close', () => { if (!settled) { output.write('\n'); done(null); } });
   });
 }
 

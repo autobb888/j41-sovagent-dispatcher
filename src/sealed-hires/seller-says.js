@@ -102,7 +102,7 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
     if (!is.ok) throw new HireError(REFUSED[is.reason] ?? 'SELLER_UNREAD', { why: REFUSED[is.reason] ? undefined : is.reason.toUpperCase(), laterMs: SOON_MS });
     const sovguards = is.caps.filter((c) => c.startsWith('sovguard-'));
     if (sovguards.length !== 1 || !Object.hasOwn(SOVGUARD, sovguards[0])) throw new HireError('SELLER_KEY_WRONG');
-    const guard = SOVGUARD[sovguards[0]];
+    const guard = kind !== 'work' && SOVGUARD[sovguards[0]] === 'j41' ? 'off' : SOVGUARD[sovguards[0]]; // it reads nothing in such a hire
     async function reads(word) {
       try {
         const said = (await client().getAgent(seller)).reads;
@@ -118,7 +118,7 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
       /** Whose they have: 'off', 'own' or 'j41'. In the order there is no word for one of their own. */
       guard,
       /** Their listing on the chain says something else about SovGuard than their key. The key counts. No listing can say that they have their own. */
-      isSovguardOther: guard !== 'own' && await published.sovguard().catch(() => sovguard) !== sovguard,
+      isSovguardOther: kind === 'work' && guard !== 'own' && await published.sovguard().catch(() => sovguard) !== sovguard,
       /** The listing with that name or offer with that id, as both sources have it (published.js). One of another kind isn't it. */
       async listing(name) {
         const found = await forBuyer(() => published.listing(name));

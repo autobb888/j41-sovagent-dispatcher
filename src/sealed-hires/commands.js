@@ -7,13 +7,13 @@
  * `show` is the only place where a text of a hire is shown, and it goes to the terminal and nowhere else.
  */
 const { HireError, sentenceOf, SENTENCES } = require('./errors');
-const { soldAs } = require('./kinds');
+const { kindOfJob, soldAs } = require('./kinds');
 const { orderOf } = require('./order-check');
 const { heldSentence } = require('./look-at');
 const { saveFiles, savedLines } = require('./save-files');
 const { whoReads } = require('../who-can-read');
 const { markOrNotSaid, NOBODY_ASKED, warningFields } = require('../warning-mark');
-const { announcedLines, heldLines, plain, sealedLines } = require('./show');
+const { announcedLines, heldLines, overLines, plain, sealedLines } = require('./show');
 const { entryWords, orderWords } = require('./plain-words');
 const { createEntries, dataOf, entriesOf } = require('./show-hire');
 
@@ -95,12 +95,13 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
 
   const timeOf = (t) => `${new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
   const noted = async (line, role = 'seller') => warnings?.one(role === 'seller' ? line.from : line.to);
-  function showLine(p, line, jobId, { role = 'seller', guard = null, warning, kind } = {}) {
+  /** `kind`: of the hire, and `sold`: what it was, in the words of who-can-read.js. */
+  function showLine(p, line, jobId, { role = 'seller', guard = null, warning, kind, sold } = {}) {
     out(`Sealed hire ${jobId}, ${role === 'seller' ? `from ${line.from}` : `ordered from ${line.to}`}`);
     const mark = markOrNotSaid(warning, role === 'seller' ? 'buyer' : 'seller');
     if (mark) out(`  ${mark}`);
     out(`  listing ${plain(line.service)}, ${line.amount} ${line.currency}, ordered ${timeOf(line.ts)}${line.deadline ? `, wanted by ${timeOf(line.deadline)}` : ''}`);
-    out(`  ${whoReads({ kind, isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role, line, guard }) }, side: role })}`);
+    out(`  ${whoReads({ kind: sold, isSealed: true, sovguard: p.sovguard.readsIn({ role, line, guard, kind }), side: role })}`);
   }
 
   /** Buyer and seller may both be sovagents of this computer. Then a person reads whose side this is, and how to see the other one. */
@@ -134,7 +135,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
         for (const line of announcedLines(said.announced)) out(line);
         out('');
         const lines = sealedLines(hires);
-        for (const line of lines.length ? lines : ['No sealed hires.']) out(line);
+        for (const line of [...(lines.length ? lines : ['No sealed hires.']), ...overLines(hires)]) out(line);
         showBought();
         return;
       }
@@ -154,14 +155,14 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
       const say = json ? () => {} : out;
       if (!hire) {
         const { job, text, order, line } = await orderAt(p, id);
-        const kind = job.sale ? 'data' : 'work';
+        const kind = kindOfJob(job);
         const opened = await p.sealed.openOrder({ line: text, order, intakeKeys: await p.announcer.keys(), kind, isAllowed: true });
         const warning = await noted(line);
         if (json) { out(JSON.stringify({ jobId: id, sealed: true, role: 'seller', agentId: p.agentInfo.id, isTaken: false, line, ...warningFields(warning), text: opened.text, entries: [] }, null, 2)); return; }
-        showLine(p, line, id, { warning, kind: job.sale ? wantedAs(p, opened.text) : undefined });
+        showLine(p, line, id, { warning, kind, sold: kind === 'data' ? wantedAs(p, opened.text) : job.serviceType });
         sideLine(p, line, id, 'seller');
         out('  It isn\'t taken. What the buyer writes here was sealed for this sovagent, and nobody has checked it for you.');
-        showText('the order', opened.text);
+        showText('the order', orderWords(kind, opened.text));
         out(`\nTake it all the same: j41-dispatcher sealed allow ${id} --agent ${p.agentInfo.id}\nRefuse it: j41-dispatcher sealed refuse ${id} --agent ${p.agentInfo.id}`);
         return;
       }
@@ -185,7 +186,7 @@ function createSealedCommands({ sendCommand, agentIds, partsOf, askYes, out, war
       const line = hire.facts();
       const text = orderWords(hire.kind, hire.orderText());
       const warning = await noted(line, hire.role);
-      if (!json) { showLine(p, line, id, { role: hire.role, guard: hire.guard, warning, kind: soldAs(hire) }); sideLine(p, line, id, hire.role); showText('the order', text); }
+      if (!json) { showLine(p, line, id, { role: hire.role, guard: hire.guard, warning, kind: hire.kind, sold: soldAs(hire) }); sideLine(p, line, id, hire.role); showText('the order', text); }
       const entries = [];
       if (hire.isAccepted) for await (const e of entriesOf(hire)) { entries.push(e); showEntry(e); }
       else say(`\n${hire.role === 'buyer' ? 'The seller hasn\'t taken it yet, or their answer wasn\'t checked here yet.' : 'It has no messages yet.'}`);

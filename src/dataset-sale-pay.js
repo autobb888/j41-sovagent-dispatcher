@@ -155,7 +155,10 @@ async function checkInvoice(o, job, identity) {
   if (isIAddress(toSeller.address) && toSeller.address !== seller) throw dontPay('Junction41 names another identity to pay than the seller.');
   const recipients = payableAddresses(seller, identity);
   const address = recipients.includes(toSeller.address) ? toSeller.address : seller;
-  if (address !== toSeller.address) o.say(`  The address that Junction41 names isn't the seller's, or not any more. The payment goes to their identity's own address instead: ${seller}.`);
+  if (address !== toSeller.address && !o.isOtherSaid) {
+    o.isOtherSaid = true;
+    o.say(`  The address that Junction41 names isn't the seller's, or not any more. The payment goes to their identity's own address instead: ${seller}.`);
+  }
   return { recipients, outputs: [{ address, amount: toSeller.amount }, { address: fee.address, amount: fee.amount }] };
 }
 
@@ -203,16 +206,21 @@ function payNow(o, job) {
     await o.freeWallet();
     const found = await check(o); // it may take long, and other payments may leave the wallet meanwhile
     if (found.txid) return {};
-    const parts = partsFor(o, { ...job, payment: { ...job.payment, address: found.outputs[0].address } });
+    const [{ address, amount }] = found.outputs;
+    const parts = partsFor(o, { ...job, payment: { ...job.payment, address } });
+    /** The ledger counts a payment that may have gone out; the one that replaces it needs room beside it. */
+    const askLimits = (more) => {
+      const gate = o.gate?.({ jobId: job.id, toAddress: address, amount, jobPrice: amount * (1 + attemptsOf(parts.dir, job.id)), kind: 'payment', expectedRecipients: found.recipients, ...more });
+      if (gate && !gate.allowed) throw Object.assign(no('SPEND_DENIED', gate.reason, 'Nothing was paid.'), { isLater: Boolean(gate.retryable) });
+      return gate;
+    };
+    askLimits({ isOnlyAsked: true }); // before money is brought over for it, and once more right before it goes
     try {
       return await payJobOnce({
         ...parts, outputs: found.outputs, again: o.payAgain, mayPayTwice: o.mayPayTwice, force: o.force,
         askPlatform: async () => (await openJob(o)).payment.txid,
         send: async (onBuilt, more) => {
-          const [{ address, amount }] = found.outputs;
-          // The ledger counts a payment that may have gone out; the one that replaces it needs room beside it.
-          const gate = o.gate?.({ jobId: job.id, toAddress: address, amount, jobPrice: amount * (1 + attemptsOf(parts.dir, job.id)), kind: 'payment', expectedRecipients: found.recipients });
-          if (gate && !gate.allowed) throw no('SPEND_DENIED', gate.reason, 'Nothing was paid.');
+          const gate = askLimits();
           // First the payment's own note, so that there is one for every purchase that says `paying`.
           const takeBack = o.permit({ by: gate ? 'gate' : 'typed', purpose: 'order', outputs: found.outputs });
           try {
@@ -308,6 +316,7 @@ async function goOn(o, tell) {
   if (!sameCurrency(networkCurrency(o.network), o.state.price.currency)) {
     throw no('PAY_CURRENCY', `This ${nameOf(o.state.record)} is priced in ${o.state.price.currency}, and this program only pays in ${networkCurrency(o.network)}.`, 'Nothing was paid. Pay for it on the website, with your wallet.');
   }
+  if (!o.mayPay && o.confirm && (await check(o)).txid) return null; // what stands in the way is said before anybody is asked, and looked at once more after their yes
   o.mayPay ||= await agree(o, job);
   if (!o.mayPay) return { ok: true, code: 'NOT_PAID', message: 'Nothing was paid.' };
   const sent = await payNow(o, job);
@@ -413,7 +422,7 @@ async function paySale({ now = Date.now, sleep = (ms) => new Promise((r) => { se
     // A refusal is for somebody who hasn't paid, unless it says otherwise.
     if (hasBegun(o.state ?? {}) && !e.isForPayers) message = `${reasonOf(e)} A payment for this order may be on its way, so don't pay in another way.${goOnWith}`;
     else if (!e.why) message = `Nothing was sent now. ${reasonOf(e)}${goOnWith}`;
-    return end({ ok: false, code: e.code || 'PAY_FAILED', message, txid: e.txid });
+    return end({ ok: false, code: e.code || 'PAY_FAILED', message, txid: e.txid, retryable: e.isLater });
   }
 }
 

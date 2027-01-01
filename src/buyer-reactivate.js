@@ -4,7 +4,7 @@
  * fee, it is paid as every payment here is made: one note per invoice (hire-payment.js), seller and Junction41's part in one transaction, and only the
  * part that is still open where the other one is paid already. No more than the terms say is ever paid, whatever the invoice asks for.
  */
-const { buyerOwnsJob } = require('./hire-pay');
+const { buyerOwnsJob, paymentSeen } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, othersOf } = require('./hire-payment');
 const { gateRework, invoiceOutputs, paidWith } = require('./buyer-rework');
 const { saidOf } = require('./own-fault');
@@ -83,6 +83,7 @@ async function runBuyerReactivate({
       }
       return null;
     },
+    seenNow: async () => paymentSeen(await client.getJob(job.id), `react:${id}`, legs),
     lookup: (txid) => client.getTxStatus(txid),
     ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), node } : {}),
     report: async (txid) => {

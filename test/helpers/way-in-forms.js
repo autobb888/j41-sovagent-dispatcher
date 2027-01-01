@@ -13,13 +13,14 @@ const FORMS = {
   port: (v) => Number.isInteger(v) && v >= 1 && v <= 65535,
   user: (v) => /^[a-z_][a-z\d_-]{0,31}$/.test(v),
   fingerprint: (v) => /^SHA256:[A-Za-z\d+/]{43}$/.test(v),
+  relay: (v) => typeof v === 'boolean',
   baseUrl: (v) => v.length <= 500 && /^https?:\/\/[^\s\p{C}\\?#@]+$/u.test(v),
   models: (v) => Array.isArray(v) && v.length <= 100 && v.every((name) => /^[^\p{C}\p{Zl}\p{Zp}]{1,200}$/u.test(name)),
   send: (v) => Object.keys(v).join() === 'j41JobId' && /^\w[\w-]{0,63}$/.test(v.j41JobId),
   expiresAt: (v) => /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) && !Number.isNaN(Date.parse(v)),
   files: (v, { how }) => v.length === (how === 'ssh' ? 2 : 1) && v.every(isFile),
 };
-const FIELDS = { ssh: ['command', 'host', 'port', 'user', 'fingerprint', 'files'], api: ['baseUrl', 'models', 'send', 'files'] };
+const FIELDS = { ssh: ['command', 'host', 'port', 'user', 'fingerprint', 'relay', 'files'], api: ['baseUrl', 'models', 'send', 'files'] };
 
 /** An answer of the door has all of its fields, each in its form, and no other one. */
 function holdsForms(data) {

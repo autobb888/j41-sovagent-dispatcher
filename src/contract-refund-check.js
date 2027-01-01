@@ -11,7 +11,7 @@
  * What the seller still holds for a contract:
  *     every payment Junction41 credits to it, read from the node again now: DEPTH deep, to the contract's pay address,
  *     made by its buyer and after it was accepted, and named by no other contract, by no refund of anything else and by
- *     no job this dispatcher has read (job-payment-notes.js);
+ *     no job this dispatcher has read and that has it on record (job-payment-notes.js);
  *   + the balance it carried in, as far as the same sum over the earlier contract allows;
  *   - the last checkpoint both sides signed; - what it carried on to a renewal; - its other refunds, sent or not.
  * Late money the contract was never credited with (contract:<id>:late:<txid>) is a refund of that one payment, read the
@@ -113,7 +113,7 @@ function recheckDue(held, now = Date.now()) {
  * @param {object} o.entries - the pending-refunds ledger
  * @param {Set<string>} o.paid - the keys of refunds already sent (an entry may be gone by then)
  * @param {string[]} o.own - the agent's own pay addresses (the record of a contract it refused keeps none)
- * @param {(txid: string, since: number) => string|null} [o.jobPaying] - the job a transaction paid for (job-payment-notes.js)
+ * @param {(txid: string, since: number) => Promise<string|null>} [o.jobPaying] - the job a transaction paid for (job-payment-notes.js)
  * @param {(txid: string) => string|null} [o.returning] - the refund of a job that returns a transaction (refund-payee.js)
  * @param {object} [o.run] - kept by the caller across the books of one run: the payments read, and that the node is away
  */
@@ -175,10 +175,10 @@ function createRefundCheck({ source }) {
      * Held when this dispatcher's job payments name this one (`rec`: the contract it is said to be for, if there is one). Fix
      * round 3: with no node to say when it was made (`nodeless`), a payment of any age is looked for.
      */
-    function notForAJob(txid, rec) {
+    async function notForAJob(txid, rec) {
       let job;
       let refund;
-      try { job = books.jobPaying(txid, nodeless ? 0 : earliest(rec)); refund = books.returning(txid); } catch (e) { hold(`this dispatcher cannot say whether a payment was made for a job: ${e.message}`); }
+      try { job = await books.jobPaying(txid, nodeless ? 0 : earliest(rec)); refund = books.returning(txid); } catch (e) { hold(`this dispatcher cannot say whether a payment was made for a job: ${e.message}`); }
       if (job) hold(`the payment ${txid} was made for job ${job}, not for this contract`);
       if (refund) hold(`the payment ${txid} goes back with the refund ${refund} already`);
     }
@@ -190,9 +190,9 @@ function createRefundCheck({ source }) {
     }
 
     /** What the seller's own records show to be wrong with this refund (the head comment). */
-    function ownRecords(rec, named) {
+    async function ownRecords(rec, named) {
       if (!rec) {
-        if (HEX64.test(named)) notForAJob(named, null);
+        if (HEX64.test(named)) await notForAJob(named, null);
         return;
       }
       if (rec.buyer !== entry.buyerAddress) hold(`the refund is addressed to ${entry.buyerAddress}; the contract's buyer is ${rec.buyer}`);
@@ -200,13 +200,13 @@ function createRefundCheck({ source }) {
       if (!late && rec.mode === 'pass' && !(rec.sellerEnd && rec.sellerEnd.tries > 0)) {
         hold('this dispatcher has no end of this pass by you on record, and Junction41 owes a pass refund only when its seller ended it');
       }
-      const clean = (txid, r) => { notForAnother(txid, r); notForAJob(txid, r); };
-      if (late && !paymentsOf(rec).has(late)) return void clean(late, rec);
+      const clean = async (txid, r) => { notForAnother(txid, r); await notForAJob(txid, r); };
+      if (late && !paymentsOf(rec).has(late)) return clean(late, rec);
       // Its payments, and those of the contracts whose balance it carried in (as heldFor reads them).
       const line = new Set();
       for (let r = rec; r && !line.has(r); r = carriedIn(r) > 0n ? books.sold.get(r.pred) : null) {
         line.add(r);
-        for (const txid of paymentsOf(r)) clean(txid, r);
+        for (const txid of paymentsOf(r)) await clean(txid, r);
       }
     }
 
@@ -267,7 +267,7 @@ function createRefundCheck({ source }) {
     const named = late || String(entry.strandedTxid).toLowerCase();
     const rec = books.byId.get(contractOfLegId(entry.legId));
     async function decide() {
-      ownRecords(rec, named);
+      await ownRecords(rec, named);
       if (!asks) return null;
       // Then the payment this refund names: a node that looks up nothing decides nothing, whatever else the records lack.
       if (HEX64.test(named)) await lookUp(named);
@@ -289,10 +289,10 @@ function createRefundCheck({ source }) {
     }
 
     try {
-      return await decide().catch((e) => {
+      return await decide().catch(async (e) => {
         if (e !== NO_LOOKUP) throw e;
         nodeless = true;
-        ownRecords(rec, named);
+        await ownRecords(rec, named);
         return null;
       });
     } catch (e) {

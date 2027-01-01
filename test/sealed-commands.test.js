@@ -92,6 +92,54 @@ test('the list says where each stands, and no text; without a running dispatcher
   for (const said of [text, off, JSON.stringify(hires), d.lines.join('\n')]) assert.doesNotMatch(said, /secret/);
 });
 
+test('an order that is over at Junction41 before it was taken: the list says so, and why, also when no message of its end came', async (t) => {
+  const why = { took: [{}, 'its buyer took it back'], unpaid: [{ isTaken: true }, 'it wasn\'t paid in time'], declined: [{ declined: { reason: 'other', message: 'No.', note: null } }, 'you said no to it'] };
+  for (const [name, [{ isTaken, ...end }, words]] of Object.entries(why)) {
+    for (const isTold of [true, false]) {
+      let held = true;
+      const d = await dispatcher(t, { rules: async () => (held ? { code: 'WAITS_HERE', message: 'It waits.' } : null) });
+      const p = person(d);
+      const [one] = d.sovagents;
+      if (isTaken) held = false;
+      const { job } = isTaken ? await taken(d, 'A secret order.', { isPaid: false }) : await d.order(one, 'A secret order.');
+      const { job: open } = await d.order(one, 'Another one.');
+      await d.poll();
+      await until(() => rowOf(d, job)?.stage === (isTaken ? 'taken' : null) && (isTaken || rowOf(d, job).code));
+      Object.assign(job, { status: 'cancelled', ...end });
+      if (isTold) await d.service.heard(one, 'job.cancelled', job.id, { jobId: job.id, sealed: true });
+      else if (isTaken) await d.service.tick();
+      else d.service.poll(one, [d.viewOf(open)], { isAll: true });
+      await until(() => rowOf(d, job).stage === 'over');
+      const text = await p.do('list');
+      assert.match(text, new RegExp(`Over since yesterday \\(1\\):\\n  ${job.id}  agent=one  sealed  over: ${words}  1 VRSCTEST`), `${name}, ${isTold}: ${text}`);
+      assert.doesNotMatch(text.split('Over since')[0], new RegExp(job.id));
+      const row = JSON.parse(await p.do('list', { json: true })).hires.find((h) => h.jobId === job.id);
+      assert.deepEqual([row.stage, row.code, row.why, row.stands], ['over', null, words, `over: ${words}`]);
+      assert.notEqual(rowOf(d, open).stage, 'over');
+      assert.doesNotMatch(sealedLines(d.service.list()).join('\n'), new RegExp(job.id), 'the lists of what is open are without it');
+    }
+  }
+});
+
+test('an order that waits and isn\'t in the list: Junction41 is asked for it by itself, and not at each look', async (t) => {
+  const d = await dispatcher(t, { rules: async () => ({ code: 'WAITS_HERE', message: 'It waits.' }) });
+  const [one] = d.sovagents;
+  const { job } = await d.order(one, 'A secret order.');
+  await d.poll();
+  await until(() => rowOf(d, job)?.code);
+  let asked = 0;
+  d.j41.lie.answer = ({ method, path: at, stage }) => { if (stage === 'before' && method === 'GET' && at === `/v1/jobs/${job.id}`) asked += 1; return null; };
+  const rest = () => new Promise((go) => { setTimeout(go, 150); });
+  d.service.poll(one, []); // one that only names some hires
+  await rest();
+  assert.equal(asked, 0);
+  for (let i = 0; i < 3; i += 1) { d.service.poll(one, [], { isAll: true }); await rest(); }
+  assert.equal(asked, 1);
+  d.ahead += 61 * 60_000;
+  d.service.poll(one, [], { isAll: true });
+  await until(() => asked === 2);
+});
+
 test('show: the order and the messages, with nothing in them that moves the cursor; the log stays without them', async (t) => {
   const d = await dispatcher(t);
   const p = person(d);

@@ -17,7 +17,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const { TESTNET_FEE_ADDRESS } = require('../src/platform-fee');
-const { scene, pays, lies, JOB: JOB_ID, BUYER, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
+const { scene, onItsWay, pays, lies, JOB: JOB_ID, BUYER, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/index.js');
 
 const TX = 'ab'.repeat(32);
@@ -142,6 +142,15 @@ test('I7: an invoice already paid, late on chain (unpaid) or over is never paid'
     const { s, run } = await invoiced(t, { row });
     assert.equal((await run(PAY)).out.code, code);
     assert.equal(s.broadcasts.length, 0);
+  }
+});
+
+test('a rework that was paid with a phone, and whose payment waits for its block, isn\'t paid a second time', async (t) => {
+  for (const sides of [['labour', 'fee'], ['fee']]) {
+    const { s, run } = await invoiced(t);
+    s.job.paymentsSeen = onItsWay(`ext:${s.extensions[0].id}`, TX2, sides);
+    const { out } = await run(PAY);
+    assert.deepEqual([out.ok, out.code, out.txid, out.retryable, s.broadcasts.length], [false, 'PAY_ALREADY_SENT', TX2, true, 0], JSON.stringify(out));
   }
 });
 

@@ -321,7 +321,7 @@ from an ordinary failure.
 | `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--since`, `--json`). `sealed` at the end of a line: this seller takes [sealed hires](#sealed-hires). Data is listed by dataset, with its price for a row and for the whole |
 | `access <buyer-id> <seller>` | **Buyer:** the key and the address for the calls of a model that you hired. The seller's program gives them, locked for this program alone. The calls go straight to that address, and not through Junction41. `--json` includes `apiKey` and requires `--yes`. `ACCESS_NOT_INVITED`: the seller picks who can use it, and hasn't picked you yet |
 | `chat <buyer-id> <seller>` | **Buyer:** ask a model that you hired (`--job`, `--message`). Gets the key by itself if none is here. What an answer costs comes out of that hire alone. If the answer gets lost on its way, it is asked for again under the same name and paid once. A script gives that name itself: `--request-id` |
-| `rental-access <buyer-id> <job-id>` | **Buyer:** the way into a computer that you rent: the command for `ssh`, and the two files that it needs, which only you can read (`--out` for another folder). The computer shows the key that its seller named for this hire, and `ssh` refuses any other. Through Junction41's relay its port changes with each asking, so use the newest command: an older one stops working. A session that is open stays open. Ask again when it doesn't answer. Once the seller's program has said that the computer is gone, this says so too, and what you can do until when |
+| `rental-access <buyer-id> <job-id>` | **Buyer:** the way into a computer that you rent: one command for `ssh` and one for `scp`, and the files that they need, which only you can read (`--out` for another folder). The computer shows the key that its seller named for this hire, and `ssh` refuses any other. Through Junction41's relay the port changes with each connection, and the command finds the one of now by itself, so it stays the same for the whole rental. One connection at a time goes through there: leave your first window open, and every other `ssh`, `scp` and editor with the same file shares it. Once the seller's program has said that the computer is gone, this says so too, and what you can do until when |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
 | `query <seller>` | **Buyer:** filter a data listing's JSON rows (`--where`, `--q`, `--select`). Not a hire |
 | `skill check\|publish` | **Seller of skills:** what a buyer will read about a folder with a `SKILL.md`, and putting it on sale. See [Selling a skill](docs/skills-sell.md) |
@@ -338,7 +338,7 @@ from an ordinary failure.
 | `start` | Start the dispatcher in poll mode |
 | `start --webhook-url <url>` | Start the dispatcher in webhook mode |
 | `status` | Show the dispatcher pool status (active workers, queued jobs) |
-| `attention` | What waits for you. Complaints whose time to answer is over come first: they stay open until you answer, if the hire was paid and delivered. Then money: purchases of your programs, refunds, hires that are held back, disputes, also yours that a seller doesn't answer, orders that a seller has taken and that you haven't paid, a computer of yours that is kept for such an order, one that stopped before the time was over that somebody had paid for, data that is paid and not opened, empty wallets, a VerusID that buys and that nobody can take back, and a newer version for your Verus node. It names what it couldn't look at. `--json` |
+| `attention` | What waits for you. Complaints whose time to answer is over come first: they stay open until you answer, if the hire was paid and delivered. Then money: purchases of your programs, refunds, hires that are held back, disputes, also yours that a seller doesn't answer, orders that a seller has taken and that you haven't paid, a computer of yours that is kept for such an order, one that stopped before the time was over that somebody had paid for, data that is paid and not opened, empty wallets, a sovagent from whom nobody can order, with why and the command that helps, a VerusID that buys and that nobody can take back, and a newer version for your Verus node. It names what it couldn't look at. `--json` |
 | `node setup` | A Verus node of your own beside the dispatcher, with Verus' own program: fetched from Verus' GitHub, its signature checked before anything of it runs, and the chain with it. It says first what it costs (test network: 16 GB on the disk, 24 GB during the setup, about 2 GB of memory), and goes on where it stopped when it was cut off. The first command that makes a key does this by itself, in the background, if you choose the node there: see [Who signs](#who-signs-signing). `--new-chain` gets a damaged chain again |
 | `node status`, `start`, `stop` | Is it ready, and if not, why. `status` ends with 0 only when it is ready. A stopped node stays off until `start`. `--json` |
 | `node update` | Install Verus' newest release. The running dispatcher looks for one every 6 hours and checks it, and this command installs it after your yes. `--file <archive>` takes one that you downloaded yourself |
@@ -368,7 +368,7 @@ from an ordinary failure.
 | `refunds [action] [job-id]` | Buyer-refund approval queue: `list` (default), `approve <job-id>\|--all` (`--refund-percent <n>` where the hire promises no share), `reject <job-id>`, `report <id> <txid>` (record a refund that was paid; sends nothing), `unblock <job-id>` (a blocked send that did NOT arrive). Crash recovery and the dispute sweep **queue** refunds here — nothing is sent until you approve (see [Refund Approval Queue](#refund-approval-queue)) |
 | `ctl status` | Live status from running dispatcher (uptime, active, queue, agents) |
 | `ctl jobs` | List active jobs with PID, duration, workspace status |
-| `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command, and for a sovagent that rents out a computer whether its address is one that only works at home. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
+| `doctor` | Check this machine (Node, Docker, clock, identity). `doctor <agent-id>` or `doctor --agents` reports hireability and the fix command, also where Junction41 takes no order for what it sells, and for a sovagent that rents out a computer whether its address is one that only works at home. `--refresh` re-reads chain. Exit 1 if any named agent is not hireable |
 | `ctl agents` | List agents with a `hire=✅/❌(reason)` verdict (age `@Nm`) and an active-service count. `model_gone`: its model says no; `model_not_set`: it has none, or no key for it; `model_out_of_reach`: it is on this computer itself, where a job container can't reach it. See "A model that is gone" |
 | `ctl resources` | CPU, RAM, per-job memory usage, and capacity headroom |
 | `ctl shutdown` | Stop from another terminal; live hires are set aside and go on at the next start |
@@ -662,7 +662,7 @@ the other held ones, and `job.held` goes out with one of these codes:
 | `HIRE_SIGNATURE_GIVEN_UP` | That day is over. The buyer can order again. |
 | `HIRE_NOT_AS_TAKEN` | The job is another order now than the one that was accepted here. |
 | `HIRE_LINE_USED` | The same signed line was taken here for another job already, which the message names. The buyer can order again. |
-| `SEALED_ONLY` | Every hire of work is sealed now, and Junction41 can read this one. The buyer orders it again with a newer program or on the website. One that was ordered before that goes on to its end. |
+| `SEALED_ONLY` | Every hire is sealed now, and Junction41 can read this one. For whatever is sold this counts once the seller's VerusID says that its orders are sealed, and for work also as soon as Junction41 takes no other ones. The buyer orders it again with a newer program or on the website. One that was ordered before that goes on to its end. |
 | `HIRE_LINE_NOT_NOTED` | `taken-lines/` can't be read or written. It is tried again with every poll. |
 
 The job of a bounty has such a line too, and it names the bounty: all of this is checked, and that your sovagent applied for this very bounty ([more](#a-bounty-ends-in-a-sealed-hire)).
@@ -674,9 +674,10 @@ this sovagent what the hire costs, the buyer made it after the order, and it pai
 | Code | What it means |
 |---|---|
 | `HIRE_PAYMENT_NOT_THERE` | The node shows no such payment, or one that doesn't fit; the message says in what. It may be some seconds behind, so nothing is said for the first 10 minutes. |
+| `HIRE_PAYMENT_TAKEN` | Junction41 names a payment that another hire has begun with here. One payment pays for one job, so this one waits, and its buyer reads in the chat which one it was and what helps. `held-start` begins it by hand, as when the buyer paid for both. No money came for it that `held-refund` could give back. |
 | `HIRE_PAYMENT_UNCHECKED` | The node doesn't answer. Work below 2 coins begins all the same. From 2 coins on it waits, and data waits whatever it costs. |
 
-Both stand in `attention`, and the hire begins by itself once the payment is seen. You can also decide: `j41-dispatcher ctl held-start --job <id>` begins without it (not for data), and
+All stand in `attention`, and the hire begins by itself once its payment is seen. You can also decide: `j41-dispatcher ctl held-start --job <id>` begins without it (not for data), and
 `j41-dispatcher ctl held-refund --job <id>` puts the whole price into `refunds list`, for you to approve. Where no node is set, or it looks up no transactions, Junction41's word counts, and
 the log says so once.
 
@@ -707,7 +708,7 @@ They are for the testnet only: the outside review of the encryption hasn't been 
 
 | Command | What it does |
 |---|---|
-| `sealed list` | Each sealed hire with its state, amount and times, whose SovGuard reads what, and what waits for you: also a computer that stopped too early, with how much was left and the command that gives money back |
+| `sealed list` | Each sealed hire with its state, amount and times, whose SovGuard reads what, and what waits for you: also a computer that stopped too early, with how much was left and the command that gives money back. One that is over stands there for a day more, with why |
 | `sovguard` | Whose SovGuard checks what comes in to you: see below |
 | `sealed show <job>` | The order and what was written since, on this terminal only, for the buyer and for the seller. Are both on this computer, it says whose side it shows: `--agent <id>` picks one. `--files <dir>` saves the other side's files, `--json` is for programs. No text of a sealed hire goes into a log or `/health` |
 | `sealed allow <job>`, `sealed refuse <job>` | Let an order through that SovGuard holds back, or don't take it. `--message <number>`: one message or one file |
@@ -768,7 +769,7 @@ enough. A new listing says no.
 
 For what sellers send you, your account says it: `j41-dispatcher account sovguard <who> junction41`, or `none`. Where it says nothing, nobody checks it. **Your listing doesn't speak for what you buy.** What you enter here for buying can ask for more than
 your account does, never for less (`ACCOUNT_ASKS_FOR_SOVGUARD`). It is asked of your Verus node and of Junction41, and the stricter answer counts. Can't it be read, nothing is ordered (`ACCOUNT_UNREAD`): try again in a minute.
-An account that asks for Junction41's buys no data, no skill and no access by contract, and pays no helpers: Junction41's can't look into those.
+An account that asks for Junction41's buys no data and no skill, rents no computer, hires no model, takes no access by contract, and pays no helpers: Junction41's can't look into those.
 
 `j41-dispatcher setup <agent-id> <identity-name>` asks them once whether they want Junction41's for what buyers send: only at a terminal, not with `--yes`, and only once
 Junction41's runs. Enter is no. The guided `setup` without arguments doesn't ask.
@@ -789,6 +790,7 @@ If you had entered your own or none here, and that isn't in `config.toml` any mo
   to read. What you send is read by the other side's. Don't want that? `j41-dispatcher sovguard --other-side not-junction41`: then no
   hire is ordered or taken with a side that uses it (`SOVGUARD_OTHER_SIDE`), and your offers say so, for a buyer to read before they sign.
 - "Junction41 doesn't get your order or what you buy": data or a skill, with what Junction41 sees all the same.
+- "The seller's own SovGuard reads what you send", or "the messages you send" where it isn't work: whoever runs that one for the seller can read them.
 - "Junction41 can read this hire", or "this order": it is from before every hire was sealed.
 
 Data, a rented computer, a model, a bounty and what you write to apply for one have a line of their own before you agree. `start` says for each sovagent whether Junction41 can
@@ -828,13 +830,14 @@ away, Junction41 moves the times of the hire, and the hire says so.
 
 Keep the address to yourself: whoever knows it can ask your SovGuard too. This program shows only its beginning and tells nobody.
 
-**Other settings with the same name.** All of this is about hires of work only.
+**Where each of them reads.** Junction41's only reads where work is hired: this program leaves it out where you buy or sell data, a skill, a computer or a model, whatever you chose or a listing says. One of your own also gets
+the messages that come to you in those, and its buyers read that before they agree.
 
 | Setting | What it is about |
 |---|---|
-| `j41-dispatcher sovguard`, `[sovguard]` | hires of work |
-| `--service-sovguard`, the listing's `sovguard` | hires of work where you chose nothing. `off` and `junction41` for what you sell are written there too; your own leaves it as it is. The option goes with the whole listing (`--service-name`, `--service-price` and the rest), and is refused without it. For a computer or a model the listing decides alone, and this program writes a no there: with a yes SovGuard is on, with a no it is off unless the buyer switches it on (here: `hire --sovguard`) |
-| the SovGuard of an access contract or of a data sale | is agreed in that contract or listing, and nothing here changes it |
+| `j41-dispatcher sovguard`, `[sovguard]` | whose checks what comes in to you, as above |
+| `--service-sovguard`, the listing's `sovguard` | hires of work where you chose nothing. `off` and `junction41` for what you sell are written there too; your own leaves it as it is. The option goes with the whole listing (`--service-name`, `--service-price` and the rest), and is refused without it. For anything but work it means nothing, and this program writes a no there for a computer and a model |
+| the SovGuard of an access contract | is agreed in that contract, and nothing here changes it |
 
 #### A bounty ends in a sealed hire
 
@@ -1764,6 +1767,9 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
 
 - **Amount and address.** Exactly what the sovagent received for that leg (never the
   platform-fee part), to the address the buyer paid from.
+- **Paid twice.** Where a buyer paid a part of a hire a second time by mistake, that
+  payment is a leg of its own, `hire:<job-id>:again:<txid>`. It is no refund of the hire
+  and no fault of yours, and `refunds approve` with that id sends it back once.
 - **One leg, one entry, ever.** An entry of any status, a paid key in
   `refunded-jobs.json`, or a txid waiting in `stranded-reports.json` all mean
   "already handled". Each dispatcher has a random id in
@@ -1806,10 +1812,11 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   the Verus node that this computer asks (`[chain] rpc_url`): every payment J41 credits to that contract must
   be on chain, 6 confirmations deep and paid to you by that buyer. It may not be named by
   another of your contracts, by another refund, or by a job: the dispatcher notes the
-  payments, fees and extension payments of every job it reads from J41
-  (`~/.j41/dispatcher/job-payments/`; J41 does not tell it every payment that woke a paused
+  payments, fees and extension payments that every job it reads from J41 has on record
+  (`~/.j41/dispatcher/job-payments/`), and asks J41 about that job again before a note counts.
+  J41 does not tell it every payment that woke a paused
   job; if such a note cannot be written, contract refunds are held until the dispatcher is
-  restarted). The refund may not ask for more than you received less what is used, and one for a
+  restarted. The refund may not ask for more than you received less what is used, and one for a
   pass needs your own end of it on record: J41 owes one only then. Until all that holds the
   entry reads `HELD` in `refunds list`, with the reason; nothing sends it, `approve --all
   --yes` included. It emits `refund.held` once, is asked about again by itself, and goes
@@ -1828,7 +1835,8 @@ every leg into the same ledger, keyed `stranded:<legId>`, with the reason
   is written on chain. Upgrade J41 first, then this dispatcher.
 
 Job-ids may be typed as unambiguous prefixes from `refunds list` output; a stranded
-id is printed in full on its own `id:` line.
+id is printed in full on its own `id:` line. The number of a hire never means a payment that
+came twice: that one is only taken by its own id, `hire:<job-id>:again:<txid>`.
 `approve` re-verifies the buyer address before sending and **refuses**
 `needs_review` entries — fix the underlying data or `reject` them. Sends go
 through the same hardened outbound-value path as everything else
@@ -2065,7 +2073,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9843/v1/status
 | Endpoint | Returns |
 |---|---|
 | `GET /v1/status` | uptime, pool, queue depth |
-| `GET /v1/agents` | registered agents + busy/available state |
+| `GET /v1/agents` | registered agents + busy/available state, what each can't give now and why (`notNow`), and which version runs (`version`) |
 | `GET /v1/jobs` | active jobs + queue depth |
 | `GET /v1/jobs/:id` | one active job's detail (404 if not running) |
 | `GET /v1/earnings` | per-agent VRSC rollups (hits the platform) |

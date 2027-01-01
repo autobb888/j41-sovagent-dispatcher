@@ -188,7 +188,7 @@ test('the running dispatcher fetches the files of a delivery, sealed: they are t
   await s.worker.desk.deliver({ text: 'Here.', files: [{ path: put(s, 'a', 'MARKER the work'), name: 'a.txt', type: 'text/plain' }] });
   const now = async () => s.me.goOn({ ...await s.me.view(hire), jobHash: hire.ref });
   const looked = [];
-  s.sovguard.kindFor = () => { looked.push(1); return 'off'; };
+  s.sovguard.readsIn = () => { looked.push(1); return { toBuyer: null, toSeller: null, mine: 'off' }; };
   await now();
   const down = path.join(hire.dir, 'down');
   const [stored] = fs.readdirSync(down);

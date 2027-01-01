@@ -71,7 +71,7 @@ test('the SDK as it is packed in vendor/ sends it too: what is installed here ma
 
 test('what Junction41 says about the seller\'s side is shown once, and again when it changes', () => {
   const lines = [];
-  const notices = createNotices({ log: (line) => lines.push(line) });
+  const notices = createNotices({ log: (line) => lines.push(line), version: '2.38.0' });
   const [a, b] = [{ id: 'agent-1' }, { id: 'agent-2' }];
   const old = { code: 'DISPATCHER_TOO_OLD', version: '2.38.0', needs: '2.39.0', message: 'Your dispatcher is version 2.38.0.' };
   const unknown = { code: 'DISPATCHER_VERSION_UNKNOWN', version: null, needs: '2.39.0', message: 'Which version is it?\u001b[31m' };
@@ -114,6 +114,31 @@ test('what is about the seller and not about the program is said for each of the
   assert.deepEqual(lines, ['[Junction41] agent-1: Something else.']);
 });
 
+test('that nobody can order from one is kept with its time for `attention`; and who has the version already that is asked for isn\'t told to update', () => {
+  const lines = [];
+  let at = 1000;
+  const notices = createNotices({ log: (line) => lines.push(line), version: '3.2.0', now: () => at });
+  const [a, b] = [{ id: 'agent-1' }, { id: 'agent-2' }];
+  const say = (code, needs = null) => ({ notices: [{ code: 'MADE_UP', message: 'Something else.' }, { code, needs, message: `${code} ${needs}` }] });
+  assert.equal(notices.ordersSince('agent-1'), null);
+  for (const code of ['DISPATCHER_TOO_OLD', 'DISPATCHER_VERSION_UNKNOWN', 'ORDERS_NOT_TAKEN', 'SEALED_KEY_MISSING']) {
+    notices.heard(a, say(code));
+    assert.deepEqual([notices.ordersSince('agent-1'), notices.ordersSince('agent-2')], [1000, null], code);
+    at += 5;
+  }
+  notices.heard(b, say('COMPLAINTS_UNANSWERED'));
+  assert.equal(notices.ordersSince('agent-2'), null);
+  notices.heard(a, {});
+  assert.equal(notices.ordersSince('agent-1'), null, 'over');
+
+  lines.length = 0;
+  for (const [needs, isSaid] of [['3.2.0', false], ['3.1.9', false], ['2.40.0', false], ['3.2.1', true], ['3.10.0', true], ['4.0.0', true], ['soon', true]]) {
+    notices.heard(b, { notices: [{ code: 'DISPATCHER_TOO_OLD', needs, message: `Update to ${needs}.` }] });
+    assert.deepEqual(lines.splice(0), isSaid ? [`[Junction41] agent-2: Update to ${needs}.`] : [], needs);
+    assert.equal(notices.ordersSince('agent-2'), at, 'Junction41 refuses its orders all the same');
+  }
+});
+
 test('complaints about a sovagent that is hosted here: the host reads that only its owner can give money back', () => {
   const lines = [];
   const notices = createNotices({ log: (line) => lines.push(line), isGuest: ({ id }) => id === 'letters' });
@@ -151,4 +176,35 @@ test('the poll shows it', async () => {
   Object.assign(console, { log: (line) => said.push(String(line)), error: () => {}, warn: () => {} });
   try { await pollForJobs(state); } finally { Object.assign(console, { log, error, warn }); }
   assert.deepEqual(said.filter((line) => line.includes('[Junction41]')), ['[Junction41] agent-1: A complaint waits.', '[Junction41] letters: A complaint waits. Only its owner can give money back, and sees this at Junction41.'], said.join('\n'));
+});
+
+test('once Junction41 says with the poll that nobody can order from one, the owner\'s list has it, with what this dispatcher itself knows of it', async () => {
+  const { pollForJobs, listRoutesOf } = require('../src/cli.js');
+  const dir = path.join(HOME, '.j41', 'dispatcher', 'agents', 'pics');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'keys.json'), JSON.stringify({ identity: 'pics@', iAddress: 'iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id', address: 'RPics', network: 'verustest' }));
+  let notices = [];
+  const client = { getMyJobs: async ({ status }) => ({ data: [], meta: status ? {} : { notices } }), getDispute: async () => null };
+  const agent = { id: 'pics', identity: 'pics@', iAddress: 'iPgkwWCcvvDurubJAgDfcBVfji9K6Q45id' };
+  const is = { code: 'MODEL_AWAY', why: 'It doesn\'t answer', todo: 'Look at it: j41-dispatcher doctor', text: 'Nobody can order its model from pics now. It doesn\'t answer. Look at it: j41-dispatcher doctor' };
+  const state = {
+    agents: [agent], available: [agent], reactivationQueue: [], active: new Map(), seen: new Map(), queue: [], pendingPayment: new Map(), agentSessions: new Map(), retries: new Map(),
+    _lastSentStatus: new Map(), _testAgentSession: { client }, startupComplete: false,
+    canTake: { freshen: async () => {}, words: () => [], notNow: () => [], whyNotNow: (id) => (id === 'pics' ? [is] : []) },
+  };
+  const list = async () => {
+    const { handler } = listRoutesOf(state, { door: null }).find(({ path: at }) => at === '/v1/owner/attention');
+    return (await handler({ url: new URL('http://x/') })).body.data.items.filter((i) => i.about === 'orders');
+  };
+  const { log, error, warn } = console;
+  Object.assign(console, { log: () => {}, error: () => {}, warn: () => {} });
+  try {
+    await pollForJobs(state);
+    assert.deepEqual(await list(), []);
+    notices = [{ code: 'ORDERS_NOT_TAKEN', needs: null, message: 'Nobody can order.' }];
+    await pollForJobs(state);
+    const [{ agentId, text, do: next, since }, ...others] = await list();
+    assert.deepEqual([others, agentId, text, next], [[], 'pics', is.text, 'j41-dispatcher doctor']);
+    assert.ok(Date.parse(since) <= Date.now());
+  } finally { Object.assign(console, { log, error, warn }); }
 });

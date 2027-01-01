@@ -83,6 +83,33 @@ test('a refund that may have been paid already: what was seen, how to name it, a
   assert.deepEqual(ran, [['refunds', 'approve', jobNo(1)], ['refunds', 'report', jobNo(1), one]]);
 });
 
+test('a payment that the buyer made twice: the list, what needs you and the menu say it in plain words, with a command that takes it alone', async (t) => {
+  const f = folder(t);
+  const sr = require('../src/stranded-refunds');
+  const legId = `hire:${jobNo(1)}:again:${TX}`;
+  const leg = sr.parseLeg({ legId, kind: 'hire', why: 'paid_twice', jobId: jobNo(1), payAddress: 'iBuyer', buyerVerusId: 'iBuyer', amount: 1.5, currency: 'VRSCTEST', txid: TX });
+  const entry = sr.buildStrandedRefundEntry({ ...leg, end: sr.hireEndOf(legId, null, leg.why) }, 'agent-1', { nativeCoin: 'VRSCTEST' });
+  f.put('pending-refunds.json', { [jobNo(1)]: refund('pending_approval'), [`stranded:${legId}`]: entry });
+  const words = `Paid twice by the buyer, by mistake. Send it back: 1.5 VRSCTEST (job ${jobNo(1)}). It isn't the refund of the hire itself, and you did nothing wrong.`;
+  const { items } = JSON.parse(cli(f.home, ['refunds', 'list', '--json']).stdout);
+  const is = items.find((i) => i.key === `stranded:${legId}`);
+  assert.deepEqual([is.state, is.jobId, is.text, is.do], ['pending_approval', jobNo(1), `It waits for your yes. ${words}`, `j41-dispatcher refunds approve stranded:${legId}`]);
+  const text = cli(f.home, ['refunds', 'list']).stdout;
+  assert.ok(text.includes(`\n  ${words}\n`), text);
+  assert.ok(text.includes(`id: stranded:${legId}`), text);
+  const waiting = (await createLists({ dir: f.dir }).attention()).items;
+  assert.deepEqual(waiting.map((i) => [i.do, i.text.includes(words)]).sort(), [[`j41-dispatcher refunds approve ${jobNo(1)}`, false], [`j41-dispatcher refunds approve stranded:${legId}`, true]].sort());
+  const ran = [];
+  const printed = [];
+  const rows = (q) => q.choices.map((c) => c.name.split(/ {2,}/).slice(1).join(' '));
+  const answers = [(q) => { assert.deepEqual(rows(q).slice(0, 2).sort(), ['iBuyer waits for your yes', 'iBuyer waits for your yes (paid twice by the buyer)']); return q.choices.find((c) => c.name.includes('paid twice')).value; }, 'approve', '', '__back'];
+  await createListScreens({
+    dir: f.dir, call: async () => { throw new Error('is it running?'); }, clear: () => {}, print: (line) => { printed.push(line.trim()); }, run: async (args) => { ran.push(args); },
+    prompt: async (q) => { const a = answers.shift(); return { [q.name]: typeof a === 'function' ? a(q) : a }; },
+  }).refunds();
+  assert.deepEqual([ran, printed.includes(`It waits for your yes. ${words}`)], [[['refunds', 'approve', `stranded:${legId}`]], true]);
+});
+
 test('a refund whose signed transaction can still get into a block: it isn\'t on the list of what waits for a person, and the menu offers only what works', async (t) => {
   const f = folder(t);
   const [rawhex, txid] = ['aa', TX];
@@ -120,7 +147,7 @@ test('refunds: files that are missing, empty or damaged', async (t) => {
 
 test('attention: money first, then what has a deadline, and what couldn\'t be looked at', async (t) => {
   const f = folder(t);
-  assert.deepEqual(await createLists({ dir: f.dir }).attention(), { items: [], next: null, notAsked: [{ what: 'hires that are held back', why: 'the dispatcher isn\'t running' }, { what: 'disputes', why: 'the dispatcher isn\'t running' }, { what: 'computers that stopped too early', why: 'the dispatcher isn\'t running' }, { what: 'orders that nobody has paid', why: 'the dispatcher isn\'t running' }] });
+  assert.deepEqual(await createLists({ dir: f.dir }).attention(), { items: [], next: null, notAsked: [{ what: 'hires that are held back', why: 'the dispatcher isn\'t running' }, { what: 'disputes', why: 'the dispatcher isn\'t running' }, { what: 'computers that stopped too early', why: 'the dispatcher isn\'t running' }, { what: 'what nobody can order', why: 'the dispatcher isn\'t running' }, { what: 'orders that nobody has paid', why: 'the dispatcher isn\'t running' }] });
 
   putRefunds(f);
   const bought = (no, more) => f.put(`purchases/pur_${no.repeat(32)}.json`, { v: 1, version: 1, id: `pur_${no.repeat(32)}`, kind: 'agent', seller: 'iSeller', sellerName: 'shop@', buyerAgent: 'agent-1', createdAt: '2026-12-26T10:00:00.000Z', updatedAt: '2026-12-26T10:00:00.000Z', offer: { total: '1.05', currency: 'VRSCTEST' }, ...more });
@@ -137,7 +164,8 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
     agentIds: () => ['agent-1'],
     held: () => [{ jobId: jobNo(30), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', reason: 'the price differs' }, { jobId: jobNo(31), agentId: 'agent-1', paid: false, reason: 'the price differs' },
       { jobId: jobNo(32), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_NOT_THERE', reason: 'the node doesn\'t show it' }, { jobId: jobNo(33), agentId: 'agent-1', paid: true, code: 'HIRE_PAYMENT_UNCHECKED', isData: true, reason: 'no answer' },
-      { jobId: jobNo(34), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_NOT_THERE', part: { id: 'e', what: 'more', price: '0.5' }, reason: 'the node doesn\'t show it' }],
+      { jobId: jobNo(34), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_NOT_THERE', part: { id: 'e', what: 'more', price: '0.5' }, reason: 'the node doesn\'t show it' },
+      { jobId: jobNo(35), agentId: 'agent-1', paid: true, amount: 3, currency: 'VRSCTEST', code: 'HIRE_PAYMENT_TAKEN', reason: 'another one has begun with it' }],
     disputes: async () => ({ items: [{ jobId: jobNo(40), agentId: 'agent-1', until: '2026-12-26T18:00:00.000Z' }], notAsked: [{ what: 'the disputes of agent-2', why: 'it is away' }] }),
     gone: () => [],
     unpaid: async () => ({ items: [], notAsked: [] }),
@@ -146,7 +174,7 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
   assert.deepEqual(notAsked, [{ what: 'the disputes of agent-2', why: 'it is away' }]);
   const abouts = items.map((i) => i.about);
   assert.deepEqual(abouts.slice(-4), ['dispute', 'purchase', 'fee_wallet', 'hire'], JSON.stringify(items.map((i) => [i.key, i.until, i.since])));
-  assert.deepEqual(items.slice(0, -4).reduce((n, i) => ({ ...n, [i.about]: (n[i.about] ?? 0) + 1 }), {}), { data: 1, refund: 6, purchase: 2, hire: 4 });
+  assert.deepEqual(items.slice(0, -4).reduce((n, i) => ({ ...n, [i.about]: (n[i.about] ?? 0) + 1 }), {}), { data: 1, refund: 6, purchase: 2, hire: 5 });
   for (const i of items) assert.deepEqual(Object.keys(i).sort(), ['about', 'agentId', 'amount', 'currency', 'do', 'id', 'key', 'since', 'text', 'until', 'warning']);
   assert.ok(!items.some((i) => [jobNo(5), jobNo(9)].includes(i.id)), 'what goes on by itself needs nobody');
   const [unseen, data] = [32, 33].map((no) => items.find((i) => i.id === jobNo(no)));
@@ -154,6 +182,8 @@ test('attention: money first, then what has a deadline, and what couldn\'t be lo
   assert.equal(data.do, `j41-dispatcher ctl held-refund --job ${jobNo(33)}`, 'data is never handed over at a word');
   const more = items.find((i) => i.id === jobNo(34));
   assert.deepEqual([more.text, more.do, more.amount], [`The extra time of this hire hasn't begun: the node doesn't show it. To give the money back: j41-dispatcher ctl held-refund --job ${jobNo(34)}`, `j41-dispatcher ctl held-start --job ${jobNo(34)}`, '0.5']);
+  const taken = items.find((i) => i.id === jobNo(35));
+  assert.deepEqual([taken.text, taken.do], ['Nothing is begun for this hire: another one has begun with it.', `j41-dispatcher ctl held-start --job ${jobNo(35)}`], 'nothing came that could go back');
   const { until, amount, do: next } = items.find((i) => i.about === 'data');
   assert.deepEqual([until, amount, next], ['2026-12-31T10:00:00.000Z', '0.525', `j41-dispatcher data-open agent-1 ${jobNo(20)}`]);
 
@@ -189,6 +219,52 @@ function shop(count) {
     jobsOf: async (id, { limit, offset }) => { asked.push([id, limit, offset]); return jobs.filter((j) => j.agent === id).slice(offset, offset + limit); },
   };
 }
+
+test('attention: what nobody can order from a sovagent, in the same words as `doctor`, and only those are looked at of whom something says so', async (t) => {
+  const f = folder(t);
+  const SINCE = Date.parse('2026-12-26T11:00:00Z');
+  const asked = [];
+  const said = { text: 'Nobody can order from data-1 now. What it sells is offered in the way from before. Publish it: j41-dispatcher datasets publish data-1', todo: 'Publish it: j41-dispatcher datasets publish data-1' };
+  const answers = {
+    'data-1': { id: 'data-1', canBe: false, ...said }, 'agent-2': { id: 'agent-2', canBe: true }, 'agent-3': { id: 'agent-3', canBe: null, text: 'agent-3: it isn\'t known now whether it can be hired.' },
+    'model-1': { id: 'model-1', canBe: false, text: 'Its text', todo: 'Look whether its program runs' },
+  };
+  const state = {
+    agents: ['data-1', 'agent-2', 'agent-3', 'model-1', 'agent-4'].map((id) => ({ id })),
+    sellerNotices: { ordersSince: (id) => (['data-1', 'agent-2', 'agent-3'].includes(id) ? SINCE : null) }, canTake: { notNow: (id) => (id === 'model-1' ? ['a line'] : []) },
+  };
+  let at = NOW;
+  const make = (more) => createRunning({ state, sessionOf: async () => ({ client: { getMyJobs: async () => ({ data: [] }) } }), now: () => at, hiresNow: async (ids) => { asked.push(ids); return ids.flatMap((id) => answers[id] ?? []); }, ...more });
+  const look = async (running) => {
+    const is = await createLists({ dir: f.dir, running, now: () => at }).attention();
+    return { items: is.items.filter((i) => i.about === 'orders'), notAsked: is.notAsked };
+  };
+  const running = make();
+  const { items, notAsked } = await look(running);
+  assert.deepEqual(items.map(({ key, agentId, since, text, do: next }) => [key, agentId, since, text, next]), [
+    ['orders:data-1', 'data-1', new Date(SINCE).toISOString(), said.text, 'j41-dispatcher datasets publish data-1'], ['orders:model-1', 'model-1', null, 'Its text', null],
+  ]);
+  assert.deepEqual(notAsked, [{ what: 'whether agent-3 can be ordered from', why: 'agent-3: it isn\'t known now whether it can be hired.' }]);
+  at += 59_000;
+  await look(running);
+  assert.deepEqual(asked.splice(0), [['data-1', 'agent-2', 'agent-3', 'model-1']], 'kept for a minute');
+  at += 2000;
+  state.sellerNotices = undefined; // nothing was heard yet
+  state.canTake = undefined;
+  assert.deepEqual(await look(running), { items: [], notAsked: [] });
+  assert.deepEqual(asked, [], 'nobody is looked at without a reason');
+
+  // Many of them: some at a time, and it is said.
+  state.agents = Array.from({ length: 30 }, (_, i) => ({ id: `s${String(i).padStart(2, '0')}` }));
+  state.sellerNotices = { ordersSince: () => SINCE };
+  for (const { id } of state.agents) answers[id] = { id, canBe: false, text: `${id} stands still`, todo: 'x' };
+  const many = await look(make());
+  assert.deepEqual([asked.splice(0).map((ids) => ids.length), many.items.length, many.notAsked], [[20], 20, [{ what: 'whether 10 more can be ordered from', why: 'all of them: j41-dispatcher doctor' }]]);
+  const broken = await look(make({ hiresNow: async () => { throw new Error('no folder'); } }));
+  assert.deepEqual([broken.items, broken.notAsked], [[], [{ what: 'what nobody can order', why: 'no folder' }]]);
+  const { stdout } = cli(f.home, ['attention']);
+  assert.match(stdout, /Not looked at: .*what nobody can order.*\(the dispatcher isn't running\)/);
+});
 
 test('sales: 5,000 of them a page at a time, each once and in order, and what was paid back', async (t) => {
   const f = folder(t);

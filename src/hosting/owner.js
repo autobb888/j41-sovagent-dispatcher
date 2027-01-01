@@ -17,6 +17,7 @@ const { replace } = require('../disk-files');
 const { FEE_SATS, summarizeUtxos } = require('../fee-tank');
 const { shareToGive } = require('../hire-terms');
 const { isIAddress } = require('../job-parties');
+const { jobPaymentReader } = require('../job-payment-notes');
 const { buildNext, isOver, lastBlockFor } = require('../payment-expiry');
 const { leftInWords } = require('../plain-coins');
 const { dropPaidBack, notePaidBack } = require('../refund-payee');
@@ -176,7 +177,7 @@ async function payRefund(r, { client, key, me, id, dir, source, network, coin, c
   const sats = satsOf(r.amount);
   if (!isIAddress(r.to) && !/^R[1-9A-HJ-NP-Za-km-z]{33}$/.test(r.to ?? '')) throw refuse('REFUND_NOBODY', 'Junction41 names no address that this refund can go to, so nothing was sent.');
   if (!(Number.isSafeInteger(sats) && sats > 0)) throw refuse('REFUND_AMOUNT', 'Junction41 names no amount for this refund, so nothing was sent.');
-  const shown = await refundShown(r, { source, dir, me, name, sats });
+  const shown = await refundShown(r, { source, dir, me, name, sats, jobPaying: jobPaymentReader(() => client) });
   const before = Object.values(paid).filter((one) => one.jobId === r.jobId).map((one) => `${one.amount} ${coin} went back for this hire before, as ${one.txid}. `).join('');
   const held = await hold(id, client);
   if (held.no) throw refuse('WALLET_BUSY', 'A payment is leaving this wallet, or isn\'t confirmed yet. Nothing was sent. Try again in a few minutes.');

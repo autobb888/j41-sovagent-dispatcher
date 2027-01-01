@@ -22,7 +22,7 @@ const { createRunning } = require('../../src/lists/running');
 const { collect } = require('../../src/lists/attention');
 const { keyOf } = require('../helpers/key-of');
 const { testKey } = require('../helpers/real-identity');
-const { AS_PAID, AS_SIGNED } = require('../helpers/signed-hire');
+const { AS_PAID, AS_SIGNED, NO_NODE } = require('../helpers/signed-hire');
 
 const DISPATCHER = path.join(HOME, '.j41', 'dispatcher');
 const SELLER = 'iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x';
@@ -60,7 +60,7 @@ function setUp(job, { status = 'invite', list = ['iK7a5JNJnbeuYWVHCDRpJosj3irGJ5
   const client = new Proxy({}, { get: (_, name) => (name === 'then' ? undefined : answers[name] ?? (async () => ({}))) });
   w.state = {
     agents: [agent], available: [], active: new Map(), queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), reactivationQueue: [],
-    _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), webhookMode: true, hireChecks: AS_SIGNED, paymentLook: AS_PAID, emitEvent: () => {},
+    _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), webhookMode: true, hireChecks: AS_SIGNED, chainSource: NO_NODE, paymentLook: AS_PAID, emitEvent: () => {},
     capabilities: new Map([[agent.id, { services: [{ id: 'svc-1', serviceType: isData ? 'dataset' : 'agent', price: 1 }] }]]), _testAgentSession: { client, authenticate: async () => {} },
     datasetSales: { offer: (a, j) => w.offered.push(j.id), isOpen: () => false, tend() {}, tidy() {}, waiting: () => [], notNow() {}, lookAgain() {} },
   };

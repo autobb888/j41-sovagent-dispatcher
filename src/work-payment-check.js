@@ -6,7 +6,8 @@
  *  - that node shows the payment that Junction41 names, as deep as Junction41 waits for one of its size. A small one counts at once;
  *  - it pays this sovagent what the hire costs;
  *  - the buyer made it. One from a private address doesn't say who made it: the buyer signed that for Junction41, and the rest is looked at here too;
- *  - it was made after the order, for no other job and for no access contract.
+ *  - it was made after the order, for no other job and for no access contract. What Junction41 has on record for this hire counts, and a note of another
+ *    one only where Junction41 has the payment on record there too (job-payment-notes.js). Until it says so the hire waits, however small it is.
  *
  * It fits: the hire may begin, and this payment isn't asked about again (`paid-for/`, one file per hire).
  * It doesn't: that node may be some seconds behind, so it is asked again for 10 minutes. After that the hire is held (held-hires.js), and
@@ -16,6 +17,9 @@
  *
  * The owner has two ways out of a hold: `ctl held-start` begins without the payment, and `ctl held-refund` puts its refund into `refunds list`.
  * While it stands there nothing begins; `refunds reject` lets the hire go on.
+ *
+ * A payment that this program began another hire with stays that one's, even where Junction41 has it on record for this one now. Nothing here passes by itself
+ * then, so both sides hear of it at once: the owner where every held hire stands, and the buyer in the chat of the hire.
  *
  * What is paid on top of a hire, a rework or extra time, is looked at in the same way before that begins, with its own price and its own
  * payment. The hire itself goes on meanwhile, and only what was paid on top is held, begun or paid back.
@@ -30,7 +34,8 @@ const path = require('node:path');
 const { coins, paidFrom } = require('./contract-refund-check');
 const { satsTo, looksUpNothing } = require('./contract-tx-check');
 const { ifThere, makeFolder, ownTmp, replace } = require('./disk-files');
-const { fileOf } = require('./job-parties');
+const { fileOf, partyOf } = require('./job-parties');
+const { beganWith, NoAnswer: Unsaid } = require('./job-payment-notes');
 const { paymentRules } = require('./junction41-rules');
 const { payableAddresses } = require('./seller-address');
 const { amountSats } = require('./stranded-refunds');
@@ -48,11 +53,12 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const NODE = 'the Verus node that this computer asks';
 const NOT_CHECKED = 'HIRE_PAYMENT_UNCHECKED';
 const NOT_THERE = 'HIRE_PAYMENT_NOT_THERE';
+const TAKEN = 'HIRE_PAYMENT_TAKEN';
 
 class Doesnt extends Error {}
 class NoAnswer extends Error {}
 class NoLookup extends Error {}
-const doesnt = (why) => { throw new Doesnt(why); };
+const doesnt = (why, more) => { throw Object.assign(new Doesnt(why), more); };
 const onDay = (s) => `${new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const hexOf = (txid) => { const t = String(txid ?? '').toLowerCase(); return HEX64.test(t) ? t : null; };
 const txidOf = (job) => hexOf(job.payment?.txid);
@@ -94,13 +100,15 @@ function blocksFor(price, { isData }) {
  * @param {boolean} [o.isData]
  * @param {number} [o.least] - so many confirmations at least, also where Junction41 waits for fewer
  * @param {object} o.source - the chain source (access-contract-keycheck.js)
- * @param {(txid: string, since: number) => string|null} [o.jobPaying] - the job that a transaction paid for (job-payment-notes.js)
+ * @param {(txid: string, since: number, except: string) => Promise<string|null>} [o.jobPaying] - the other job that a transaction paid for (job-payment-notes.js)
+ * @param {(job: string, txid: string) => boolean} [o.hasBegun] - did that job begin here with this payment?
  * @param {(txid: string) => string|null} [o.contractPaying] - the access contract that it paid for
  * @param {object} [o.part] - something that is paid on top of that hire (partOf): then `price` and `orderedAt` are its own
  * @param {(txid: string) => string|null} [o.usedFor] - what else of this hire that transaction paid for, in words
- * @returns {Promise<{is: 'fits'|'doesnt'|'no_answer', why?: string, isJunction41?: true}>} `isJunction41`: no node says anything about payments here
+ * @returns {Promise<{is: 'fits'|'doesnt'|'no_answer', why?: string, isJunction41?: true, isUnsaid?: true, takenFor?: string}>} `isJunction41`: no node says anything about payments here.
+ *   `isUnsaid`: Junction41 doesn't say whether another job has it on record, too. `takenFor`: the job that began here with this payment
  */
-async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isData = false, least = 0, source, jobPaying = () => null, contractPaying = () => null, part = null, usedFor = () => null }) {
+async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isData = false, least = 0, source, jobPaying = () => null, hasBegun = () => false, contractPaying = () => null, part = null, usedFor = () => null }) {
   const ask = async (fn) => {
     try { return await fn(); } catch (e) {
       if (looksUpNothing(e)) throw new NoLookup();
@@ -116,8 +124,9 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
     if (cost === null) doesnt(`what ${it} costs can't be read`);
     const txid = part ? part.txid : txidOf(job);
     if (!txid) doesnt('Junction41 names no payment for it');
-    const other = jobPaying(txid, orderedAt ?? 0);
-    if (other && other !== '?' && other !== job.id) doesnt(`the payment ${txid} was made for job ${untrusted(other, 80)}`);
+    const other = await jobPaying(txid, orderedAt ?? 0, job.id);
+    if (other && other !== job.id && hasBegun(other, txid)) doesnt(`the payment ${txid} was taken for job ${untrusted(other, 80)}, which has begun already`, { takenFor: other });
+    if (other && other !== job.id) doesnt(`the payment ${txid} stands at two jobs, ${untrusted(other, 80)} and ${job.id}, and it can only be for one of them`);
     const twice = usedFor(txid);
     if (twice) doesnt(`the payment ${txid} was made for ${twice}`);
     const contract = contractPaying(txid);
@@ -159,13 +168,16 @@ async function lookAtPayment({ job, seller, buyer, price, orderedAt = null, isDa
 
   try { await decide(); return { is: 'fits' }; } catch (e) {
     if (e instanceof NoLookup) return { is: 'fits', isJunction41: true };
-    if (e instanceof Doesnt) return { is: 'doesnt', why: e.message };
+    if (e instanceof Doesnt) return { is: 'doesnt', why: e.message, ...(e.takenFor && { takenFor: e.takenFor }) };
+    if (e instanceof Unsaid) return { is: 'no_answer', why: untrusted(e.message, 300), isUnsaid: true };
     return { is: 'no_answer', why: e instanceof NoAnswer ? e.message : `it couldn't be checked (${untrusted(e?.message || e, 160)})` };
   }
 }
 
 /** Is this hire held because of its payment? */
-const isPaymentHold = (held) => [NOT_CHECKED, NOT_THERE].includes(held?.code);
+const isPaymentHold = (held) => [NOT_CHECKED, NOT_THERE, TAKEN].includes(held?.code);
+/** Was its payment taken for another one? Then nothing was received for this one that could go back. */
+const isTaken = (held) => held?.code === TAKEN;
 
 /**
  * May a hire begin, as far as its payment goes? One for the whole run.
@@ -204,6 +216,13 @@ function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null
     return other ? `${other[1].what === 'rework' ? 'another rework' : 'other extra time'} of this hire` : null;
   }
   const no = (code, message, more = {}) => ({ ok: false, code, message, ...more });
+  const hasBegun = (id, txid) => beganWith(dir, id, txid);
+  /** For the buyer of a hire whose payment another one began with. Whose that one is, is only said to the same buyer. */
+  function wordsToBuyer(part, txid, other, buyer) {
+    const isTheirs = partyOf(dir, 'taken', other)?.who === buyer;
+    return `${part ? `${wordsOf(part).replace(/^t/, 'T')} of this hire` : 'This hire'} hasn't begun. Junction41 has the payment ${txid} for it, and that one was taken for ${isTheirs ? `your hire ${other}` : 'another hire'}, which has begun already. `
+      + `One payment pays for one hire. ${isTheirs ? 'If you paid for both, write me the other transaction here. If you didn\'t, pay for the one that Junction41 shows as not paid, and write me then.' : 'If you paid for this one, write me your transaction here.'}`;
+  }
 
   /**
    * @param {object} seller - the sovagent
@@ -224,7 +243,7 @@ function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null
 
     let was = waits.get(key);
     if (was && was.txid !== txid) was = null; // it was paid for once more
-    const look = now() < away.until ? { is: 'no_answer', why: away.why } : await lookAtPayment({ job, seller: { ...seller, owner: ownerOf(seller) }, source: chain(), ...records(seller), ...hire, ...(part && { usedFor: (t) => usedFor(job, part, t) }) });
+    const look = now() < away.until ? { is: 'no_answer', why: away.why } : await lookAtPayment({ job, seller: { ...seller, owner: ownerOf(seller) }, source: chain(), hasBegun, ...records(seller), ...hire, ...(part && { usedFor: (t) => usedFor(job, part, t) }) });
     if (look.is === 'fits') {
       waits.delete(key);
       if (look.isJunction41) tell('alone', 'No Verus node here looks up payments ([chain] rpc_url). Whether a hire is paid is what Junction41 says.');
@@ -233,10 +252,16 @@ function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null
     }
     const isNo = look.is === 'doesnt';
     const [it, named] = part ? [wordsOf(part), `${wordsOf(part)} of ${job.id}`] : ['it', job.id];
-    if (!isNo && away.until <= now()) away = { until: now() + AWAY_MS, why: look.why };
-    if (!isNo && !hire.isData && !was?.isNo && Number(hire.price) < paymentRules.atOnceBelow) {
+    if (!isNo && !look.isUnsaid && away.until <= now()) away = { until: now() + AWAY_MS, why: look.why };
+    if (!isNo && !look.isUnsaid && !hire.isData && !was?.isNo && Number(hire.price) < paymentRules.atOnceBelow) {
       tell(key, `${named}: ${look.why}. It costs less than ${paymentRules.atOnceBelow}, so it begins on Junction41's word.`);
       return { ok: true };
+    }
+    if (look.takenFor) {
+      waits.delete(key);
+      waits.set(key, { txid, since: now(), isNo: true, isData: hire.isData });
+      return no(TAKEN, `Junction41 says that ${it} is paid, and ${look.why}. One payment pays for one job. Ask the buyer whether ${untrusted(look.takenFor, 80)} was paid with another transaction too, and begin this by hand if it was`, {
+        ...(hire.isData && { isData: true }), ...(part && { part }), toBuyer: wordsToBuyer(part, txid, look.takenFor, hire.buyer) });
     }
     was ??= { txid, since: now(), isNo: false, isData: hire.isData };
     was.isNo ||= isNo;
@@ -278,4 +303,4 @@ function createPaymentLook({ dir, chain, records, refundOf, ownerOf = () => null
   return { atStart, inBlock, allow, isData: (jobId) => Boolean(waits.get(jobId)?.isData) };
 }
 
-module.exports = { lookAtPayment, createPaymentLook, isPaymentHold, partOf, refundKeyOf, wordsOf, blocksFor };
+module.exports = { lookAtPayment, createPaymentLook, isPaymentHold, isTaken, partOf, refundKeyOf, wordsOf, blocksFor };

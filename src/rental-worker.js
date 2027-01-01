@@ -79,8 +79,17 @@ async function ensureComputeController(state, cfg) {
   return ctrl;
 }
 
-/** Is this computer reached through Junction41's relay? One elsewhere has an address of its own. */
-const isRelayed = (isOn, lease) => Boolean(isOn) && !(lease?.isSealed && lease.isElsewhere);
+/**
+ * Is this computer reached through Junction41's relay? One elsewhere has an address of its own. One that was given to its buyer through the relay stays there: `isOn` is what
+ * Junction41 said at the last start, and that can have been in a moment in which nobody answered.
+ */
+const isRelayed = (isOn, lease) => Boolean(isOn || lease?.isRelayed) && !(lease?.isSealed && lease.isElsewhere);
+
+/** May its buyer come in now? Not once the time is over or the computer is being taken back, and not while a payment holds it. */
+function mayComeIn(ctrl, active, jobId) {
+  const lease = findRentalLease(ctrl, active, jobId);
+  return !active._stopping && !active.paymentHoldAt && !rentalLeaseGoneOrExpired(lease) && lease.state !== 'release-pending';
+}
 
 /**
  * The buyer hears how to reach the computer now: by Junction41, which keeps the login for them, or, in a sealed hire, by the hire itself, which looks at it anew
@@ -160,6 +169,7 @@ async function startRentalJob(opts) {
     renterKey,
     providerName,
     now,
+    isRelayed: Boolean(opts.outboundSshV1),
   });
   try {
     require('./config').persistRentalSshSecret(job.id, deliverable && deliverable.ssh); // in a sealed hire there is none
@@ -199,6 +209,7 @@ async function startRentalJob(opts) {
         deliverable,
         lease,
         give: (its) => giveAccess({ state, jobId: job.id, active: rec, lease, client, deliverable: its }),
+        isOn: () => mayComeIn(controller, rec, job.id),
         signMessage: opts.signMessage,
         attachEdge: opts.attachEdge,
         connect: opts.connect,
@@ -520,7 +531,7 @@ function noteFreezeFailed(rec, err, now = Date.now()) {
 const UNFREEZE_RETRY_MAX_MS = 2 * 60_000;
 function noteUnfreezeFailed(rec, err, now = Date.now()) {
   const failures = ((rec.unfreezeRetry && rec.unfreezeRetry.failures) || 0) + 1;
-  const delay = Math.min(EDGE_RETRY_BASE_MS * 2 ** (failures - 1), UNFREEZE_RETRY_MAX_MS);
+  const delay = Math.min(RETRY_BASE_MS * 2 ** (failures - 1), UNFREEZE_RETRY_MAX_MS);
   rec.unfreezeError = (err && err.message) || String(err);
   rec.unfreezeRetry = { failures, nextAt: now + delay };
   return delay;
@@ -732,6 +743,7 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
         jobId,
         lease,
         give,
+        isOn: () => mayComeIn(ctrl, active, jobId),
         deliverable: rentalDeliverableForAdopt(lease),
         signMessage: opts.signMessage,
         attachEdge: opts.attachEdge,
@@ -746,7 +758,8 @@ async function releaseRentalPaymentHold(state, jobId, opts = {}) {
       await give(attached.deliverable);
     } catch (e) {
       if (active.edge) {
-        console.error(`[Rental] re-seal after payment hold failed for ${jobId}: ${(e && e.message) || e} (the edge is up)`);
+        console.error(`[Rental] re-seal after payment hold failed for ${jobId}: ${(e && e.message) || e} (the edge is up, and its port is sent again)`);
+        active.edge.tell?.();
       } else {
         // Fix round 1 (C2): the poll retries it on a bounded backoff (retryRentalEdge).
         const delay = noteEdgeAttachFailed(active, e, now);
@@ -769,7 +782,7 @@ const YANK_RENTAL_STATUSES = Object.freeze([
  * from attach 200. When that TCP dies later and is made anew, `give` hears of the new port. The first one is the caller's to give.
  */
 async function attachRentalOutbound({
-  client, jobId, lease, deliverable, give, signMessage, attachEdge, connect,
+  client, jobId, lease, deliverable, give, isOn, signMessage, attachEdge, connect,
 } = {}) {
   const { attachAndDial, keepOutboundUntilBuyer } = require('./compute-edge');
   const attach = typeof attachEdge === 'function' ? attachEdge : attachAndDial;
@@ -795,9 +808,10 @@ async function attachRentalOutbound({
     keepOutboundUntilBuyer(edge, {
       attach,
       attachOpts,
+      isOn,
       onReattached: async ({ host, port }) => {
         // Upsert after deliver is allowed; buyer re-GETs rental-access for the live port. In a sealed hire they ask the relay for it.
-        console.warn(`[Rental] outbound TCP died — made anew${placeOf(lease, { host, port })} for ${jobId}`);
+        if (live.ssh.host !== host || live.ssh.port !== port) console.warn(`[Rental] outbound TCP died — made anew${placeOf(lease, { host, port })} for ${jobId}`);
         live = {
           ...live,
           ssh: { ...live.ssh, host, port },
@@ -1005,6 +1019,7 @@ async function adoptLiveRentalsOnce({
           jobId: lease.jobId,
           lease,
           give,
+          isOn: () => mayComeIn(ctrl, rec, lease.jobId),
           deliverable: rentalDeliverableForAdopt(lease),
           signMessage: sign,
           attachEdge,
@@ -1020,8 +1035,9 @@ async function adoptLiveRentalsOnce({
         } catch (secretErr) {
           console.error(
             `[Rental] re-seal after restart failed for ${lease.jobId}: ${secretErr && secretErr.message} `
-            + `(outbound is up at ${ssh && ssh.host}:${ssh && ssh.port}; buyer GET rental-access may still show the old port)`,
+            + `(outbound is up at ${ssh && ssh.host}:${ssh && ssh.port}; buyer GET rental-access shows the old port until it is sent again, which happens by itself)`,
           );
+          rec.edge?.tell?.();
         }
       } catch (e) {
         // Fix round 1 (C2): retried from the poll on a bounded backoff (retryRentalEdge).
@@ -1053,20 +1069,21 @@ function edgeAttachStillWanted(state, jobId, rec, attached, where) {
   return false;
 }
 
-// Fix round 1 (C2): a failed edge attach is retried from the poll: 1m, 2m, 4m, 8m, then every
+// Fix round 1 (C2): a restore that failed is retried from the poll: 1m, 2m, 4m, 8m, then every
 // 15m. Records the failure and the next try on the rental; returns the wait.
-const EDGE_RETRY_BASE_MS = 60_000;
-const EDGE_RETRY_MAX_MS = 15 * 60_000;
+const RETRY_BASE_MS = 60_000;
+const RETRY_MAX_MS = 15 * 60_000;
 function bumpBackoff(prev, now) {
   const failures = ((prev && prev.failures) || 0) + 1;
-  const delay = Math.min(EDGE_RETRY_BASE_MS * 2 ** (failures - 1), EDGE_RETRY_MAX_MS);
+  const delay = Math.min(RETRY_BASE_MS * 2 ** (failures - 1), RETRY_MAX_MS);
   return { retry: { failures, nextAt: now + delay }, delay };
 }
+/** A line that couldn't be made at the start of the program or after a hold: its buyer has no way in until it is there, so each poll tries it again. Gives about the time until then. */
+const EDGE_RETRY_MS = 55_000; // a little less than the minute of the poll, else it would be due just after one
 function noteEdgeAttachFailed(rec, err, now = Date.now()) {
-  const { retry, delay } = bumpBackoff(rec.edgeRetry, now);
   rec.edgeAttachError = (err && err.message) || String(err);
-  rec.edgeRetry = retry;
-  return delay;
+  rec.edgeRetry = { failures: ((rec.edgeRetry && rec.edgeRetry.failures) || 0) + 1, nextAt: now + EDGE_RETRY_MS };
+  return EDGE_RETRY_MS;
 }
 // Follow-up 4: the same backoff for a restore of the renter's access that failed.
 function noteRestoreFailed(rec, err, now = Date.now()) {
@@ -1167,7 +1184,7 @@ async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, 
   try {
     if (!client) throw new Error('COMPUTE_EDGE_NO_CLIENT');
     const attached = await attachRentalOutbound({
-      client, jobId, lease, give, deliverable: rentalDeliverableForAdopt(lease), signMessage, attachEdge, connect,
+      client, jobId, lease, give, isOn: () => mayComeIn(ctrl, active, jobId), deliverable: rentalDeliverableForAdopt(lease), signMessage, attachEdge, connect,
     });
     // Follow-up 2: held or replaced meanwhile — drop it; the retry state stays for after the lift.
     if (!edgeAttachStillWanted(state, jobId, active, attached, 'retry')) return false;
@@ -1180,7 +1197,8 @@ async function retryRentalEdge(state, jobId, { client, signMessage, attachEdge, 
     try {
       await give(attached.deliverable);
     } catch (e) {
-      console.error(`[Rental] re-seal after edge re-attach failed for ${jobId}: ${e && e.message}`);
+      console.error(`[Rental] re-seal after edge re-attach failed for ${jobId}: ${e && e.message} (it is sent again)`);
+      active.edge?.tell?.();
     }
     return true;
   } catch (e) {
@@ -1250,6 +1268,11 @@ function findRentalLease(controller, active, jobId) {
     if (byId) return byId;
   }
   return leases.find((l) => l && l.jobId === jobId) || null;
+}
+
+/** Does somebody have a computer of this sovagent now, as the file of the last run says? */
+function hasRunningRental(agentId, now = Date.now()) {
+  return Object.values(require('./config').loadLeases()).some((l) => l && l.jobId && l.boundAgentId === agentId && l.state === 'ready' && Number(l.expiresAt) > now);
 }
 
 function rentalLeaseGoneOrExpired(lease, now = Date.now()) {
@@ -1358,6 +1381,7 @@ module.exports = {
   ensureComputeController,
   resolveComputeController,
   findRentalLease,
+  hasRunningRental,
   YANK_RENTAL_STATUSES,
   decideRentalExtension,
   applyRentalExtension,

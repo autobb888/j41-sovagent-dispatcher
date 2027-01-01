@@ -13,8 +13,8 @@ const AGAIN_MS = 30_000;
 const sentWith = (jobId) => ({ j41JobId: jobId });
 
 const notYet = (message, cause, laterMs) => callError('wrong_state', message, { cause, ...(laterMs && { retryAfter: Math.ceil(laterMs / 1000) }) });
-/** The seller hasn't sent the way in yet, their program isn't at the relay now, or the computer is gone before its time. */
-const NO_WAY_IN = ['WAY_IN_NONE', 'WAY_IN_AWAY', 'WAY_IN_GONE'];
+/** The seller hasn't sent the way in yet, their program isn't at the relay now, or the computer is gone before its time. The last one is Junction41's own word, once it has been away for some minutes. */
+const NO_WAY_IN = ['WAY_IN_NONE', 'WAY_IN_AWAY', 'WAY_IN_GONE', 'COMPUTE_EDGE_SELLER_AWAY'];
 /** What is bought, as its owner reads it. */
 const workOrUse = (kind) => ({ compute: 'the use of a computer', model: 'the use of a model' }[kind] ?? 'work');
 
@@ -45,9 +45,9 @@ function modelWay({ apiKey, endpointUrl, models, expiresAt }) {
  */
 async function accessOf({ tools, buyer, hire, me, job }) {
   if (hire.kind === 'computer') {
-    const { command, host, port, user, fingerprint, keyFile, hostFile } = await buyer.wayIn(hire)
-      .catch((e) => { throw NO_WAY_IN.includes(e.code) ? notYet(e.message, e.code, e.laterMs) : e; });
-    return { how: 'ssh', command, host, port, user, fingerprint, files: [keyFile, hostFile].map(({ name, text }) => ({ name, text })) };
+    const { command, host, port, user, fingerprint, keyFile, hostFile, isRelayed } = await buyer.wayIn(hire)
+      .catch((e) => { throw NO_WAY_IN.includes(e.code) ? notYet(e.message, e.code, e.code === 'WAY_IN_GONE' ? null : e.laterMs ?? AGAIN_MS) : e; });
+    return { how: 'ssh', command, host, port, user, fingerprint, relay: isRelayed, files: [keyFile, hostFile].map(({ name, text }) => ({ name, text })) };
   }
   if (hire.kind !== 'model') throw notYet('Nothing is rented in this purchase', 'WAY_IN_KIND');
   if (job.status !== 'in_progress') throw notYet('The model can be called from the moment that the seller\'s program has seen the payment until the hire is over', String(job.status));

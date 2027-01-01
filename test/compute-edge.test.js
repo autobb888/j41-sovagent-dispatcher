@@ -211,6 +211,17 @@ test('connectWithHello writes the same hello prefix', async () => {
   assert.equal(prefixOf(writes), `${HELLO}\n`);
 });
 
+test('a relay that doesn\'t answer is given up after ten seconds, so that it is tried again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sock = Object.assign(new (require('node:events'))(), { destroy() { sock.isGone = true; } });
+  const dialled = connectWithHello({ host: 'edge.example.com', port: 40001, token: 'ab'.repeat(32), connect: () => sock });
+  t.mock.timers.tick(9_999);
+  assert.ok(!sock.isGone);
+  t.mock.timers.tick(1);
+  await assert.rejects(dialled, /COMPUTE_EDGE_DIAL: nobody answers/);
+  assert.ok(sock.isGone);
+});
+
 test('attachAndDial enables TCP keepalive on the outbound socket', async () => {
   const mkSock = (name) => {
     const sock = {
@@ -370,7 +381,6 @@ test('keepOutboundUntilBuyer re-attaches a new port if outbound dies before firs
   const reseal = [];
   let attaches = 0;
   keepOutboundUntilBuyer(session, {
-    maxReattach: 3,
     log() {},
     attach: async () => {
       attaches += 1;
@@ -393,7 +403,7 @@ test('keepOutboundUntilBuyer retries a failed re-attach and still arms after a s
   const session = { host: 'sovcompute.junction41.io', port: 1, remote: first, stopHold() {} };
   let attaches = 0;
   keepOutboundUntilBuyer(session, {
-    maxReattach: 3,
+    pace: { free: 5, everyMs: 10, waitMs: 20, longestMs: 20 },
     log() {},
     attach: async () => {
       attaches += 1;
@@ -405,12 +415,48 @@ test('keepOutboundUntilBuyer retries a failed re-attach and still arms after a s
   });
   first.emit('close');
   await new Promise((r) => setTimeout(r, 450));
-  assert.equal(attaches, 2, 'a thrown attach is retried inside the budget');
+  assert.equal(attaches, 2, 'a thrown attach is tried again');
   assert.equal(session.remote, second, 'the new socket is installed even when rental-secret throws');
   second.emit('close');
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(attaches, 3, 'the socket is still watched after the secret POST failed');
   assert.equal(session.remote, third);
+});
+
+test('the new place is told until somebody hears it: the one of now, said once in the log, and nothing once the rental is over', async () => {
+  const lines = ['edge-1', 'edge-2', 'edge-3'].map((name) => mockEdgeSock(name));
+  const session = { host: 'sovcompute.junction41.io', port: 1, remote: lines[0], stopHold() {} };
+  const told = [];
+  const logged = [];
+  let isDeaf = true;
+  let attaches = 0;
+  keepOutboundUntilBuyer(session, {
+    pace: { free: 5, everyMs: 10, waitMs: 20, longestMs: 20 },
+    log: (line) => logged.push(line),
+    attach: async () => ({ host: 'sovcompute.junction41.io', port: 40010 + ++attaches, remote: lines[attaches], stopHold() {} }),
+    onReattached: async ({ port }) => { told.push(port); if (isDeaf) throw Object.assign(new Error('too many questions'), { statusCode: 429 }); },
+  });
+  const until = async (is) => { for (let i = 0; i < 200 && !is(); i++) await new Promise((r) => setTimeout(r, 5)); assert.ok(is(), told.join()); };
+  lines[0].emit('close');
+  await until(() => told.length >= 3);
+  lines[1].emit('close'); // another buyer came and went, meanwhile
+  await until(() => told.at(-1) === 40012);
+  isDeaf = false;
+  const before = told.length;
+  await until(() => told.length > before);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual([told.slice(before), new Set(told.slice(0, 3))], [[40012], new Set([40011])], 'heard: not said again');
+  assert.equal(logged.filter((line) => /couldn't be told/.test(line)).length, 1, logged.join('\n'));
+
+  isDeaf = true;
+  session.tell(); // whoever told it first, and wasn't heard
+  session.tell();
+  await until(() => told.length >= before + 3);
+  session.stopWatch();
+  await new Promise((r) => setTimeout(r, 30));
+  const last = told.length;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(told.length, last, 'the rental is over');
 });
 
 test('keepOutboundUntilBuyer re-attaches even after a failed SSH (buyer bytes then close)', async () => {

@@ -6,7 +6,8 @@
  * What is signed is SDK buildDisputeMessage (J41-DISPUTE|), by the buyer's `key`; unsigned
  * REST is not a skip.
  */
-const { buyerOwnsJob } = require('./hire-pay');
+const { buyerOwnsJob, isoOr, paymentsWaiting, unplacedOf, unplacedWords } = require('./hire-pay');
+const { untrusted } = require('./untrusted');
 const { isSealedSale } = require('./job-payment');
 const { isLate, promisedIn, promisedLine, promisedOf } = require('./promised-work');
 const { reviewUntil } = require('./review-window');
@@ -262,6 +263,36 @@ function pickRefundTxid(job, dispute) {
     || null;
 }
 
+const listOf = (said) => (Array.isArray(said) ? said.filter(Boolean) : []);
+
+/** What the buyer paid twice, with Junction41's own words of what becomes of it. */
+const paidTwiceOf = (job) => listOf(job.payment?.paidTwice).map(({ txid, part, amount, status, refundTxid, message }) => ({ txid, part, amount, status, refundTxid, message }));
+
+const minute = (iso) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+/** What a buyer reads of a payment that Junction41 can't place (unplacedOf). */
+function unplacedLine(p, jobId) {
+  const { txid, legs, reason, message } = p;
+  if (reason === 'extra') return message ? `payment ${txid}: ${untrusted(message, 600)}` : `one more payment came (transaction ${txid}) that fits this hire, which is paid already. Once it is some blocks deep, what becomes of it is shown here.`;
+  const what = legs.includes(`hire:${jobId}`) ? 'this one' : legs.some((leg) => String(leg).startsWith('react:')) ? 'going on with this one' : 'more time or work here';
+  return `${message ? `payment ${txid}: ` : ''}${unplacedWords(p, what)}`;
+}
+
+/** What a buyer reads of payments that don't count yet or can't be placed, and of a hire that waits for one. */
+function waitingLines({ jobId, waiting, unplaced, payBy, isPartPaid }, buyer) {
+  const until = payBy && minute(payBy);
+  const FOR = { hire: '', more: ' for more time or work', rework: ' for the rework', going_on: ' for going on with it' };
+  const lines = waiting.map(({ txid, of, parts, confirmations, required }) => {
+    const part = parts.length > 1 ? '' : parts[0] === 'fee' ? ' of Junction41\'s part' : ' of the seller\'s part';
+    const needs = confirmations > 0 && required > confirmations ? `has ${confirmations} of the ${required} blocks that it needs` : 'waits for its block';
+    return `payment${part}${FOR[of]}: seen (transaction ${txid}). It ${needs}, and counts by itself then. Don't pay again.`;
+  });
+  lines.push(...unplaced.map((p) => unplacedLine(p, jobId)));
+  if (!until) return lines;
+  if (waiting.some((p) => p.of === 'hire')) return [...lines, `This hire is kept until ${until}. If the payment isn't in a block by then, the hire ends, and what you paid is owed back to you.`];
+  if (unplaced.some((p) => p.reason === 'ambiguous' && p.legs.includes(`hire:${jobId}`))) return [...lines, `This hire is kept for you until ${until}, and then it ends.`];
+  return [...lines, `not paid${isPartPaid ? ' in full' : ''} yet. It is kept for you until ${until}, and then it ends. To pay it: j41-dispatcher pay ${buyer} ${jobId}`];
+}
+
 async function inspectBuyerJob({ client, keys, jobId } = {}) {
   const loaded = await loadOwnedJob({
     client,
@@ -289,6 +320,11 @@ async function inspectBuyerJob({ client, keys, jobId } = {}) {
     ...(job.runBy && { runBy: job.runBy }),
     disputeAction: pickDisputeAction(job, dispute),
     refundTxid: pickRefundTxid(job, dispute),
+    paidTwice: paidTwiceOf(job),
+    unplaced: unplacedOf(job),
+    waiting: paymentsWaiting(job),
+    isPartPaid: Boolean(job.payment?.txid || job.payment?.platformFeeTxid),
+    payBy: isoOr(job.payment?.payBy), // until when it is kept for a buyer who hasn't paid
     dispute,
   };
 }
@@ -300,4 +336,6 @@ module.exports = {
   acceptBuyerRework,
   declineBuyerRework,
   inspectBuyerJob,
+  unplacedLine,
+  waitingLines,
 };

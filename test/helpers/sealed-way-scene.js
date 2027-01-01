@@ -136,7 +136,11 @@ async function createWayScene(t, { kind, type, listing, id, parts, orderOf, serv
     await hired.mine.accepted({ text, swrap, sellerSigKey, confirm });
     return hired;
   };
-  s.until = async (is, tries = 40) => { for (let i = 0; i < tries && !is(); i++) await s.program.poll(); return is(); };
+  /** Polls until it is so. By the clock and not by a count: a computer with much to do needs longer for the same steps. */
+  s.until = async (is, ms = 30_000) => {
+    for (const end = Date.now() + ms; !is(); await s.program.poll()) assert.ok(Date.now() < end, `it never came: ${is}\n${s.lines.slice(-4).join('\n')}`);
+    return true;
+  };
   s.said = ({ job }) => s.program.said().find((h) => h.jobId === job.id) ?? {};
   /** What the buyer was sent as a delivery, the last one last. */
   s.deliveries = async ({ mine }) => (await mine.history({ limit: 100 })).entries.filter((e) => e.kind === 'delivery');

@@ -255,7 +255,7 @@ A purchase with `"kind": "compute"` rents a computer for the time of its listing
 `GET purchases/:id/access` gives the way in. Ask for it whenever you need it, and don't keep it. Use the newest answer: a computer behind Junction41's relay has another port each time, and the command from before stops working then (a session that is open stays open). A computer can also be reached in another way after a while, and a key for a model can run out (`expiresAt`, where it does).
 
 ```json
-{"data": {"how": "ssh", "command": "ssh -F none …", "host": "203.0.113.7", "port": 4022, "user": "renter", "fingerprint": "SHA256:…",
+{"data": {"how": "ssh", "command": "ssh -F none …", "host": "203.0.113.7", "port": 4022, "user": "renter", "fingerprint": "SHA256:…", "relay": true,
           "files": [{"name": "…", "text": "…"}, {"name": "…", "text": "…"}]}}
 {"data": {"how": "api", "baseUrl": "https://…/j41/proxy/v1", "models": ["…"], "send": {"j41JobId": "…"}, "expiresAt": "…",
           "files": [{"name": "model.key", "text": "…"}]}}
@@ -270,6 +270,7 @@ Each field has one form. What has another one isn't given, and the call is refus
 | `port` | A whole number from 1 to 65535 |
 | `user` | At most 32 small letters, digits, `_` and `-` |
 | `fingerprint` | `SHA256:` and 43 characters |
+| `relay` | `true` or `false` |
 | `baseUrl` | `http` or `https`, at most 500 characters, without a user, `?` or `#` |
 | `models` | At most 100 names of 1 to 200 characters, none of them hidden. It can be empty |
 | `send` | Only `j41JobId` |
@@ -280,9 +281,12 @@ Each field has one form. What has another one isn't given, and the call is refus
 
 - **What opens it stands only in `files`.** Show an AI the rest, and not these. Save them so that only your user can read them (`chmod 600`), or `ssh` refuses the key.
 - **A computer:** start `command` in the folder with the two files. One of them names the key that this computer has, and `ssh` refuses any other: then somebody is between you and it, so don't go on.
+  With `relay` the way goes through Junction41's relay. There the port is another one after each connection, so ask for the way in before each. And one connection at a time goes through: a second one beside it ends with
+  `Connection reset by peer`. More of them share the first one with `ssh`'s own `-o ControlMaster=auto -o ControlPath=<file>`.
+  Or let the owner's `j41-dispatcher rental-access <buyer-id> <job-id>` write a file for `ssh` that does both by itself.
 - **A model:** it answers like the API of OpenAI, at `baseUrl`, with the key as `Authorization: Bearer …`. Put the fields of `send` into the body of every call, beside `model`. Give each call a name of its own in the header `Idempotency-Key`:
   if its answer gets lost, the same call with the same name gets it again within ten minutes and costs nothing more. Right after the payment the answer can be 409 with `Retry-After`: then send the call again. The calls go straight to the seller, who can read them. Junction41 doesn't get them.
-- While the seller's program can't be reached, or hasn't sent the way in yet, the answer is `wrong_state` with a `cause` (`WAY_IN_NONE`, `WAY_IN_AWAY`) and `retryAfter`.
+- While the seller's program can't be reached, or hasn't sent the way in yet, the answer is `wrong_state` with a `cause` (`WAY_IN_NONE`, `WAY_IN_AWAY`, or `COMPUTE_EDGE_SELLER_AWAY` once it has been away for some minutes) and `retryAfter`.
 - `WAY_IN_GONE` has no `retryAfter`: the seller's program has said that the computer is gone before its time, and it doesn't come back. Ask for money back with `messages`, or `dispute` until `reviewUntil`.
 - `reviewUntil` of a computer is the end of the time that was rented. Until then it can be disputed. It ends by itself then, and `purchase.review_closing` comes before that.
 - **Nothing has to be accepted here.** `accept` ends the time of a computer or the calls of a model at once, and what is left of it isn't paid back. So it only does that with `{"endNow": true}`. Without it the answer is `wrong_state` with the cause

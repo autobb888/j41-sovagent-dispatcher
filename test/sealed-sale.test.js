@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { refundOwed } = require('../src/sealed-hires/disputes');
+const { until } = require('./helpers/relay');
 const { createSaleScene, RED, rowsTo } = require('./helpers/sealed-sale-scene');
 const { noAwardAndNoHelpers } = require('./helpers/no-award');
 
@@ -76,15 +77,15 @@ test('an order whose signature isn\'t the buyer\'s is declined as such; one that
   assert.deepEqual([...standsAt(job), job.sale.declineReason], ['cancelled', 'declined', 'signature_invalid'], s.lines.join('\n'));
 });
 
-test('an order that asks for a SovGuard that this seller doesn\'t have waits an hour, because the seller may just have changed it, and is declined then', async (t) => {
+test('an order on other terms than the listing has waits an hour, because the seller may just have changed it, and is declined then', async (t) => {
   let late = 0;
   const s = await createSaleScene(t, { now: () => Date.now() + late });
-  const { job } = await s.order({ line: { sovguardToSeller: 'j41' } });
+  const { job } = await s.order({ line: { termsHash: 'c'.repeat(64) } });
   await s.program.poll();
   assert.deepEqual(standsAt(job), ['requested', 'hired'], s.lines.join('\n'));
   late = 3601_000;
   await s.program.poll();
-  assert.deepEqual([...standsAt(job), job.sale.declineReason], ['cancelled', 'declined', 'seller_cannot_sell'], s.lines.join('\n'));
+  assert.deepEqual([...standsAt(job), job.sale.declineReason], ['cancelled', 'declined', 'terms_invalid'], s.lines.join('\n'));
 });
 
 test('wrong data: it is made ready once more for the same order, as another message, and the buyer has it', async (t) => {
@@ -239,6 +240,37 @@ test('a program that doesn\'t know data touches no sale that another one took: i
   await s.restart();
   await s.program.poll();
   assert.equal((await s.opened(o)).content.toString(), rowsTo(40));
+});
+
+test('a new order for data at a program that has nothing that does data: it says so and declines nothing, and the next program takes it', async (t) => {
+  const s = await createSaleScene(t);
+  const o = await s.order();
+  const ways = { data: () => () => assert.fail('it is gone') };
+  await s.restart({ ways });
+  delete ways.data; // no program is made like that: the last thing that stands between such an order and a worker
+  await s.program.poll();
+  assert.match(s.lines.join('\n'), /doesn't know this kind of hire/);
+  assert.deepEqual([o.job.accepted, o.job.sale.stage, s.program.service.of(s.program.sovagent).sealed.byJob(o.job.id) ?? null], [false, 'hired', null], `it isn't opened here either\n${s.lines.join('\n')}`);
+  await s.restart();
+  await s.program.poll();
+  assert.deepEqual([o.job.accepted, o.job.sale.stage], [true, 'sealed'], s.lines.join('\n'));
+});
+
+test('Junction41 shows a sale under another number than the hire has: nothing is made ready for that one', async (t) => {
+  const s = await createSaleScene(t, { sales: SOON });
+  const o = await s.order();
+  await s.program.poll();
+  const id = '99999999-9999-4999-8999-999999999999';
+  const twin = { ...structuredClone(o.job), id, accepted: false, accept: null, status: 'requested', stored: {}, sale: { ...o.job.sale, stage: 'hired', sealedAt: null, manifestHash: null } };
+  s.j41.jobs.set(id, twin);
+  s.program.sales.offer(s.program.sovagent, await s.program.client.getJob(id));
+  const waits = () => s.program.sales.waiting().find((w) => w.jobId === id)?.text;
+  await until(() => waits() || twin.sale.stage !== 'hired');
+  const is = [waits(), twin.accepted, twin.sale.stage, Object.keys(twin.stored)];
+  Object.assign(twin, { status: 'cancelled', sale: { ...twin.sale, stage: 'closed' } }); // else it waits for ever
+  await until(() => !s.program.sales.isOpen(id));
+  assert.deepEqual(is.slice(1), [false, 'hired', []]);
+  assert.match(is[0], /can't be opened on this computer just now \(HIRE_OTHER_JOB\)/);
 });
 
 test('what the seller hears of a sale: the lists say how far it is, a message of the buyer is told, a complaint is heard with the job', async (t) => {

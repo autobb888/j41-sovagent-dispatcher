@@ -625,6 +625,70 @@ for (const [name, start] of Object.entries(startWays)) {
   });
 }
 
+/** A paid hire that the node shows, and another hire, `other`, for which an older version noted its payment. Junction41 says of that one what `w.there` has. */
+function notedFor(t, { amount = 3, other = '1111111a-2222-4333-8444-00000000a68f' } = {}) {
+  const w = paidWorld(t, { amount, order: { amount } });
+  w.state.capabilities.get('agent-1').services[0].price = amount;
+  Object.assign(w, { isThere: true, other, there: {}, txid: w.job.payment.txid, notes: path.join(dispatcherDir, 'job-payments') });
+  w.state._testAgentSession.client.getJob = async (id) => { if (id !== other) return structuredClone(w.job); if (w.there instanceof Error) throw w.there; return { id, ...w.there }; };
+  fs.mkdirSync(w.notes, { recursive: true });
+  fs.writeFileSync(path.join(w.notes, `${new Date().toISOString().slice(0, 7)}.txt`), `\n${w.txid} ${other}`);
+  t.after(() => fs.rmSync(w.notes, { recursive: true, force: true }));
+  w.poll = async (minutes) => { w.minutes = minutes; await ways['the poll'](w); return [w.started().length, w.held()?.code]; };
+  return w;
+}
+
+test('a payment that an older version noted for another hire, which it was only seen for or fitted too: this hire has it on record, so it begins', async (t) => {
+  const seen = { payment: { txid: null }, paymentsSeen: [{ txid: 'ab'.repeat(32), leg: 'hire:1111111a-2222-4333-8444-00000000a68f', side: 'labour', confirmations: 0, required: 1 }] };
+  const unplaced = { payment: { txid: 'cd'.repeat(32) }, paymentAmbiguities: [{ txid: 'ab'.repeat(32), legs: [], reason: 'extra' }] };
+  for (const there of [seen, unplaced]) {
+    const w = notedFor(t);
+    w.there = there;
+    assert.deepEqual(await w.poll(0), [1, undefined], w.said.join('\n'));
+  }
+});
+
+test('a payment that Junction41 has on record for two hires pays neither as long as it says so, and the owner reads both', async (t) => {
+  const w = notedFor(t);
+  w.there = { payment: { txid: w.txid } };
+  assert.equal((await w.poll(0))[0], 0);
+  assert.deepEqual(await w.poll(11), [0, 'HIRE_PAYMENT_NOT_THERE'], w.said.join('\n'));
+  assert.match(w.held().reason, new RegExp(`${w.other} and ${w.id}`));
+  w.there = { payment: { txid: null } }; // it has mended its record
+  assert.deepEqual(await w.poll(12), [1, undefined], w.said.join('\n'));
+});
+
+test('Junction41 doesn\'t say what the other hire has on record: this one waits, a small one too, and begins once it does', async (t) => {
+  for (const amount of [1, 3]) {
+    const w = notedFor(t, { amount });
+    w.there = new Error('503');
+    assert.deepEqual(await w.poll(0), [0, 'HIRE_PAYMENT_UNCHECKED'], w.said.join('\n'));
+    assert.equal((await w.poll(30))[0], 0);
+    w.there = { payment: { txid: null } };
+    assert.deepEqual(await w.poll(31), [1, undefined], w.said.join('\n'));
+  }
+});
+
+test('a payment that a hire began with here pays no other one, whatever Junction41 says of the first later', async (t) => {
+  const first = paidWorld(t);
+  first.isThere = true;
+  await ways['the poll'](first);
+  assert.equal(first.started().length, 1, first.said.join('\n'));
+  const w = notedFor(t, { other: first.id });
+  w.there = { payment: { txid: null } };
+  // Nothing in this passes by itself, so the owner hears of it at once, and once.
+  assert.deepEqual(await w.poll(0), [0, 'HIRE_PAYMENT_TAKEN'], w.said.join('\n'));
+  await w.poll(11);
+  const [line, ...more] = w.lines(/\[HIRE\]/);
+  assert.deepEqual(more, []);
+  assert.match(line, new RegExp(`the payment ${w.txid} was taken for job ${first.id}, which has begun already\\. .*begin this by hand if it was\\. To begin it: j41-dispatcher ctl held-start --job ${w.id}`));
+  assert.doesNotMatch(line, /held-refund/);
+  const no = await w.word('held-refund');
+  assert.match(no.error, new RegExp(`^No money came for this that could go back: .*${first.id}.*held-start --job ${w.id}$`));
+  assert.equal((await w.word('held-start')).ok, true);
+  assert.deepEqual(await w.poll(12), [1, undefined], w.said.join('\n'));
+});
+
 test('the node doesn\'t answer: a hire below 2 begins, one from 2 on is held at once', async (t) => {
   for (const [amount, code] of [[1.99, undefined], [2, 'HIRE_PAYMENT_UNCHECKED']]) {
     const w = paidWorld(t, { amount, order: { amount } });

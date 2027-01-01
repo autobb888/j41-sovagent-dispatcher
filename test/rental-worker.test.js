@@ -138,7 +138,7 @@ test('startRentalJob re-seals rental-secret when outbound TCP dies before first 
     async release(l) { return { ...l, state: 'released' }; },
   };
   const { createSupplyController } = require('../src/compute-supply');
-  const controller = createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 0, providers: {} } }, agentConfigs: new Map(), now: () => 1000 });
+  const controller = createSupplyController({ cfg: { compute: { enabled: true, max_usd_per_hour: 0, providers: {} } }, agentConfigs: new Map(), now: Date.now });
   const client = {
     async postRentalSecret(jobId, body) { posted.push({ jobId, port: body.ssh.port }); },
     async deliverJob() { return {}; },
@@ -160,7 +160,6 @@ test('startRentalJob re-seals rental-secret when outbound TCP dies before first 
       }
       return { host: 'sovcompute.junction41.io', port: 40003, remote: { destroy() {} }, stopHold() {} };
     },
-    now: 1000,
   });
   assert.equal(posted[0].port, 40002);
   remote.emit('close');

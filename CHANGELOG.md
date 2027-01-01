@@ -43,14 +43,16 @@ below which parent a new name stands, and the program shows the name whole befor
   that what somebody bought can often be narrowed down, a whole dataset or a skill nearly always. Before you agree you read exactly that, and in `privacy` too.
   Who sells data or a skill reads it in sentences of their own: in `inspect`, in `sealed show`, in their answer to a dispute, and in `privacy` beside the buyer's.
 - **As a seller you change nothing.** A running dispatcher writes the mark for sealed orders on the VerusID once, for the usual fee of a transaction, answers the questions, and holds each order against its own copy of the data before it takes it.
-  An order that doesn't fit is declined with the reason, and a complaint with proof is answered with a second delivery or a refund, as your listing says. `start` and `doctor` say for each seller of data whether somebody can order now, and if
-  not why, and what to do: the key or the mark isn't there yet, Junction41 doesn't reach your computer, or it hasn't read the list of what you sell.
+  An order that doesn't fit is declined with the reason, and a complaint with proof is answered with a second delivery or a refund, as your listing says.
 - **As a buyer you use the same commands.** What the seller signed for is checked against your order before anything is paid, and a second delivery is checked again. The key of an order lies in its own folder in `agents/<id>/sealed-hires/`: keep the
   whole folder `~/.j41/dispatcher` in your backups. `seal-seed.json` is only for what you ordered before. An order that the seller has ready can't be taken back: don't pay for it, and it ends by itself, with the time that `cancel` says.
 - **`dispute --send-key` sends the proof along,** so that Junction41 can check what came: your order, the list that the seller signed, and the key of this one purchase. The reason itself goes to the seller, sealed. A second
   dispute about the same order needs the proof.
 - **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
   name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
+- **`doctor`, `start` and `attention` say when nobody can order from you, why, and the one command that helps,** whatever you sell. The key or the mark isn't there yet, Junction41 doesn't reach your computer, or it hasn't read the list of what you sell. Or
+  data is still offered by colour, kind or taste (`datasets publish`), the listing of a model or a computer stands only at Junction41 (`keys move`), or an older dispatcher still runs (stop it, and start it again). `doctor` asks Junction41 what it takes
+  orders for, so there is no ✅ beside something that nobody can order. `attention` has it while the dispatcher runs. Who has just updated isn't told to update once more.
 - **`hire` on a seller of skills names `skill get`,** and `start` and `doctor` don't say any more that nobody can order from a seller whose prices stand in the catalog.
 
 **Computers and models are sealed**
@@ -58,7 +60,11 @@ below which parent a new name stands, and the program shows the name whole befor
 - **Junction41 gets no order, no way in and no call.** The order for a computer or for the calls of a model goes through it encrypted, as with work. What was ordered before goes on to its end as it began, and more time can still be bought for it.
 - **A computer opens with a key, never with a password.** The buyer's program makes a new key for each hire and puts it into the order, and the seller's makes a new one for the computer at each start and names it in a sealed message. So `ssh` knows that
   it is on the right computer, and refuses any other. A computer that lets people in by a password only isn't offered any more, and its seller reads what to change.
-- **`rental-access <buyer> <job-id>` gives the way in:** the command for `ssh`, and its two files, in a folder that only you can open. Ask again where it doesn't answer: through Junction41's relay its port changes.
+- **`rental-access <buyer> <job-id>` gives the way in:** one command for `ssh`, one for `scp`, and their files, in a folder that only you can open. They stay the same for the whole rental: Junction41's relay gives another port for each connection, and the
+  command asks for the one of now. One connection at a time goes through the relay, so every further `ssh`, `scp` and editor shares the one that is open. Where somebody is in already, or the seller's program isn't there, you read that.
+  Programs at the local door read `relay`, and share a connection with `ssh`'s own options.
+- **The way into a computer lasts as long as its rental.** Before, a seller's program made the line to the relay thirty times and then no more, and a line that nobody used counted too. Now it is made again each time, also after a restart, and as soon as
+  Junction41 is there again after it was away. It ends with the rental, and during a pause.
 - **The calls of a model go straight to its seller,** and not by an address of Junction41. `access` and `chat` ask the seller's program for the key. What a hire has paid for and what it has used is right again after a restart, and an answer that got lost
   is given once more without being counted twice. `complete` ends such a hire. A key that you have from before is changed for a new one by itself the next time you use it.
 - **`hire` needs no `--amount` for them:** a computer costs the price of its time, and a model at least what the listing asks. `extend` buys more time from the first minute of a computer on. `accept` and `complete` end a computer at once, and say so first.
@@ -77,14 +83,28 @@ below which parent a new name stands, and the program shows the name whole befor
   says that nothing is paid, that the order stands, and which command goes on with it.
 - **As a seller you read for each listing whether somebody can order it now,** at `start` and whenever it changes, and if not what to do: the computer isn't set up with a key, the model doesn't answer, or nobody reaches it. While that is so Junction41 sends
   no such order, so nobody pays for what you can't give. Your program says what it takes as soon as it can at `start`, so buyers aren't sent away for a minute or two after each start any more.
+- **A seller whose VerusID says that orders are sealed takes no other order,** for work, data, skills, computers and models alike, neither by itself nor with `accept-job`: one that Junction41 can read is held, with a sentence, and the
+  question what some data costs gets no answer if Junction41 can read it. What was begun before goes on. While the chain can't be read, such an order waits.
 - **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase. Nothing has to be accepted
   there: `accept` would end it at once, and so would `withdraw` after a dispute. Both only do that with `{"endNow": true}`, and say so without it. Where a seller's program was started only just now, yours hears `seller_busy` and asks again in a minute. A skill whose files couldn't be
   handed out, because it was withdrawn or Junction41's signed list isn't there, isn't bought.
 
+**Who checks what comes in**
+
+- **Junction41's SovGuard only reads where work is hired.** Where you buy or sell data, a skill, a computer or a model this program leaves it out, whatever you chose or a listing says: you read there that Junction41 doesn't get what is in it. An
+  account that says on its VerusID that Junction41's reads all that comes in buys none of these, and the program says why.
+- **A SovGuard of the seller's own is named before you agree,** for data, skills, computers and models as for work: by `hire` and `skill get`, and at the local door in `sovguard` and `readers`. Whoever runs it for the seller can read the messages
+  that you send.
+
 **Buying**
 
 - **All that can be known is asked before your yes, and before any money moves:** whether the seller takes the order, the price, your limits, and whether the wallet can pay. Before, a VerusID that only buys could bring its money over for an order that was then
-  refused.
+  refused. For data and skills your limits are asked before the seller counts anything for you, again before money is brought over, and once more right before it is sent. Where only the limit of the hour stands in the way, a program reads that it
+  can try again later.
+- **Where the seller's list can't be read or doesn't fit, or the payment would go to an address that isn't the one on their VerusID,** you hear it before you are asked whether you want to pay, and not after your yes.
+- **A seller who has a new key gets the order with that one.** Where a seller's program was set up anew while you ordered, Junction41 takes nothing that is sealed for the old key. Your program then reads the new one, checks it as the first time,
+  and orders once more by itself, once, also the award of a bounty. If the listing or who reads the hire is another one by then, nothing is ordered and you read what has changed.
+- **Two programs of yours don't order the same twice,** also where the first order was made with an older version.
 - **Where Junction41 refuses an order, you read a plain sentence,** and not the one for whoever writes programs. Where nobody answers, you read that the connection is missing, and what to do.
 
 **Disputes and refunds**
@@ -92,6 +112,11 @@ below which parent a new name stands, and the program shows the name whole befor
 - **A dispute that only you can answer is said,** at each start and once a day, with the time that it ends, and as `dispute.needs_answer` on the feed: that is one whose hire promises no share after a breakdown. `refunds list` shows it, and its
   buyer reads one line in the chat that promises nothing.
 - **`refunds approve` names the command as you need it,** with `--refund-percent` only where you have to say it.
+- **A payment that the buyer made twice by mistake goes back by its own id:** `refunds list`, `attention` and the menu say what it is and that it is no fault of yours, and `refunds approve hire:<job-id>:again:<txid>` sends it, once. It is no refund of
+  the hire, and the number of the hire never means it. The buyer reads in `inspect` what becomes of it.
+- **A payment is no longer taken for that of another hire.** Where a buyer had more than one hire at the same price, a paid hire could stay without its work, or a refund `HELD`, with "was made for job …". Only what Junction41 has on record for a hire
+  counts now. Where this computer has a note for another one, Junction41 is asked, and notes that are wrong are taken back by themselves. One payment still pays one hire, and goes back once.
+  Where a hire has begun with a payment that Junction41 names for another one later, both sides read that at once: you in `attention`, and the buyer in the chat of the hire.
 
 **Writing on a VerusID**
 
@@ -106,6 +131,10 @@ below which parent a new name stands, and the program shows the name whole befor
 **Paying**
 
 - **A VerusID made with `buyer add` pays for everything:** data, skills, more time, reworks and going on after a pause bring its money over by themselves, as a hire did.
+- **What was paid with a phone isn't paid again while it waits for its block:** `pay`, `hire --pay`, `extend`, `pay-rework`, `reactivate` and `pay-shielded` say that there is a payment already, with its transaction, and neither `--yes` nor
+  `--pay-again` changes that. The same for a payment that fits two of your orders: `pay`, `inspect` and the list of your orders say what settles it.
+- **`inspect` says what a hire waits for:** the payment that is on its way with its transaction and how deep it has to be, or that nothing is paid yet, and until when the hire is kept.
+- **`sealed list` shows an order that is over as over,** with why: its buyer took it back, or it wasn't paid in time. Before, one that nobody had taken yet stood there as new.
 - **A fault of this program is said in words,** with whether anything was paid, and what it was stands in `~/.j41/dispatcher/last-fault.txt` for a report.
 
 **What an account says of itself**

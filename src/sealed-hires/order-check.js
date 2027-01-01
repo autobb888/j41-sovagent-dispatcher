@@ -66,7 +66,7 @@ function orderOf(job) {
  * @param {object} o
  * @param {string} o.me - this sovagent's i-address
  * @param {{form: string, termsHash: string, entry: object, payTo: string[]}|null} o.listing - the listing of that name as it stands on the chain now (published.js), or null
- * @param {'j41'|null} o.sovguard - what this sovagent's signed binding says about SovGuard now
+ * @param {'j41'|null} o.sovguard - what this sovagent's signed binding says about SovGuard now. Only held against an order for work: Junction41's reads nothing in any other
  * @param {string} [o.kind] - of what is ordered (kinds.js)
  * @param {boolean} [o.isOursRefused] - this sovagent doesn't want Junction41's SovGuard to read what it sends
  * @param {number} o.now - in seconds
@@ -85,7 +85,7 @@ function checkOrder(job, { me, listing, kind = 'work', sovguard, isOursRefused =
   if (!paysPrice(kind, listing, line)) throw new HireError('HIRE_ORDER_PRICE');
   if (line.payment !== 'prepay') throw new HireError('HIRE_ORDER_PAYMENT');
   if (!payTo.includes(line.payTo)) throw new HireError('HIRE_ORDER_PAYTO');
-  if (line.sovguardToSeller !== sovguard) throw new HireError('HIRE_ORDER_SOVGUARD');
+  if (kind === 'work' && line.sovguardToSeller !== sovguard) throw new HireError('HIRE_ORDER_SOVGUARD');
   if ((isOursRefused || takesNoneOfOurs(entry)) && line.sovguardToBuyer === 'j41') throw new HireError('SOVGUARD_OTHER_SIDE');
   if (satsOf(line.fee) !== feeOf(paid)) throw new HireError('HIRE_ORDER_FEE');
   if (Object.entries(DATA_TERMS).some(([k, v]) => line.dataTerms[k] !== v)) throw new HireError('HIRE_ORDER_DATA');

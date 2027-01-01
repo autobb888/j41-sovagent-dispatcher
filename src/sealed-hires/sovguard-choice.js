@@ -139,13 +139,18 @@ function sellersChoice(settings, agentId, { last, wasEntered, isListed }) {
 /**
  * Whose looks at what comes in to this side of a hire. Where the order that the buyer signed says that Junction41's reads this side, it is
  * that one, whatever is entered since. Where it says nothing, it is one's own or nobody: as entered now, or else as when this hire began.
+ * In a hire that isn't work it is never Junction41's: who buys data, a computer or a model's calls reads that Junction41 doesn't get what is in it.
  */
-function guardOfHire(settings, agentId, { role, line, guard }) {
-  if ((role === 'buyer' ? line.sovguardToBuyer : line.sovguardToSeller) === 'j41') return OURS;
+function guardOfHire(settings, agentId, hire) {
+  const { role, guard } = hire;
+  if (isReadByOurs(hire)) return OURS;
   const is = entered(settings(), agentId, role === 'buyer' ? 'buying' : 'selling');
   if (is && is.kind !== 'j41') return is;
   return guard?.kind === 'own' ? guard : OFF;
 }
+
+/** Does this program have Junction41's read what comes in to this side of the hire, by the order that the buyer signed? `kind`: what was ordered (kinds.js). */
+const isReadByOurs = ({ role, line, kind = 'work' }) => kind === 'work' && (role === 'buyer' ? line.sovguardToBuyer : line.sovguardToSeller) === 'j41';
 
 /** With Junction41's, nothing goes on while this version doesn't know one. It is never "off" by itself. */
 function needThere(choice, network) {
@@ -189,4 +194,4 @@ function writeSettings({ choice, side, agentId = null, key, onDown, otherSide, o
   }
 }
 
-module.exports = { readSettings, writeSettings, entered, buyersChoice, sellersChoice, guardOfHire, needThere, oursOn, countsOn, shortAddress, OFF, OURS, ON_DOWN, OTHER_SIDE };
+module.exports = { readSettings, writeSettings, entered, buyersChoice, sellersChoice, guardOfHire, isReadByOurs, needThere, oursOn, countsOn, shortAddress, OFF, OURS, ON_DOWN, OTHER_SIDE };

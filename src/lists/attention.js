@@ -1,7 +1,7 @@
 'use strict';
 /**
  * What waits for the owner, from everywhere: purchases that programs of theirs want to make, reviews that these wrote, refunds, hires that are held back, disputes,
- * orders that nobody has paid, data that is paid and not opened, wallets that are empty, VerusIDs that buy and that nobody can take back, and the Verus node. Complaints whose time to
+ * orders that nobody has paid, data that is paid and not opened, wallets that are empty, sovagents from whom nobody can order, VerusIDs that buy and that nobody can take back, and the Verus node. Complaints whose time to
  * answer is over come first (`isOverdue`), then money that waits, then what has a deadline.
  *
  * An empty list doesn't mean that all is well: `notAsked` names what couldn't be looked at.
@@ -25,7 +25,7 @@ const { NOT_REDONE, adviceFor } = require('../send-back');
 const { complainWith, dayOf } = require('../promised-work');
 const { goneForSeller } = require('../sealed-hires/gone');
 const { untrusted } = require('../untrusted');
-const { isPaymentHold, wordsOf } = require('../work-payment-check');
+const { isPaymentHold, isTaken, wordsOf } = require('../work-payment-check');
 const refunds = require('./refunds');
 const { readNote } = require('../node/settings');
 const { rootOf } = require('../node');
@@ -166,6 +166,12 @@ function buyers({ agentsDir }) {
   return { items: items.map(({ id, ...is }) => item('buyer', id, { agentId: id, ...is })), notAsked };
 }
 
+/** Sovagents from whom nobody can order now, as `doctor` says it. The command that helps ends what there is to do; where it stands within a sentence, the text has it. */
+const notOrdered = ({ items, notAsked }) => ({
+  items: items.map(({ agentId, text, todo, since }) => item('orders', agentId, { agentId, since: since === null ? null : new Date(since).toISOString(), text, do: /: (j41-dispatcher [^,]*)$/.exec(todo)?.[1] ?? null })),
+  notAsked,
+});
+
 /** Packs that were bought on a website, and whose payment is gone. */
 function packs({ dir, now }) {
   const all = createPacksStore({ dir: path.join(dir, 'orders'), now }).all();
@@ -196,7 +202,7 @@ function heldHires(list) {
   const redo = (h) => { const { text, do: next } = adviceFor({ ...h, reason: said(h.reason, 500) }); return { text, do: next }; };
   const picking = (h) => { const { text, yes } = choiceOf(h); return { text, do: yes }; };
   const payment = (h) => ({
-    text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}. To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`,
+    text: `${h.part ? `${wordsOf(h.part).replace(/^t/, 'T')} of this hire hasn't begun` : 'Nothing is begun for this hire'}: ${said(h.reason ?? h.sentence, 500).replace(/\.$/, '')}.${isTaken(h) ? '' : ` To give the money back: j41-dispatcher ctl held-refund --job ${h.jobId}`}`,
     do: h.isData ? `j41-dispatcher ctl held-refund --job ${h.jobId}` : `j41-dispatcher ctl held-start --job ${h.jobId}`,
   });
   const refused = (h) => ({ // off the list it would be back with the next yes
@@ -284,7 +290,7 @@ const order = (a, b) => (Boolean(b.isOverdue) - Boolean(a.isOverdue)) || (b.isMo
  * @param {object} o
  * @param {string} o.dir - the dispatcher's folder
  * @param {string} [o.agentsDir]
- * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>, gone: () => object[], unpaid: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
+ * @param {{book?: () => object, held: () => object[], disputes: () => Promise<{items: object[], notAsked: object[]}>, gone: () => object[], notOrdered?: () => Promise<{items: object[], notAsked: object[]}>, unpaid: () => Promise<{items: object[], notAsked: object[]}>}|null} o.running - what only the running dispatcher knows
  * @param {string} [o.whyNot] - why `running` is null
  * @param {(rows: object[], whoOf: (row: object) => string|null) => Promise<object[]>} o.addWarnings - what is noted about the other side of each (warning-mark.js)
  * @returns {Promise<{items: object[], next: null, notAsked: {what: string, why: string}[]}>}
@@ -297,6 +303,7 @@ async function collect({ dir, agentsDir = path.join(dir, 'agents'), running = nu
     ['purchases of your programs', () => purchases(o)], ['refunds', () => refundsWaiting(o)], ['data that you bought', () => data(o)], ['the wallets for the chain\'s fees', () => feeWallets(o)], ['who can take back what buys here', () => buyers(o)], ['packs that were bought', () => packs(o)], ['the Verus node', () => verusNode(o)],
     ['hires that are held back', () => (running ? heldHires(running.held()) : null)], ['disputes', async () => (running ? disputes(await running.disputes(), agentsDir) : null)],
     ['computers that stopped too early', () => (running ? goneComputers(running.gone()) : null)],
+    ['what nobody can order', async () => (running ? notOrdered(await running.notOrdered?.() ?? { items: [], notAsked: [] }) : null)],
     ['orders that nobody has paid', async () => (running ? unpaid(await running.unpaid()) : null)],
   ];
   for (const [what, look] of sources) {

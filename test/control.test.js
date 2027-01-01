@@ -47,6 +47,15 @@ test('buildAgents: active agent with a VRSCTEST-priced active service is hireabl
   assert.ok(e.statusAge < 60000, 'statusAge should be small (just-seeded)');
 });
 
+test('buildAgents: which version runs, and what each sovagent can\'t give at this moment, for `doctor`', () => {
+  const is = { code: 'MODEL_AWAY', why: 'a', todo: 'b', text: 'c' };
+  const state = makeState({ agents: [{ id: 'agent-1' }, { id: 'agent-2' }], platformStatus: new Map(), capabilities: new Map() });
+  assert.deepEqual(buildAgents(state).agents.map((a) => a.notNow), [[], []]);
+  state.canTake = { whyNotNow: (id) => (id === 'agent-2' ? [is] : []) };
+  const { agents, version } = buildAgents(state);
+  assert.deepEqual([agents.map((a) => a.notNow), version], [[[], [is]], require('../package.json').version]);
+});
+
 test('buildAgents: inactive platform status blocks with agent_inactive', () => {
   const state = makeState({
     agents: [{ id: 'agent-2', identity: 'bob@' }],

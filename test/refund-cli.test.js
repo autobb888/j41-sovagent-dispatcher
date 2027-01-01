@@ -704,6 +704,49 @@ test('the number of the job is enough for a payment that came too late, whose ow
   fs.rmSync(ledger);
 });
 
+test('a payment that the buyer made twice has an id of its own: the number of the hire never takes it along, and the other way round', async () => {
+  const JOB = '6fbb51e7-1b31-4264-935b-ab468738c916';
+  const [ONE, TWO] = ['a', 'b'].map((c) => `hire:${JOB}:again:${c.repeat(64)}`);
+  const ledger = path.join(dispDir, 'pending-refunds.json');
+  const again = (legId) => makeCrashEntry(BUYER_R, { kind: 'stranded', strandedJobId: JOB, legId });
+  const write = (o) => fs.writeFileSync(ledger, JSON.stringify(o));
+  const states = () => Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(ledger, 'utf8'))).map(([k, e]) => [k, e.status]));
+  const [OWN, SECOND, LATE] = [JOB, `stranded:${ONE}`, `stranded:hire:${JOB}`];
+  // Both wait: the number of the hire is its own refund, also where only its beginning is typed.
+  for (const [own, name] of [[OWN, JOB], [OWN, '6fbb51e7'], [LATE, JOB], [LATE, '6fbb51e7'], [LATE, `hire:${JOB}`], [LATE, 'stranded:hire:6fbb']]) {
+    write({ [SECOND]: again(ONE), [own]: own === OWN ? makeDisputeEntry() : makeCrashEntry(BUYER_R, { strandedJobId: JOB, legId: `hire:${JOB}` }) });
+    const { said, code } = await typed('reject', name, '--yes');
+    assert.deepEqual([code, states()], [0, { [SECOND]: 'pending_approval', [own]: 'rejected' }], `${name}: ${said}`);
+  }
+  // Its own id, as Junction41 writes it or as the list shows it, or enough of it.
+  for (const name of [ONE, SECOND, `hire:${JOB}:again:aaaa`, `hire:${JOB}:again`]) {
+    write({ [SECOND]: again(ONE), [OWN]: makeDisputeEntry() });
+    const { said, code } = await typed('reject', name, '--yes');
+    assert.deepEqual([code, states()], [0, { [SECOND]: 'rejected', [OWN]: 'pending_approval' }], `${name}: ${said}`);
+  }
+  // Only the second payment waits: nothing is taken for it, and its own id is said.
+  write({ [SECOND]: again(ONE) });
+  for (const action of ['approve', 'reject', 'unblock', 'report']) {
+    for (const name of [JOB, '6fbb51e7', `hire:${JOB}`, 'stranded:hire:6fbb']) {
+      const { said, code } = await typed(action, name, ...(action === 'report' ? ['c'.repeat(64)] : ['--yes'])).catch((e) => ({ said: e.message, code: 1 }));
+      assert.deepEqual([code, states()], [1, { [SECOND]: 'pending_approval' }], `${action} ${name}: ${said}`);
+      const ofHire = action === 'report' && name === JOB; // one of the hire itself that isn't here any more can be reported, so this goes on and looks for it
+      assert.deepEqual([said.includes('❌ For '), said.includes(`No pending refund entry for job ${JOB}`)], [!ofHire, ofHire], `${action} ${name}: ${said}`);
+      assert.match(said, /The buyer paid twice, and that payment has an id of its own/, `${action} ${name}`);
+      assert.ok(said.includes(`j41-dispatcher refunds ${action} ${ONE}${action === 'report' ? ' <txid>' : ''}`), said);
+    }
+  }
+  write({ [SECOND]: again(ONE), [`stranded:${TWO}`]: again(TWO) });
+  const both = await typed('approve', JOB, '--yes');
+  assert.deepEqual([both.code, both.said.includes(ONE), both.said.includes(TWO)], [1, true, true], both.said);
+  const which = await typed('reject', `hire:${JOB}:again:`, '--yes');
+  assert.deepEqual([which.code, /Ambiguous/.test(which.said), new Set(Object.values(states()))], [1, true, new Set(['pending_approval'])], which.said);
+  // Nothing is left here but the id.
+  fs.rmSync(ledger);
+  const { said } = await typed('report', ONE, 'c'.repeat(64));
+  assert.ok(said.includes(`for ${SECOND}`), said);
+});
+
 test('an id that no refund has: a sentence, not the insides of the program', async () => {
   for (const action of ['approve', 'reject']) {
     const { said, code } = await typed(action, '6fbb51e7', '--yes');

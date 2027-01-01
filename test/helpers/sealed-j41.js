@@ -44,6 +44,8 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const minutes = new Map();
   const programs = new Map(); // what a seller's program reads, where it is another than this one; null: it never said
   const readsOf = (who) => (programs.has(who) ? programs.get(who) : READS);
+  const goneKeys = new Set(); // ids of keys that a seller's program doesn't have any more: what is sealed for one of them is refused
+  const isForGoneKey = ({ packet }) => goneKeys.has(JSON.parse(packet).h.intakeKey);
   const at = () => new Date(now()).toISOString();
 
   const within = (key, max) => {
@@ -68,7 +70,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
   const histories = new Map(); // of identities that changed; the others have the one that is in `identities`
   const buyers = createBuyerRoutes({ No, add, now, checkSigned, identities: steps.identities, histories });
   const sales = createSales({ No, now, checkSigned, takeFrame: (...a) => takeFrame(...a) });
-  const bounties = createBountyRoutes({ No, now, checkSigned, identities: steps.identities, readsOf, jobs, addJob: (o) => api.addJob(o) });
+  const bounties = createBountyRoutes({ No, now, checkSigned, identities: steps.identities, readsOf, isForGoneKey, jobs, addJob: (o) => api.addJob(o) });
 
   /** takeFrame of the backend. */
   function takeFrame(job, who, wire, hash, h) {
@@ -138,6 +140,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
       const { line, signature, v, ...order } = body;
       const ref = jobRef(line);
       const before = [...jobs.values()].find((j) => j.ref === ref);
+      if (!before && isForGoneKey(order)) throw new No(409, 'SELLER_KEY_CHANGED');
       if (!before && line.startsWith('J41-JOB|v:3|') && !readsOf(parseHireLine(line).to)?.includes('hire-1')) throw new No(409, 'FORM_NOT_READ');
       const job = before ?? api.addJob({ ref, buyer: who, seller: parseHireLine(line).to, order, text: line, signature });
       return [before ? 200 : 201, { data: { ...view(job, true, who), ...(before ? { existing: true } : {}) } }];
@@ -340,6 +343,7 @@ async function createSealedJ41({ now = Date.now, checkSigned = async () => true,
     lie,
     programs,
     bindings: steps.bindings,
+    goneKeys,
     attestations: steps.attestations,
     identities: steps.identities,
     histories,

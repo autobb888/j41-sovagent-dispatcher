@@ -19,10 +19,8 @@ const kindOf = (type) => (Object.hasOwn(KINDS, type ?? '') ? KINDS[type] : 'hire
  */
 function readersOf({ kind: type, isSealed, sovguard, runBy = null, side = 'buyer' }) {
   const kind = isSealed ? `sealed-${kindOf(type)}` : kindOf(type);
-  const isSale = kind === 'sealed-data' || kind === 'sealed-skill'; // Junction41's SovGuard never looks into what is bought
-  const { toBuyer, toSeller } = (isSealed && !isSale && sovguard) || {};
-  const { mine, theirs } = (isSealed && sovguard) || {};
-  const what = (words) => (kind === 'sealed-hire' ? words : 'the messages'); // nor does any other, nor into the way to a computer or the calls of a model
+  const { toBuyer, toSeller, mine, theirs } = (isSealed && sovguard) || {};
+  const what = (words) => (kind === 'sealed-hire' ? words : 'the messages'); // no SovGuard looks into what is bought, the way to a computer or the calls of a model
   const { short, aside } = whoCanRead(kind, {
     sovguard: toBuyer && toSeller ? 'both' : toBuyer ? 'buyer' : toSeller ? 'seller' : 'none', runBy: runBy && { host: untrusted(runBy.hostName ?? runBy.host, 80), owner: untrusted(runBy.ownerName ?? runBy.owner, 80) }, side,
   });
@@ -90,18 +88,17 @@ const READABLE_ORDERS = {
 const SEALED_ORDERS = {
   computer: 'no server of Junction41 can read them, nor the way into the computer',
   model: 'no server of Junction41 can read them, nor the calls',
-  data: 'no server of Junction41 can read them. It sees what was paid and how large each delivery is, and from that often which data it was',
-  skill: 'no server of Junction41 can read them. It sees what was paid and how large each delivery is, and from that nearly always which skill it was',
+  data: 'no server of Junction41 can read them, unless a buyer sends them as proof in a dispute. It sees what was paid and how large each delivery is, and from that often which data it was',
+  skill: 'no server of Junction41 can read them, unless a buyer sends them as proof in a dispute. It sees what was paid and how large each delivery is, and from that nearly always which skill it was',
 };
 /**
  * What Junction41 can read of the orders that a sovagent gets. All of it is only hired sealed: `isSealed` says whether it takes such hires, and `sovguard` is
- * whose reads what comes in to it: 'j41', 'own' or 'off'. Into data and skills none looks. `isReadable`: Junction41 doesn't take what it sells sealed yet.
+ * whose reads what comes in to it: 'j41', 'own' or 'off'. Junction41's reads only what is written for its work. `isReadable`: Junction41 doesn't take what it sells sealed yet.
  */
 function ordersLine(agentId, type, { isSealed = false, sovguard = null, isReadable = false } = {}) {
   const kind = kindOf(type);
-  const isSale = kind === 'data' || kind === 'skill';
   const what = !isSealed ? (isReadable && READABLE_ORDERS[kind]) || ORDERS[kind]
-    : sovguard === 'j41' && !isSale ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : SEALED_ORDERS[kind] ?? 'no server of Junction41 can read them';
+    : sovguard === 'j41' && kind === 'hire' ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : SEALED_ORDERS[kind] ?? 'no server of Junction41 can read them';
   return `Buyers' orders to ${untrusted(agentId, 60)}: ${what}.`;
 }
 

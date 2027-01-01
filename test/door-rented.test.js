@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { purchaseOf } = require('../src/door/routes');
 const { createDoorScene } = require('./helpers/door-scene');
+const { accessOf } = require('../src/door/access');
 const { createComputerScene } = require('./helpers/sealed-computer-scene');
 const { createModelScene } = require('./helpers/sealed-model-scene');
 const { createWayCli, BUYER, SELLER } = require('./helpers/sealed-way-cli');
@@ -50,6 +51,19 @@ test('a program sees what it can buy here, and which words of the way in its sel
   assert.equal(about.door, 1);
 });
 
+test('a computer whose seller is away: the program hears what Junction41 says of that, and when to ask again', async () => {
+  const buyer = { wayIn: async () => { throw Object.assign(new Error('The seller\'s program isn\'t connected: for 6 minutes.'), { statusCode: 409, code: 'COMPUTE_EDGE_SELLER_AWAY' }); } };
+  await assert.rejects(accessOf({ buyer, hire: { kind: 'computer' } }), { status: 409, code: 'wrong_state', message: 'The seller\'s program isn\'t connected: for 6 minutes.', more: { cause: 'COMPUTE_EDGE_SELLER_AWAY', retryAfter: 30 } });
+});
+
+test('a computer behind the relay: the program reads that, because one connection at a time goes through there', async () => {
+  const way = { command: 'ssh …', host: 'h', port: 1, user: 'renter', fingerprint: 'f', keyFile: { name: 'a', text: 'x' }, hostFile: { name: 'b', text: 'y' } };
+  for (const isRelayed of [true, false]) {
+    const is = await accessOf({ buyer: { wayIn: async () => ({ ...way, isRelayed }) }, hire: { kind: 'computer' } });
+    assert.equal(is.relay, isRelayed);
+  }
+});
+
 test('a computer: what it costs and who can read it, then ordered and paid. Its way in is a command and two files, until the program is done with it', async (t) => {
   const x = await open(t, createComputerScene, 'compute');
   const { kind, seller, listingId } = x.wish('a');
@@ -68,7 +82,7 @@ test('a computer: what it costs and who can read it, then ordered and paid. Its 
   const is = await access(x, p.id);
   assert.equal(is.status, 200, JSON.stringify(is.body));
   const { how, command, host, port, user, fingerprint, files, ...rest } = is.data;
-  assert.deepEqual([how, typeof host, typeof port, typeof user, files.length, rest], ['ssh', 'string', 'number', 'string', 2, {}]);
+  assert.deepEqual([how, typeof host, typeof port, typeof user, files.length, rest], ['ssh', 'string', 'number', 'string', 2, { relay: false }]);
   holdsForms(is.data);
   assert.match(command, /^ssh -F none /);
   assert.match(fingerprint, /^SHA256:/);

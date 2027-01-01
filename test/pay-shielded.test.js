@@ -10,7 +10,7 @@ const path = require('node:path');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { outputScriptFor } = require('../src/shield-live');
 const { coinsOf } = require('../src/tx-coins');
-const { scene, idOf, JOB, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
+const { scene, idOf, onItsWay, JOB, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
 
 const fixture = (name) => path.join(__dirname, 'fixtures', name);
 /** Between two payments of a job there is half a minute. Here the blocks go by at once. */
@@ -61,6 +61,13 @@ test('another seller than the one it was ordered from, a job that nobody ordered
   for (const { s } of [lie, website, fee, inQr, much]) assert.deepEqual([s.shielded, s.broadcasts], [[], []]);
   assert.equal((await website.shield(['--seller', 'shop.agentplatform@'])).out.code, 'PAY_AMOUNT_UNKNOWN');
   assert.equal((await website.shield(['--seller', 'shop.agentplatform@', '--amount', String(website.s.job.amount)])).out.ok, true);
+});
+
+test('a payment from a phone that waits for its block isn\'t made a second time from a shielded note', async (t) => {
+  const { s, shield } = await world(t);
+  s.job.paymentsSeen = onItsWay(`hire:${JOB}`, 'cd'.repeat(32));
+  const { out } = await shield();
+  assert.deepEqual([out.ok, out.code, out.txid, s.shielded, s.broadcasts], [false, 'PAY_ALREADY_SENT', 'cd'.repeat(32), [], []], JSON.stringify(out));
 });
 
 test('killed while it sends: `pay` doesn\'t pay it a second time, and the next pay-shielded sends the same transaction again', async (t) => {

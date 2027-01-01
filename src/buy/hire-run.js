@@ -17,7 +17,7 @@ const { spellAnswers } = require('../job-id');
 const { changeLines, changesOf, nameOnChain, offerChanged } = require('../order-facts');
 const { isFormOver, saidOf } = require('../own-fault');
 const { permitFor } = require('../signer/permits');
-const { gateExternalSend } = require('../spend-policy');
+const { gateExternalSend, mayOrder } = require('../spend-policy');
 const { readBefore, whyOtherTerms } = require('../terms-shown');
 const { textOption } = require('../text-option');
 const { untrusted } = require('../untrusted');
@@ -30,6 +30,8 @@ const { payDataOrder } = require('./pay-run');
 /** So long it waits for the seller of a sealed hire before it pays. */
 const ACCEPT_WAIT_MS = 120_000;
 const LOOK_AGAIN_MS = 5000;
+/** The least that can be paid, for what is asked before a price is known. */
+const LEAST = '0.00000001';
 
 /**
  * @param {object} o
@@ -213,15 +215,15 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       const blocked = whyOlderBlocks([agentDir, path.join(dir, 'pay-jobs')]);
       if (blocked) fail(blocked.code, `${blocked.message} No job was made.`, more);
     };
-    /** The same of everything that can be known of this payment: the wallet, the limits, and whether there is enough in it. */
-    const canPay = async ({ amount: price, currency, who }) => {
+    /** The same of everything that can be known of this payment: the wallet, the limits, and whether there is enough in it. Without `amount` the price isn't known yet, and what refuses even the least is found. */
+    const canPay = async ({ amount: price = null, currency = tools.coin, who }) => {
       if (!sameCurrency(currency, tools.coin)) fail('PAY_CURRENCY', `This is priced in ${untrusted(currency, 40)}, and this program only pays in ${tools.coin}. Nothing was ordered.`);
       await needFreeWallet();
       if (isUnwatched(options)) { // what the limits refuse, too: a program that hears "again later" would order again each time
-        const g = gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount: Number(price), jobPrice: Number(price), kind: 'payment', isOnlyAsked: true });
+        const g = mayOrder({ who, amount: price ?? LEAST });
         if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
       }
-      const few = await tools.walletStamps(buyerAgentId, agent.client).tooLittle?.(Number(withFee(price)));
+      const few = price === null ? null : await tools.walletStamps(buyerAgentId, agent.client).tooLittle?.(Number(withFee(price)));
       if (few) fail(few.code, `${few.message} Nothing was ordered.`, few.retryable ? { retryable: true } : {});
     };
 
@@ -236,7 +238,6 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       let agreed = false;
       const { buyData } = require('../dataset-sale-buyer');
       const { record, question, notes } = datasetPlan;
-      say(`  ${readersLine({ kind: record.kind === 'package' ? 'skill' : 'data', isSealed: true })}`);
       if (options.description) notes.push('An order for data has no words of its own, so --description isn\'t sent. Write to the seller with: j41-dispatcher job-chat');
       const { ok, code, message, ...more } = await buyData({
         client: agent.client, sealed: tools.sealedBuyerOf(buyerAgentId, agent).buyer, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
@@ -373,15 +374,15 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     };
     try { await order(); } catch (e) {
       if (e.code !== 'OFFER_CHANGED' || !named) throw e;
-      // It was changed while it was read here: what is different is shown, and it is asked again, once.
+      // It was changed while it was read here: what is different is shown, and it is asked again, once. Where the listing is the same, `e` says what it was: who reads the hire.
       const before = named;
       const anew = await planSealed(sealedPlan.requestId); // it is held against the price of the chain by itself
       if (!anew.isSealed) throw e;
       sealedPlan = anew;
       named = anew.listing ?? null;
       const changes = changesOf(before.value, named?.value);
-      if (options.yes || options.terms !== undefined) throw offerChanged(changes);
-      say('  The listing has changed just now, and nothing was ordered. What is different:');
+      if (options.yes || options.terms !== undefined) throw changes.length ? offerChanged(changes) : e;
+      say(changes.length ? '  The listing has changed just now, and nothing was ordered. What is different:' : `  ${e.message.replace(/ To order it .*$/, '')} As it is now:`);
       for (const line of changeLines(changes)) say(`    ${line}`);
       await sayTerms();
       for (const line of sealedBuyer.commands.orderLines(sealedPlan, { kind: serviceType, runBy })) say(line);
@@ -508,7 +509,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       } finally { takeBack(); }
       if (!paid.ok) {
         const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;
-        fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });
+        fail(paid.code, paid.retryable && paid.code !== 'PAY_ALREADY_SENT' ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });
       }
       txid = paid.txid;
       at.txid = txid;

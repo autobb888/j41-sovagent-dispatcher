@@ -86,6 +86,7 @@ function chainOf(...identities) {
   chain.node = {
     describe: () => ({ state: chain.state }),
     getHeight: async () => { if (chain.away) throw chain.away; return chain.height; },
+    getIdentityNow: async (who) => ({ iAddress: who, identity: { identityaddress: who, contentmultimap: {} } }), // without the mark that its orders are sealed
     getIdentityAt: async (who, height) => { chain.asked += 1; return keys.has(who) ? { ...keys.get(who), height: 100, atHeight: height } : null; },
   };
   /** What a Verus node answers over JSON-RPC. */
@@ -108,5 +109,7 @@ function chainOf(...identities) {
 const AS_SIGNED = { atAccept: async () => ({ ok: true }), atStart: async () => ({ ok: true }) };
 /** The same for its payment (`state.paymentLook`): that is tested in work-payment-check.test.js and hire-signature-wired.test.js. */
 const AS_PAID = { atStart: async () => ({ ok: true }) };
+/** No Verus node (`state.chainSource`): the chain is what Junction41 shows, and there that is what the test says. */
+const NO_NODE = { describe: () => ({ state: 'not_configured' }) };
 
-module.exports = { AS_PAID, AS_SIGNED, offerFacts, LISTING, PAY_TO, newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };
+module.exports = { AS_PAID, AS_SIGNED, NO_NODE, offerFacts, LISTING, PAY_TO, newBuyer, newJob, shopOn, signedJob, chainOf, BUYER, SELLER, NETWORK, TIP };

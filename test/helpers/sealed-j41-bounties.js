@@ -30,7 +30,7 @@ function signedBounty({ from = 'i7xKUpKQDSriYFfgHYfRpFc2uzRKWLDkjW', title = 'A 
   };
 }
 
-function createBountyRoutes({ No, now, checkSigned, identities, readsOf, jobs, addJob }) {
+function createBountyRoutes({ No, now, checkSigned, identities, readsOf, isForGoneKey, jobs, addJob }) {
   const all = new Map();
   const seconds = () => Math.floor(now() / 1000);
 
@@ -107,7 +107,8 @@ function createBountyRoutes({ No, now, checkSigned, identities, readsOf, jobs, a
       if (line.ts < seconds() - 600 || line.ts > seconds() + 300) throw new No(400, 'INVALID_TIMESTAMP');
       if (!await checkSigned({ by: who, text: o.line, signature: o.signature })) throw new No(401, 'INVALID_AWARD_SIGNATURE');
       const facts = await factsOf(app.applicant_verus_id, app.listing);
-      const why = await blocked(app) ?? (facts.termsHash === line.termsHash ? null : left(app, 'OFFER_CHANGED', 'Their listing isn\'t the one that you signed for'));
+      const why = await blocked(app) ?? (facts.termsHash !== line.termsHash ? left(app, 'OFFER_CHANGED', 'Their listing isn\'t the one that you signed for')
+        : isForGoneKey(o) ? left(app, 'SELLER_KEY_CHANGED', 'The order is sealed for a key that they don\'t have any more') : null);
       if (why) refused.push({ ...why, message: `${why.message.replace(/\.$/, '')}. Their place in this bounty is still open.` });
       else good.push({ ref, o, app });
     }

@@ -430,12 +430,12 @@ test('`[seal] only = true`: no order that Junction41 can read is taken, though J
   assert.deepEqual([w.accepted, listHeldHires(w.state).map((h) => [h.jobId, h.code]).sort()], [[], [first, second, third].map((j) => [j.id, 'SEALED_ONLY']).sort()]);
 });
 
-test('while Junction41 still takes orders that it can read, so does this program', async (t) => {
+test('the mark on the chain counts also while Junction41 still takes orders that it can read: this sovagent takes none', async (t) => {
   const w = await world(t);
   w.j41.sealedOnly = false;
-  const plain = w.newReadable({ order: { timestamp: Math.floor(Date.now() / 1000) + 3600 } });
+  const plain = w.newReadable();
   await w.poll();
-  assert.deepEqual([w.accepted, listHeldHires(w.state)], [[plain.id], []], w.said.join('\n'));
+  assert.deepEqual([w.accepted, listHeldHires(w.state).map((h) => [h.jobId, h.code])], [[], [[plain.id, 'SEALED_ONLY']]], w.said.join('\n'));
 });
 
 test('the award of a bounty, heard by its webhook alone: it is a sealed hire, also for a sovagent that takes only who is invited', async (t) => {

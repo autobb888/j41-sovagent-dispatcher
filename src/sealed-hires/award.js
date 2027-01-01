@@ -14,12 +14,15 @@ const { checkedOrderFacts } = require('@junction41/sovagent-sdk/dist/hires/order
 const { HIRE_TEXT_MAX } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { bountyWords } = require('@junction41/sovagent-sdk/dist/signing/bounty-v1.js');
 const { HireError, codeOf, sentenceOf } = require('./errors');
+const { agreedOf, checkAgreed } = require('./buyer-order');
 const { fateOf, waitOf } = require('./junction41');
 
 /** So many sellers are asked about beside each other. */
 const AT_ONCE = 5;
 /** These are about one winner: the others can be hired. Every other refusal is about this computer, and holds for all of them. */
 const isAboutSeller = (e) => (e instanceof HireError || e?.name === 'SealedHireError') && /^(?:SELLER_|NOT_SEALED$|PAY_NOBODY$|SOVGUARD_OTHER_SIDE$)/.test(e.code);
+/** Of a winner, or of the whole award: an order is sealed for a key that the winner's program doesn't have any more. */
+const KEY_CHANGED = 'SELLER_KEY_CHANGED';
 const idOf = (bounty, applicantId) => `award:${bounty.id}:${applicantId}`;
 
 /**
@@ -87,6 +90,34 @@ function createAward({ orders, client, me }) {
     return made;
   }
 
+  /** `plans` as orders. Where Junction41 doesn't take one because of its winner's key, `left` has that winner too, also where it took none of them. */
+  async function sendNew(bounty, plans) {
+    try { return await send(bounty, await signAll(plans)); } catch (e) {
+      if (e.code !== 'AWARD_NOT_TAKEN' || e.why !== KEY_CHANGED) throw e;
+      return { hired: [], left: plans.map(({ applicantId, applicant }) => ({ applicantId, applicant, code: KEY_CHANGED })), open: [] };
+    }
+  }
+
+  /** Nothing else has changed since these were agreed to. */
+  function isAgreed(plans, anew) {
+    try { for (const { applicantId, plan } of anew) checkAgreed(agreedOf(plans.find((p) => p.applicantId === applicantId).plan), agreedOf(plan)); } catch { return false; }
+    return true;
+  }
+
+  /** They are hired. For a winner who has a new key that is read again, looked at like the first time, and they are ordered from once more, once. A person is asked again where more has changed. */
+  async function hire(bounty, wish, plans, agree) {
+    const is = await sendNew(bounty, plans);
+    const isOld = (r) => r.code === KEY_CHANGED;
+    const old = is.left.filter(isOld).map((r) => r.applicantId);
+    if (!old.length) return is;
+    const { plans: anew, left } = await plansFor(bounty, wish, old);
+    const others = is.left.filter((r) => !isOld(r));
+    if (!anew.length || ((left.length || !isAgreed(plans, anew)) && !await agree({ plans: anew, left }))) return { ...is, left: [...others, ...left] };
+    const more = await sendNew(bounty, anew);
+    const why = sentenceOf(new HireError(KEY_CHANGED));
+    return { hired: [...is.hired, ...more.hired], left: [...others, ...left, ...more.left.map((r) => (isOld(r) ? { ...r, message: why } : r))], open: [...is.open, ...more.open] };
+  }
+
   /** Of this bounty the applications whose order was signed here, and of which Junction41 hasn't said yet that they are hired. */
   const unheardOf = (bounty) => (bounty.applications ?? []).map((a) => a.id).filter((applicantId) => {
     try { const hire = orders.madeAs(idOf(bounty, applicantId)); return Boolean(hire) && !hire.jobId; } catch { return false; } // its keys aren't here: the same order can't go again
@@ -128,12 +159,12 @@ function createAward({ orders, client, me }) {
     if (before.length) {
       try {
         const is = await send(bounty, before);
-        const isAnew = ({ code }) => code === 'NOT_AWARDED'; // the others of that award were hired, and this place is open
+        const isAnew = ({ code }) => [KEY_CHANGED, 'NOT_AWARDED'].includes(code); // their key is another one by now, or the others of that award were hired, and this place is open
         fresh.push(...is.left.filter(isAnew).map((r) => r.applicantId));
         take({ ...is, hired: is.hired.map((h) => ({ ...h, isAgain: true })), left: is.left.filter((r) => !isAnew(r)) });
       } catch (e) {
-        if (e.code !== 'AWARD_NOT_TAKEN' || e.why !== 'INVALID_TIMESTAMP') throw e;
-        fresh.push(...before.map((m) => m.applicantId)); // they never got there, and are too old by now
+        if (e.code !== 'AWARD_NOT_TAKEN' || !['INVALID_TIMESTAMP', KEY_CHANGED].includes(e.why)) throw e;
+        fresh.push(...before.map((m) => m.applicantId)); // they never got there, and are too old by now, or for a key that is gone
       }
     }
     if (!fresh.length) return all;
@@ -141,7 +172,7 @@ function createAward({ orders, client, me }) {
     const { plans, left } = await plansFor(bounty, wish, fresh);
     all.left.push(...left);
     if (!await agree({ plans, left }) || !plans.length) return all.hired.length || all.open.length ? all : null;
-    take(await send(bounty, await signAll(plans)));
+    take(await hire(bounty, wish, plans, agree));
     return all;
   }
 

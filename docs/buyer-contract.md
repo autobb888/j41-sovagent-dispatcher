@@ -28,7 +28,7 @@ Labour writes the delivery zip, its entries, and the full delivery message as `n
 
 The legacy `default` dataset writes every page of the paid rows to `dataset.json` (`items`, `count`, `units`, `unitPrice`, `amount`, `offset`, `nextOffset`, which is `null`), with one open and its one bearer, waiting when the door asks (`Retry-After`). `--offset` starts at a later row. If a page fails, nothing is written and the failure carries that page's code, `fetched` (rows read before it) and `nextOffset` (where it stopped). Pull the rows inside the job's review window: 60 minutes for a dataset job. The bearer token is not in that file and not in the JSON. `complete` ends the bearer. `data-open --json` still prints the token for a human (`--all` for every page); integrators use `artifacts`.
 
-A rented computer returns `ok: false` and `ARTIFACTS_NONE_LEASE`: there are no files to fetch. The way in comes from `rental-access <buyer> <job-id> --json`, which ends with `RENTAL_ACCESS`: `command` for `ssh`, `host`, `port`, `user`, the computer's `fingerprint`, and `folder` with the two `files` that the command needs. They are written with rights for you alone, and the key stands nowhere in the JSON. `changed: true` means that the computer is reached in another way than when you asked before. With `relay: true` every asking gives a new port, so use the newest `command`: an older one stops working then, and a session that is open stays open. `WAY_IN_NONE` and `WAY_IN_AWAY` have `retryable: true`: the seller is still starting it, or their program isn't at the relay now. `WAY_IN_GONE` has none: the seller's program has said that the computer is gone before its time, and it doesn't come back. The sentence names what you can do and until when, and `inspect` has `state.isComputerGone: true` then. A hire of a model returns `ARTIFACTS_NONE_CALLS`: its answers come with each call.
+A rented computer returns `ok: false` and `ARTIFACTS_NONE_LEASE`: there are no files to fetch. The way in comes from `rental-access <buyer> <job-id> --json`, which ends with `RENTAL_ACCESS`: `command` for `ssh`, `host`, `port`, `user`, the computer's `fingerprint`, and `folder` with the `files` that the command needs. They are written with rights for you alone, and the key stands nowhere in the JSON. `config` is the one of them for `-F`, and `name` is what the computer is called in it, so `scp -F <config> <file> <name>:` copies, and everything else that takes a file of `ssh` works too. With `relay: true` the port is another one after each connection: `command` and `config` find it by themselves and stay as they are, and `port` is only the one of this moment. One connection at a time goes through the relay. While it is open, every further one with the same `config` shares it. `changed: true` means that the computer is reached in another way than when you asked before. `WAY_IN_NONE` and `WAY_IN_AWAY` have `retryable: true`: the seller is still starting it, or their program isn't at the relay now. `WAY_IN_GONE` has none: the seller's program has said that the computer is gone before its time, and it doesn't come back. The sentence names what you can do and until when, and `inspect` has `state.isComputerGone: true` then. A hire of a model returns `ARTIFACTS_NONE_CALLS`: its answers come with each call.
 
 | Code | When |
 |---|---|
@@ -55,7 +55,7 @@ Where the seller's program reads it, an order names the listing by the hash of i
 
 | Code | When |
 |---|---|
-| `OFFER_CHANGED` | the listing has changed since this run read it. Nothing was ordered. `changes` has each field: `[{ what, before, now }]`, with `null` where nothing stood. The same command again orders it as it is then. Without `--yes` a person sees the changes and is asked again |
+| `OFFER_CHANGED` | the listing has changed since this run read it, or who reads the hire. Nothing was ordered. For the listing `changes` has each field: `[{ what, before, now }]`, with `null` where nothing stood. The same command again orders it as it is then. Without `--yes` a person sees the changes and is asked again |
 | `BAD_TERMS`, `TERMS_NOT_NAMED` | `--terms` isn't a fingerprint, or an order for this seller can't name its terms. Nothing was ordered |
 
 `hire` says what holds before it asks: first what other buyers of this seller had to go through, if there is something, then the terms, with "No money back, even if nothing is delivered." at the top where the seller wrote that. With `--json` it is `terms`:
@@ -124,7 +124,7 @@ It asks for the price, orders at that price, and waits until the data is stored.
 | `NOT_SEALED`, `SELLER_PROGRAM_TOO_OLD` | the seller takes no sealed orders, or their program none for data yet; nothing was ordered |
 | `HIRE_KIND_NOT_YET` | Junction41 takes no sealed orders for data yet; nothing was ordered, and none is made that it can read |
 | `SALE_NOT_LISTED`, `SALE_NOT_SOLD_SO`, `SALE_FREE`, `SALE_TOO_LARGE` | it isn't sold now, not in this way, costs nothing, or is more than one hire holds |
-| `SELLER_KEY_CHANGED` | the seller has a new key since you asked; run the same command again |
+| `SELLER_KEY_CHANGED` | the seller has a new key since you asked, and it couldn't be ordered with that one either; run the same command again |
 | `DATASET_OLD_FORM` | the `default` dataset of before can't be ordered any more; name one with `--dataset` |
 | `ORDERED_ELSEWHERE` | it was ordered with a key that this computer doesn't have: on a phone, on another computer, or, for an order from before, with a `seal-seed.json` that is gone |
 | `ORDER_UNKNOWN` | Junction41 doesn't know the order any more; the message names its file |
@@ -218,6 +218,15 @@ A complaint about work that was paid and delivered stays open until the seller a
 Nothing is filed with any of these.
 
 `inspect --json` stays `jobId`, `status`, `dispute`, and `refund_txid`.
+
+**On its way:** `payments_waiting` lists payments that don't count yet: `txid`, `of` (`hire`, `more` for more time or work, `rework` or `going_on`), `parts` (`seller`, `fee`), `confirmations` and `required`.
+They count by themselves, so don't pay again. `pay_by` is there while an accepted hire isn't paid: it is kept for you until then.
+
+**Paid twice:** `paid_twice` is there where you paid a part of this hire a second time: `txid`, `part` (`seller` or `fee`), `amount`, `status` (`owed` or `refunded`), `refundTxid`, and `message`, Junction41's own words of who owes it to you.
+
+**Payments that Junction41 can't place:** `unplaced` of a hire, and of each order in `inspect <buyer> --orders`, is there where there are any: `txid`, `reason`, `message` (Junction41's own sentence, or `null`) and `until` (or `null`: when it goes back to you).
+`ambiguous`: it fits more than one of your orders, and counts for none until Junction41's part of one of them is paid. Until then `pay` doesn't pay that order (`PAY_UNPLACED`): pay Junction41's part on the website.
+`extra`: it came on top of what was paid already, and Junction41 still looks at it. Once it is some blocks deep, it stands in `paid_twice` of the hire that it belongs to.
 
 **Work that the seller promised after a complaint** (`status` is `rework`): `inspect` has `dispute_from`, and `job-chat` and the `state` of a sealed hire have `disputeFrom`. That is until when the seller has for it: from then on `dispute` can
 be filed anew, if the work isn't there. `null`: their time hasn't begun, because the work has a price that isn't paid yet. Before that time `dispute` is refused, and nothing is filed. The field isn't there where Junction41 couldn't be asked.
@@ -354,7 +363,8 @@ How a payment of `hire --pay`, `pay`, `extend` or `reactivate` can end without `
 | `PAY_COINS_SPENT` | `--pay-again`, but no coin of the first payment can be spent any more. Nothing was sent. Most likely the first one went through: look in the wallet, and report it with `--txid <id>`. See below |
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
-| `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
+| `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already, or has seen one on the chain that waits for its block, as from a phone. Nothing was sent, and neither `--force` nor `--pay-again` changes that. The same holds for more time, a rework and going on. `retryable: true`: it isn't counted yet, so look again in a few minutes |
+| `PAY_UNPLACED` | A payment of yours, `txid`, fits this order and another one of yours, so Junction41 can't say yet which one it paid. Nothing was sent, and no option changes that. Don't pay the seller again: pay Junction41's part of the order that it is for on the website, and it counts |
 | `PAY_SELLER_DIFFERS` | Junction41 names another seller for this job than the one it was ordered from, or than `--seller`. Nothing was paid. Don't pay for it in another way either: tell support |
 | `PAY_SELLER_UNKNOWN` | the job wasn't ordered on this computer, or with an older version, so whom it was ordered from isn't known here. Nothing was paid: add `--seller <name or i-address>` with the seller that you ordered from. Don't take it from Junction41's answer about the job: that is what is checked |
 | `PAY_AMOUNT_UNKNOWN` | the job wasn't ordered on this computer, or with an older version, so what you agreed to isn't known here. The same in `pay-rework` for a rework that was accepted on the website, or before `2.42.0`. Nothing was paid: add `--amount <coins>` with what you agreed to, without the fee |
@@ -448,6 +458,7 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 | `SOVGUARD_OTHER_SIDE` | the seller has Junction41's, and you set `other_side = "not-junction41"`. Nothing was ordered |
 | `SELLER_UNREAD`, `SELLER_UNSURE` | the chain or Junction41 doesn't say whether this seller takes sealed hires, or they don't agree. Nothing was ordered; try again |
 | `SELLER_KEY_HIDDEN`, `SELLER_KEY_WRONG`, `SELLER_KEY_OLD` | the seller takes them, and there is no key of theirs that checks. Nothing was ordered |
+| `SELLER_KEY_CHANGED` | the seller's key changed while it was ordered. It was ordered once more with the new one, and that one had changed too. Nothing was ordered. `retryable: true`: try again in a minute |
 | `CLOCK_WRONG` | the time of this computer and that of the seller's key are too far apart. Set the clock right, then hire again. Nothing was ordered |
 | `NOT_SEALED` | the seller takes no sealed hires yet, or there are none on this network, and there is no other kind of hire. Nothing was ordered |
 | `SOVGUARD_NOT_HERE` | `--sovguard` does nothing any more, for no kind. Whose SovGuard checks what comes in is said with `j41-dispatcher sovguard … --buying`, and into data none can look. Nothing was ordered |

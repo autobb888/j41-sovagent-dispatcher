@@ -14,28 +14,29 @@ const scene = (t, o, more) => createWayCli(t, () => createComputerScene(t, o), {
 const HOUR = 3_600_000;
 const seen = (x) => x.j41.seen.join('\n');
 
-test('the way in comes out of the seller\'s message: a command that works as it is, and two files that nobody else here can read', async (t) => {
+test('the way in comes out of the seller\'s message: a command that works as it is, and files that nobody else here can read', async (t) => {
   const x = await scene(t);
   const hired = await x.has({ note: 'For a day of rendering.' });
   assert.equal(hired.job.status, 'delivered');
   const { status, out, stderr } = await x.run(['rental-access', 'one', hired.job.id]);
   assert.deepEqual([status, out.code, out.sealed], [0, 'RENTAL_ACCESS', true], JSON.stringify(out) + stderr);
-  const { keyFile, hostFile, command, host, port, user, fingerprint } = x.s.files(hired, (await x.s.told(hired)).at(-1));
-  assert.deepEqual([out.command, out.host, out.port, out.user, out.fingerprint], [command, host, port, user, fingerprint]);
-  assert.match(out.command, /^ssh -F none /);
-  for (const { name, text } of [keyFile, hostFile]) {
-    const file = path.join(out.folder, name);
-    assert.equal(fs.readFileSync(file, 'utf8'), text);
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  }
-  assert.deepEqual([out.files, fs.statSync(out.folder).mode & 0o777], [[keyFile.name, hostFile.name], 0o700]);
+  const { keyFile, hostFile, host, port, user, fingerprint } = x.s.files(hired, (await x.s.told(hired)).at(-1));
+  assert.deepEqual([out.host, out.port, out.user, out.fingerprint], [host, port, user, fingerprint]);
+  assert.equal(out.command, `ssh -F '${out.config}' ${out.name}`);
+  for (const { name, text } of [keyFile, hostFile]) assert.equal(fs.readFileSync(path.join(out.folder, name), 'utf8'), text);
+  const config = fs.readFileSync(out.config, 'utf8');
+  assert.ok([`  HostName ${host}\n`, `  Port ${port}\n`, `  User ${user}\n`, `  IdentityFile "${path.join(out.folder, keyFile.name)}"\n`].every((line) => config.includes(line)), config);
+  assert.doesNotMatch(config, /ProxyCommand|Control/, 'it has an address of its own');
+  assert.deepEqual([out.files, out.config, fs.statSync(out.folder).mode & 0o777], [[keyFile.name, hostFile.name, 'config'], path.join(out.folder, 'config'), 0o700]);
+  for (const name of out.files) assert.equal(fs.statSync(path.join(out.folder, name)).mode & 0o777, 0o600);
   assert.ok(!JSON.stringify(out).includes(keyFile.text.split('\n')[1]), 'the key is only in its file');
 
   const mine = path.join(x.root, 'my computer');
   const shown = await x.run(['rental-access', 'one', hired.job.id, '--out', mine], { typed: '' });
   assert.equal(shown.status, 0, shown.stderr);
-  assert.ok(shown.stdout.includes(`cd '${mine}' && ${command}`), shown.stdout);
-  assert.deepEqual(fs.readdirSync(mine).sort(), [keyFile.name, hostFile.name].sort());
+  assert.ok(shown.stdout.includes(`ssh -F '${mine}/config' ${out.name}\n`) && shown.stdout.includes(`scp -F '${mine}/config' <file> ${out.name}:`), shown.stdout);
+  assert.match(shown.stdout, /ask here again/);
+  assert.deepEqual(fs.readdirSync(mine).sort(), [...out.files].sort());
   for (const word of ['rendering', user, keyFile.text.split('\n')[1]]) assert.ok(!seen(x).includes(word), word);
 });
 
@@ -53,26 +54,40 @@ test('before it is there, and once the hire is over, that is said in a sentence 
 });
 
 test('through Junction41\'s relay the port is the one of now, and a computer that is reached in another way than before is named', async (t) => {
-  const x = await scene(t, { relay: true });
+  const x = await scene(t);
   let port = 40100;
   x.front = ({ at }) => (at.endsWith('/compute-edge/attach') ? port ? { status: 200, body: { host: 'edge.example.com', port, dial: `tcp://edge.example.com:${port}`, token: 'ab'.repeat(32) } } : { status: 409, code: 'COMPUTE_EDGE_NOT_OPEN' } : undefined);
   const hired = await x.has();
+  const direct = (await x.run(['rental-access', 'one', hired.job.id])).out;
+  assert.deepEqual([direct.relay, direct.changed, direct.host === 'edge.example.com'], [false, false, false], JSON.stringify(direct));
+  await x.s.relayed(true);
+  await x.s.look(hired);
+  assert.equal((await x.s.told(hired)).length, 2);
   const first = (await x.run(['rental-access', 'one', hired.job.id])).out;
-  assert.deepEqual([first.host, first.port, first.relay, first.changed], ['edge.example.com', 40100, true, false], JSON.stringify(first));
+  assert.deepEqual([first.host, first.port, first.relay, first.changed], ['edge.example.com', 40100, true, true], JSON.stringify(first));
+  const options = fs.readFileSync(first.config, 'utf8').split('\n').filter((line) => line.startsWith('  ')).map((line) => line.trim().split(' ')[0]);
+  assert.deepEqual(options, [...new Set(options)], 'nothing stands there twice, also not what the command of the SDK says itself');
+  assert.ok(options.includes('ServerAliveInterval'));
   port = 40101;
   assert.deepEqual((({ port: p, changed }) => [p, changed])((await x.run(['rental-access', 'one', hired.job.id])).out), [40101, false], 'another port is the same computer');
-  const words = async () => (await x.run(['rental-access', 'one', hired.job.id], { typed: '' })).stdout.includes('Use the newest command: an older one stops working when you ask again. A session that is open stays open.');
-  assert.equal(await words(), true);
+  const { stdout } = await x.run(['rental-access', 'one', hired.job.id], { typed: '' });
+  assert.match(stdout, /stay the same for the whole rental/);
+  assert.match(stdout, /One connection at a time/);
   port = null;
   const away = (await x.run(['rental-access', 'one', hired.job.id])).out;
   assert.deepEqual([away.code, away.retryable], ['WAY_IN_AWAY', true]);
+  const gone = 'The seller\'s program isn\'t connected: for 6 minutes it has opened no way to this computer. Write to the seller in the chat.';
+  x.front = ({ at }) => (at.endsWith('/compute-edge/attach') ? { status: 409, code: 'COMPUTE_EDGE_SELLER_AWAY', message: gone } : undefined);
+  const long = await x.run(['rental-access', 'one', hired.job.id]);
+  assert.deepEqual([long.status, long.out.code, long.out.message], [1, 'RENTAL_ACCESS_FAILED', gone], 'what Junction41 says of it, as it is');
+  x.front = null;
   await x.s.relayed(false);
   await x.s.look(hired);
-  assert.equal((await x.s.told(hired)).length, 2);
+  assert.equal((await x.s.told(hired)).length, 3);
   const now = (await x.run(['rental-access', 'one', hired.job.id])).out;
   assert.deepEqual([now.relay, now.changed, now.host === 'edge.example.com'], [false, true, false]);
   assert.equal((await x.run(['rental-access', 'one', hired.job.id])).out.changed, false, 'said once');
-  assert.equal(await words(), false, 'a computer that is reached directly has one way in');
+  assert.doesNotMatch((await x.run(['rental-access', 'one', hired.job.id], { typed: '' })).stdout, /One connection at a time/, 'a computer that is reached directly has no such limit');
 });
 
 test('more time is asked for and paid while the computer runs, which Junction41 calls delivered: its end moves', async (t) => {

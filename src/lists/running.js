@@ -1,7 +1,7 @@
 'use strict';
 /**
- * What the lists need of the running dispatcher: hires that it holds back, open disputes, and Junction41's list of jobs for each of its
- * sovagents. Nothing is asked before somebody looks, and the disputes are kept for a minute, because the menu asks often. With many of them a look asks about some,
+ * What the lists need of the running dispatcher: hires that it holds back, open disputes, what nobody can order, and Junction41's list of jobs for each of its
+ * sovagents. Nothing is asked before somebody looks, and the answers are kept for a minute, because the menu asks often. With many disputes a look asks about some,
  * and the next one goes on from there.
  */
 const { unwrapDispute } = require('../dispute-sweep');
@@ -16,6 +16,8 @@ const KEEP_MS = 60_000;
 const AT_ONCE = 5;
 /** So many disputes of one sovagent are asked about in one look. Junction41 answers 30 such questions a minute, and one that nobody answers stays open without an end. */
 const ASKED_AT_A_LOOK = 20;
+/** So many sovagents from whom nobody can order are looked at in one look: each takes the chain and two questions to Junction41. */
+const STOPPED_AT_A_LOOK = 20;
 
 /**
  * Of a complaint that waits for its answer, once Junction41 says that the time for that is over. `staysOpen`: the hire was paid and something was delivered, so
@@ -51,8 +53,9 @@ function untilOf({ code, orderedAt }) {
  * @param {object} o.state - the dispatcher's
  * @param {(agentInfo: object) => Promise<{client: object}>} o.sessionOf
  * @param {() => object|null} [o.book] - the purchases of the local door (door/book.js)
+ * @param {(ids: string[]) => Promise<{id: string, canBe: boolean|null, text: string, todo?: string}[]>} [o.hiresNow] - can something be ordered from these now (sealed-hires/can-be-hired.js)?
  */
-function createRunning({ state, sessionOf, book = () => null, now = Date.now }) {
+function createRunning({ state, sessionOf, book = () => null, hiresNow = async () => [], now = Date.now }) {
   const agents = () => (state.agents || []).filter((a) => a?.id);
   const clientOf = async (id) => (await sessionOf(agents().find((a) => a.id === id))).client;
   const jobsOf = async (id, { limit, offset, status, role = 'seller' }) => (await (await clientOf(id)).getMyJobs({ role, limit, offset, ...(status && { status }) }))?.data ?? [];
@@ -123,6 +126,21 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     return { found, notAsked };
   }
 
+  /** Those from whom nobody can order, by what Junction41 says with every poll or by this dispatcher itself. Nobody else is looked at. Why, and what helps, is looked up anew. */
+  async function lookAtOrders() {
+    const since = (id) => state.sellerNotices?.ordersSince(id) ?? null;
+    const ids = agents().map((a) => a.id).filter((id) => since(id) !== null || state.canTake?.notNow(id).length);
+    const is = ids.length ? await hiresNow(ids.slice(0, STOPPED_AT_A_LOOK)) : [];
+    const left = ids.length - STOPPED_AT_A_LOOK;
+    return {
+      items: is.filter((one) => one.canBe === false).map(({ id, text, todo }) => ({ agentId: id, text, todo, since: since(id) })),
+      notAsked: [
+        ...is.filter((one) => one.canBe === null).map(({ id, text }) => ({ what: `whether ${id} can be ordered from`, why: text })),
+        ...(left > 0 ? [{ what: `whether ${left} more can be ordered from`, why: 'all of them: j41-dispatcher doctor' }] : []),
+      ],
+    };
+  }
+
   const orderOf = ({ id: jobId, ...job }, more) => ({
     jobId, serviceType: job.serviceType ?? null, amount: job.amount, currency: job.currency ?? null, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, since: job.timestamps?.accepted ?? null, until: payUntil(job, now()), ...more,
   });
@@ -172,6 +190,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
       ...(state.sealedHires?.list() ?? []).filter((h) => h.code && !['over', 'elsewhere', 'not_taken', 'declined', 'failed'].includes(h.stage)).map((h) => ({ ...h, sealed: true, since: h.since ? new Date(h.since).toISOString() : null, ...untilOf(h) })),
     ],
     disputes: kept(() => each('the disputes', disputesOf)),
+    notOrdered: kept(lookAtOrders),
     /** Computers that stopped before their time was over, in hires that are still open. */
     gone: () => (state.sealedHires?.list() ?? []).filter((h) => h.gone),
     /** Orders that were taken and that nobody has paid: what was ordered from here, and what a computer here is kept for. */

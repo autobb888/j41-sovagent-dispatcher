@@ -126,6 +126,7 @@ test('diagnoseAgent: active + payable → hireable, no blockers', () => {
 test('diagnoseAgent: inactive → agent_inactive blocker; fix has on-chain activate, not --platform-only', () => {
   const d = diagnoseAgent({
     platformStatus: 'inactive',
+    agentId: 'shop',
     network: 'verustest',
     services: [{ status: 'active', currency: 'VRSCTEST', price: '5' }],
     refresh: okRefresh,
@@ -133,7 +134,7 @@ test('diagnoseAgent: inactive → agent_inactive blocker; fix has on-chain activ
   assert.strictEqual(d.hireable, false);
   const b = d.blockers.find((x) => x.code === 'agent_inactive');
   assert.ok(b, 'expected agent_inactive blocker');
-  assert.match(b.fix, /node src\/cli\.js activate /);
+  assert.match(b.fix, /j41-dispatcher activate shop /);
   // The fix must NOT instruct using --platform-only; it must say to do a real
   // on-chain activate and explicitly call out --platform-only as wrong.
   assert.doesNotMatch(b.fix, /use --platform-only/i);
@@ -200,7 +201,7 @@ test('diagnoseAgent: stale on-chain service (refresh.services=false) → blocker
   assert.strictEqual(d.hireable, false);
   const b = d.blockers.find((x) => x.code === 'stale_onchain_service');
   assert.ok(b, 'expected stale_onchain_service blocker');
-  assert.match(b.fix, /node src\/cli\.js /);
+  assert.match(b.fix, /j41-dispatcher inspect /);
 });
 
 test('diagnoseAgent: undefined status → status_unknown WARNING, no agent_inactive blocker', () => {
@@ -226,7 +227,7 @@ test('diagnoseAgent: revoked → agent_revoked blocker; fix does NOT say run act
   assert.ok(b, 'expected agent_revoked blocker');
   assert.match(b.problem, /revoked/i);
   assert.doesNotMatch(b.fix, /run activate/i);
-  assert.doesNotMatch(b.fix, /node src\/cli\.js activate/);
+  assert.doesNotMatch(b.fix, /j41-dispatcher activate/);
 });
 
 test('diagnoseAgent: pending → agent_pending blocker pointing to finalize', () => {

@@ -38,9 +38,9 @@ async function setUp(t, { intakeKeys, datasets = [{ id: 'apples', content: rowsT
   });
   const [record] = recordsOnSale(agentDir, 'apples');
   /** As Junction41 passes it on. `call`: what is another way in the call itself. */
-  const pass = async (parts, { secret = SECRET, ts = Math.floor(Date.now() / 1000), ...call } = {}) => {
+  const pass = async (parts, { secret = SECRET, ts = Math.floor(Date.now() / 1000), at = 'question', ...call } = {}) => {
     const body = JSON.stringify({ v: 2, seller: SELLER, ...parts, ...call });
-    const r = await fetch(`http://127.0.0.1:${server.address().port}/j41/datasets/${SELLER}/question`, {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/j41/datasets/${SELLER}/${at}`, {
       method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Webhook-Timestamp': String(ts), 'X-Webhook-Signature-Timestamped': `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` },
     });
     const text = await r.text();
@@ -53,7 +53,9 @@ async function setUp(t, { intakeKeys, datasets = [{ id: 'apples', content: rowsT
     const r = await pass(send);
     return r.status === 200 ? openPriceAnswer(r.json.answer, keep, { question, record }) : r;
   };
-  return { agentDir, key, record, pass, seal, ask };
+  /** The same question as one that Junction41 can read. */
+  const readable = async (question) => { const { status, json } = await pass({ dataset: 'apples', edition: 1, question }, { at: 'apples/price' }); return { status, json }; };
+  return { agentDir, key, record, pass, seal, ask, readable };
 }
 
 test('a question is opened, counted in the seller\'s own copy, and answered so that only its buyer reads it', async (t) => {
@@ -65,6 +67,20 @@ test('a question is opened, counted in the seller\'s own copy, and answered so t
   const [one, two] = [await pass(send), await pass(send)];
   assert.notEqual(one.json.answer, two.json.answer);
   for (const r of [one, two]) assert.deepEqual([Object.keys(r.json), openPriceAnswer(r.json.answer, keep, { question: RED, record })], [['answer'], size]);
+});
+
+test('whose orders are all sealed gives no price for a question that Junction41 can read, and the sealed ones go on', async (t) => {
+  let is = false;
+  const { ask, readable, record } = await setUp(t, { isSealedOnly: async (iAddress) => { assert.equal(iAddress, SELLER); if (is === 'unread') throw new Error('no answer'); return is; } });
+  const size = { rows: red.length, bytes: red.reduce((n, l) => n + l.length + 1, 0), editionSha256: record.edition.sha256 };
+  assert.deepEqual(await readable(RED), { status: 200, json: { dataset: 'apples', edition: 1, ...size } });
+  is = true;
+  const { status, json } = await readable(RED);
+  assert.deepEqual([status, json.error, json.rows], [410, 'SEALED_ONLY', undefined]);
+  assert.match(json.message, /^Every hire is sealed, and this question can be read by Junction41/);
+  assert.deepEqual(await ask(RED), size);
+  is = 'unread';
+  assert.equal((await readable(RED)).status, 503, 'nobody knows it just now, and it is asked again');
 });
 
 test('whatever is wrong with the question itself stands in the sealed answer, and Junction41 sees no difference', async (t) => {

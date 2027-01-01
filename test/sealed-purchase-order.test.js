@@ -69,7 +69,11 @@ test('it asks the price, says what is bought, orders once the buyer agrees, and 
 
 test('before anything is signed it says what is bought, and for how much', async (t) => {
   const x = await createPurchaseScene(t);
-  const before = async (flags) => linesOf(await x.buy(flags, { confirm: no }));
+  const before = async (flags) => {
+    const [reads, ...is] = linesOf(await x.buy(flags, { confirm: no }));
+    assert.match(reads, /^Who reads it: Junction41 doesn't get your order or what you buy\. /);
+    return is;
+  };
   const head = [`Seller: shop.sovdata@ (${SELLER})`, 'Title: T', 'Dataset: apples', 'Edition: 1'];
   const sizes = (bytes, amount, fee, total) => [`Size: ${bytes} bytes`, `To the seller: ${amount} VRSCTEST`, `Junction41's fee: ${fee} VRSCTEST`, `Total: ${total} VRSCTEST`];
   /** What comes first; after the total stand the seller's terms (terms-shown.js). */
@@ -305,6 +309,21 @@ test('it is published anew while the person thinks: what they said yes to isn\'t
     assert.deepEqual([asked, result.code, result.edition, x.j41.jobs.size, x.files().length], [prices.map((p) => `${p} VRSCTEST`), 'DATA_READY', 2, 1, 1], result.message);
     assert.match(text, /The dataset has changed just now\. Asking for its price again\./);
   }
+});
+
+test('another program orders the same for more while the person thinks: nobody is taken to an order that is dearer than what they said yes to', async (t) => {
+  const x = await createPurchaseScene(t);
+  let other = null;
+  const confirm = async () => {
+    await anew(x, { edition: 1, price: '0.002' });
+    other = (await x.buy(RED)).result;
+    await anew(x, { edition: 1 });
+    return true;
+  };
+  const { result, asked } = await x.buy(RED, { confirm });
+  assert.deepEqual([other.code, other.total], ['DATA_READY', '0.042'], other.message);
+  assert.deepEqual([result.ok, result.code, result.jobId, x.j41.jobs.size, x.broadcasts.length], [false, 'OPEN_ORDER_COSTS_MORE', other.jobId, 1, 0], `${result.message} ${asked}`);
+  assert.match(result.message, /^You have ordered this already, for 0\.04 VRSCTEST, and now it costs 0\.02 VRSCTEST\. To order it at the new price, /);
 });
 
 test('an answer that never came, or that says nothing: it says so, and the next run sends the same order again', async (t) => {

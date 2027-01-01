@@ -125,6 +125,83 @@ async function paidByNow(client, jobId) {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const isoOr = (time) => (Number.isNaN(Date.parse(time ?? '')) ? null : new Date(time).toISOString());
+const listOf = (v) => (Array.isArray(v) ? v : []);
+/**
+ * Payments that Junction41 can't place, as this job has them. `ambiguous`: one that fits more than one thing that its buyer owes, and counts for none until Junction41's
+ * part of one of them is there; `extra`: one more than is owed. `message`: Junction41's own sentence, and `until`: then it goes back. Both null where it says none.
+ * `needsFee`: Junction41's part isn't there for what it fits here.
+ */
+function unplacedOf(job) {
+  const hasFee = (leg) => listOf(job.paymentsSeen).some((p) => p?.leg === leg && p.side === 'fee') || (leg === `hire:${job.id}` && Boolean(job.payment?.platformFeeTxid));
+  return listOf(job?.paymentAmbiguities).filter((p) => HEX64.test(String(p?.txid).toLowerCase())).map((p) => ({
+    txid: p.txid.toLowerCase(), legs: listOf(p.legs), reason: p.reason === 'extra' ? 'extra' : 'ambiguous', message: typeof p.message === 'string' && p.message ? p.message : null, until: isoOr(p.until),
+    needsFee: !listOf(p.legs).some(hasFee),
+  }));
+}
+/** Is this one of paymentsSeen one that fits something else as well? Then it doesn't count by itself. */
+const isUnplaced = (job, seen) => seen.side !== 'fee' && unplacedOf(job).some((p) => p.reason === 'ambiguous' && p.txid === String(seen.txid).toLowerCase() && p.legs.includes(seen.leg));
+/** The same for a program. */
+const unplacedShown = (list) => list.map(({ txid, reason, message, until }) => ({ txid, reason, message, until }));
+/**
+ * What its buyer reads of an ambiguous one. `what` it is for, if it is for this. No command: each of ours pays both parts at once, and reports a transaction that paid both.
+ */
+function unplacedWords({ txid, message, until, needsFee }, what, now = '') {
+  return [message ? untrusted(message, 600) : `Your payment ${txid} fits more than one of your orders, so it counts for none yet.`, now,
+    needsFee && `Don't pay the seller again. If it is for ${what}, pay Junction41's part of that on the website, and it counts.`,
+    until && `If that isn't settled by ${until.slice(0, 16).replace('T', ' ')} UTC, it goes back to you.`].filter(Boolean).join(' ');
+}
+
+/**
+ * A payment that Junction41 has seen on the chain for one part of a hire and that isn't on record yet: one from a phone or the website waits there for its block, and
+ * counts then. `leg` as Junction41 names the part: hire:, ext: or react: with its id. `legs`: what is to be paid now. {txid, side}, the seller's first, or null.
+ * With `unplaced` it may be the seller's part of this one, or of another: Junction41 names such a one among the seen ones too.
+ */
+function paymentSeen(job, leg, { agent = true, fee = true } = {}) {
+  const unplaced = agent && unplacedOf(job).find((p) => p.reason === 'ambiguous' && p.legs.includes(leg));
+  const seen = listOf(job?.paymentsSeen).filter((p) => p?.leg === leg && HEX64.test(String(p.txid).toLowerCase()) && !isUnplaced(job, p));
+  return seen.find((p) => agent && p.side !== 'fee') ?? (unplaced ? { txid: unplaced.txid, side: 'labour', unplaced } : null) ?? seen.find((p) => fee && p.side === 'fee') ?? null;
+}
+
+const PAID_FOR = { hire: 'hire', ext: 'more', react: 'going_on' };
+/**
+ * The payments of a hire that don't count yet, for its buyer: seen by Junction41, or on record and not deep enough. A list of { txid, of, parts, confirmations,
+ * required }: `of` is the hire, `more` time or work, a `rework` or `going_on` after a pause, `parts` whose part it pays, and the two numbers are null where Junction41 doesn't say them.
+ */
+function paymentsWaiting(job) {
+  const { payment } = job;
+  const all = new Map();
+  const add = (txid, of, part, more) => {
+    const id = String(txid).toLowerCase();
+    if (!HEX64.test(id) || !of) return;
+    const key = `${id} ${of}`;
+    if (!all.has(key)) all.set(key, { txid: id, of, parts: [], ...more });
+    const is = all.get(key);
+    if (!is.parts.includes(part)) is.parts.push(part);
+  };
+  const numberOr = (n) => (Number.isInteger(n) && n >= 0 ? n : null);
+  for (const p of listOf(job.paymentsSeen)) {
+    const [kind, id] = String(p?.leg).split(':');
+    if (p && !isUnplaced(job, p)) add(p.txid, kind === 'ext' && job.reworkInvoice?.extensionId === id ? 'rework' : PAID_FOR[kind], p.side === 'fee' ? 'fee' : 'seller', { confirmations: numberOr(p.confirmations), required: numberOr(p.required) });
+  }
+  const none = { confirmations: null, required: null };
+  const { txid, platformFeeTxid: fee } = payment ?? {};
+  if (job.status === 'accepted' && txid && fee && !jobAlreadyPaid(job)) { // whether the seller's part is deep enough isn't said by itself
+    if (txid === fee || payment.platformFeeVerified) add(txid, 'hire', 'seller', none);
+    if (!payment.platformFeeVerified) add(fee, 'hire', 'fee', none);
+  }
+  return [...all.values()];
+}
+
+/** What payJobOnce asks right before the money goes, for the hire itself. Junction41 is read once for both. */
+function lastLook(client, jobId) {
+  let job = null;
+  return {
+    askPlatform: () => paidByNow({ getJob: async (id) => { job = await client.getJob(id); return job; } }, jobId),
+    seenNow: () => paymentSeen(job, `hire:${job?.id}`),
+  };
+}
+
 /**
  * Review I1: what a wallet send left behind. A send that returned went out (its txid may be missing). The SDK marks a
  * throw whose broadcast outcome is unknown (broadcastAmbiguous, with the txid when it has one); any other throw came
@@ -148,4 +225,4 @@ function dualPayTxids(outputs, txid) {
   return { agentTxid: id, feeTxid: undefined };
 }
 
-module.exports = { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, waitsForPay, payUntil, declinedLine, feeAlreadyPaid, paidByNow, dualPayTxids, sendOutcome };
+module.exports = { isoOr, PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, jobAlreadyPaid, whyNotPayable, waitsForPay, payUntil, declinedLine, feeAlreadyPaid, paidByNow, paymentSeen, paymentsWaiting, unplacedOf, unplacedShown, unplacedWords, lastLook, dualPayTxids, sendOutcome };

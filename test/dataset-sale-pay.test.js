@@ -260,7 +260,7 @@ test('who is paid is the seller by the Verus node that this computer asks, whate
     identities.add(agent, { ...over, primaryaddresses: [agent.address, ...primaryaddresses] });
     payment.address = what === 'its i-address' ? agent.iAddress : primaryaddresses[0] ?? agent.address;
     const gates = [];
-    const { result } = await pay(world, id, { gate: (g) => { gates.push(...g.expectedRecipients); return { allowed: true }; } });
+    const { result } = await pay(world, id, { gate: (g) => { if (!g.isOnlyAsked) gates.push(...g.expectedRecipients); return { allowed: true }; } });
     if (!isFine) {
       // With two signatures needed, one key's signature isn't the seller's either.
       assert.deepEqual([result.ok, gates], [false, []], what);
@@ -312,14 +312,22 @@ test('data in a currency that this program doesn\'t pay in: nothing is paid', as
 test('the spend limits are asked before a payment leaves, for the seller\'s own addresses', async (t) => {
   const { world, id } = await ordered(t);
   const gates = [];
-  const no = await pay(world, id, { gate: (g) => { gates.push(g); return { allowed: false, reason: 'Over the limit for today.' }; } });
+  let brought = 0;
+  const bring = async () => { brought += 1; };
+  const no = await pay(world, id, { bring, gate: (g) => { gates.push(g); return { allowed: false, reason: 'Over the limit for today.' }; } });
   assert.deepEqual([no.result.ok, no.result.code, no.result.message, no.result.step], [false, 'SPEND_DENIED', 'Over the limit for today. Nothing was paid.', 'sealed']);
   nothingSent(world);
   const { address, iAddress } = world.agent;
-  assert.deepEqual(gates, [{ jobId: id, toAddress: address, amount: 0.013, jobPrice: 0.013, kind: 'payment', expectedRecipients: gates[0].expectedRecipients }]);
+  const asked = { jobId: id, toAddress: address, amount: 0.013, jobPrice: 0.013, kind: 'payment', expectedRecipients: gates[0].expectedRecipients };
+  assert.deepEqual([gates, brought], [[{ ...asked, isOnlyAsked: true }], 0], 'before any money is brought over for it');
   assert.deepEqual([...gates[0].expectedRecipients].sort(), [address, iAddress].sort());
-  const yes = await pay(world, id, { gate: () => ({ allowed: true }) });
-  assert.deepEqual([yes.result.code, yes.recorded], ['PAID', [{ txid: paidOnce(world), amount: 0.013 }]]);
+  // Something else was paid in between: they are asked once more right before it goes, and that one takes the place.
+  const late = await pay(world, id, { bring, gate: (g) => ({ allowed: Boolean(g.isOnlyAsked), retryable: true, reason: 'Over the limit for this hour.' }) });
+  assert.deepEqual([late.result.code, late.result.retryable, brought], ['SPEND_DENIED', true, 1], late.result.message);
+  nothingSent(world);
+  gates.length = 0;
+  const yes = await pay(world, id, { gate: (g) => { gates.push(g); return { allowed: true }; } });
+  assert.deepEqual([yes.result.code, yes.recorded, gates], ['PAID', [{ txid: paidOnce(world), amount: 0.013 }], [{ ...asked, isOnlyAsked: true }, asked]]);
 });
 
 // ── how the order stands ────────────────────────────────────────────────────
@@ -483,6 +491,25 @@ test('this computer can\'t open the data any more: nothing is paid', async (t) =
   }
   fs.writeFileSync(seed, right);
   assert.equal((await pay(world, id)).result.code, 'PAID');
+});
+
+test('what stands in the way of a payment is found before the person is asked, and looked at once more after their yes', async (t) => {
+  const cases = {
+    'not what was ordered': [{ by: newIdentity('other') }, () => {}, 'PAY_MANIFEST_WRONG'],
+    'another sum': [{}, ({ world }) => { world.j41.invoiced = (i) => { i.agentPayment.amount = 0.0131; }; }, 'PAY_INVOICE_DIFFERS'],
+    'another key': [{}, ({ world }) => fs.rmSync(path.join(world.buyerDir, 'seal-seed.json')), 'SEAL_SEED_MISSING'],
+  };
+  for (const [what, [how, change, code]] of Object.entries(cases)) {
+    const order = await ordered(t, how);
+    change(order);
+    const { result, asked } = await pay(order.world, order.id);
+    assert.deepEqual([result.code, asked], [code, []], `${what}: ${result.message}`);
+    nothingSent(order.world);
+  }
+  const { world, id } = await ordered(t);
+  const { result } = await pay(world, id, { confirm: async () => { world.j41.invoiced = (i) => { i.agentPayment.amount = 0.0131; }; return true; } });
+  assert.deepEqual([result.code, result.step], ['PAY_INVOICE_DIFFERS', 'sealed'], 'changed while they were asked');
+  nothingSent(world);
 });
 
 test('a purchase that isn\'t on this computer: nothing is paid, and it says where to pay', async (t) => {
@@ -821,7 +848,7 @@ test('a payment that can never go through any more: a new one only with --pay-ag
   assert.match(spent.result.message, /Nothing was sent now\. Most likely the first payment went through\..*--risk-paying-twice/s);
   network.coins.push(...coins);
   const gates = [];
-  const { result, asked } = await pay(world, id, { payAgain: true, gate: (g) => { gates.push(g.jobPrice); return { allowed: true }; } });
+  const { result, asked } = await pay(world, id, { payAgain: true, gate: (g) => { if (!g.isOnlyAsked) gates.push(g.jobPrice); return { allowed: true }; } });
   assert.deepEqual([result.code, asked.length, paymentsOf(world).length, gates], ['PAID', 1, 2, [0.026]], result.message);
   assert.notEqual(result.txid, txid);
   const [first, second] = [0, -1].map((n) => coinsOf(network.broadcasts.at(n)));

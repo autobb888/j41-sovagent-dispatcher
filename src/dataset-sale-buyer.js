@@ -49,6 +49,7 @@ const { ownChain } = require('./seller-address');
 const { readOrder: readAnyOrder } = require('./signed-order');
 const { hashes } = require('./sovdata-hashes');
 const { readBefore, whyOtherTerms } = require('./terms-shown');
+const { readersLine } = require('./who-can-read');
 
 /** How long it asks a seller who is counting or busy, and how long it waits where Junction41 doesn't say. */
 const PRICE_WAIT_MS = 10 * 60_000;
@@ -196,10 +197,14 @@ async function askPrice(o) {
   return { record, bought: terms, sale: { terms, record: sale.record }, price: { price: terms.price, amount, fee, currency, rows, bytes, editionSha256: terms.editionSha256 }, notes: o.notes };
 }
 
-/** The price of now, for somebody who orders nothing yet, and `facts`: the listing that the order would name. Throws at once where there is none, or where nothing can be ordered. */
+/**
+ * The price of now, for somebody who orders nothing yet, with `facts`, the listing that the order would name, and `sovguard`: whose each side has (buyer-order.js). Throws at once
+ * where there is none, or where nothing can be ordered.
+ */
 async function priceNow(o) {
   const offer = await askPrice({ ...o, isOnce: true, say: () => {}, notes: [] });
-  return { ...offer.price, facts: (await planOf(o, offer)).facts };
+  const { facts, plan } = await planOf(o, offer);
+  return { ...offer.price, facts, sovguard: plan.sovguard };
 }
 
 /**
@@ -237,6 +242,8 @@ function costOf({ terms, price }) {
 const askedOf = ({ record: { seller, datasetId }, question, purchase }) => toHex(hashes.sha256(Buffer.from(canonicalJson({ seller, dataset: datasetId, question, ...(purchase && { purchase }) }))));
 /** The same without whose purchase it is: two of them ask the same. */
 const sameOf = ({ record, question }) => askedOf({ record, question });
+/** That of a purchase's file. One from before has none, and the terms of its order say what was asked. */
+const sameIn = ({ same, record, terms }) => same ?? (record && terms && sameOf({ record, question: Object.fromEntries(['buy', 'where', 'q', 'sort', 'limit'].filter((key) => terms[key] !== undefined).map((key) => [key, terms[key]])) }));
 /** The purchases that haven't ended. */
 const byNewest = (states) => states.filter((s) => s && !s.over).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (b.sale ?? 0) - (a.sale ?? 0));
 const newest = (o) => byNewest(readPurchases(o.agentDir)).find((s) => s.asked === o.asked);
@@ -375,7 +382,7 @@ async function findOrder(o) {
 /** Another purchase from here that asks the same and isn't paid. Junction41 can't see that two orders are for the same thing, so nobody else would say it. */
 async function openBeside(o) {
   for (const s of byNewest(readPurchases(o.agentDir))) {
-    if (s.same !== sameOf(o) || s.asked === o.asked || !['hired', 'sealed'].includes(s.step)) continue;
+    if (s.asked === o.asked || !['hired', 'sealed'].includes(s.step) || sameIn(s) !== sameOf(o)) continue;
     const job = await jobById({ client: o.client }, s.jobId).catch((e) => { if (e.statusCode === 404) return null; throw e; });
     if (job && OPEN.includes(checkJob(job).sale.stage) && !job.payment?.txid) return s;
   }
@@ -454,6 +461,7 @@ function checkDamaged(o) {
 /** Shows the price, asks whether to order, and orders. One that changes in between is shown and asked about again, once. */
 async function order(o) {
   checkDamaged(o);
+  await o.canPay?.(null); // before the seller counts rows for it
   let offer = null;
   for (let hasChanged = false; ; hasChanged = true) {
     try {
@@ -477,6 +485,7 @@ async function order(o) {
       }
       offer = next;
       await o.canPay?.(offer.price);
+      o.say(`  ${readersLine({ kind: nameOf(offer.record), isSealed: true, sovguard: offer.plan.sovguard })}`);
       for (const line of wordsFor(offer)) o.say(`  ${line}`);
       for (const line of offer.before.lines) o.say(line);
       if (o.confirm) {
@@ -615,7 +624,8 @@ function factsOf(state) {
  * @param {string} [o.terms] - the fingerprint of the listing's terms that the buyer named: on other ones nothing is ordered
  * @param {(line: string) => void} o.say
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there
- * @param {((price: object) => Promise<void>)|null} [o.canPay] - where it is paid right after: ends the run where that can't be done now, before anybody is asked and before it is ordered
+ * @param {((price: object|null) => Promise<void>)|null} [o.canPay] - where it is paid right after: ends the run where that can't be done now, before anybody is asked and before it is ordered.
+ *   Asked with null before the price is, and once more with it
  * @param {string} [o.purchase] - the number of a purchase of the local door
  * @param {boolean} [o.isOnce] - waits for nobody: where the seller hasn't answered yet, it ends with ORDER_WAITS
  * @param {boolean} [o.isOnlyFound] - orders nothing: only an order that may have gone out is looked for
@@ -638,6 +648,7 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
         checkMost(o, costOf(found.state));
       }
       o.say(`  You have ordered this already (${minute(at)}). It goes on from there.`);
+      o.say(`  ${readersLine({ kind: nameOf(record), isSealed: isSealedPurchase(found.state) })}`);
       for (const line of wordsFor({ record, bought: terms, price: costOf(found.state), notes: [] })) o.say(`  ${line}`);
     } else if (o.isOnlyFound) return { ok: false, code: 'NOT_ORDERED', message: 'Nothing was ordered.', ...factsOf(null) };
     else found = await order(o);

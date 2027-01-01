@@ -16,7 +16,7 @@ const { createAnnouncer, SEALED_HIRES_ANNOUNCED } = require('./announce');
 const { buyerFor } = require('./buyer');
 const { paidForFailed } = require('./disputes');
 const { codeOf, SENTENCES } = require('./errors');
-const { TAKEN, createKindsThere } = require('./kinds');
+const { TAKEN, createKindsThere, kindOfJob } = require('./kinds');
 const { createSealedHires } = require('./index');
 const { createLoop } = require('./loop');
 const { markFor, noteAnnounced } = require('./mark');
@@ -24,7 +24,7 @@ const { createOrdersBook } = require('./orders-book');
 const { createPublished } = require('./published');
 const { createSeller } = require('./seller');
 const { sealedHistory } = require('./history');
-const { readBy, standsAt } = require('./show');
+const { readBy, standsAt, whyOver } = require('./show');
 const { createSovguard, listingFor } = require('./sovguard');
 const otherSide = require('./other-side');
 const { createSaid } = require('./sovguard-said');
@@ -199,11 +199,12 @@ function createSealedService({
     return at ? { at, ends, until: reviewUntil(job), isGuest: Boolean(guestIn(agentDir(p.agentInfo.id))) } : null;
   }
   function shown(p, { job, line, guard, isRunning, ...is }) {
-    const sovguard = line && { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: p.sovguard.kindFor({ role: 'seller', line, guard }) };
+    const sovguard = line && p.sovguard.readsIn({ role: 'seller', line, guard, kind: kindOfJob(job) });
     const timeOf = (s) => (s ? new Date(s * 1000).toISOString() : null);
+    const why = is.stage === 'over' ? whyOver(job) : null;
     return {
-      ...is, sealed: true, buyer: job.buyerVerusId ?? null, status: job.status ?? null, paid: jobPaymentReady(job), amount: job.amount ?? null, currency: job.currency ?? null,
-      orderedAt: timeOf(line?.ts), deadline: timeOf(line?.deadline), sovguard, stands: standsAt(is), readBy: readBy(sovguard), gone: goneOf(p, is.ref, job),
+      ...is, why, sealed: true, buyer: job.buyerVerusId ?? null, status: job.status ?? null, paid: jobPaymentReady(job), amount: job.amount ?? null, currency: job.currency ?? null,
+      orderedAt: timeOf(line?.ts), deadline: timeOf(line?.deadline), sovguard, stands: standsAt({ ...is, why }), readBy: readBy(sovguard), gone: goneOf(p, is.ref, job),
     };
   }
 
@@ -252,14 +253,15 @@ function createSealedService({
       return Boolean(p && jobId && p.known.has(jobId));
     },
 
-    /** The sealed ones in a list of jobs. Doesn't wait for them: one may have a hundred megabytes to send. */
-    poll(agentInfo, jobs) {
+    /** The sealed ones in a list of jobs. Doesn't wait for them: one may have a hundred megabytes to send. `isAll`: it is the list of all that is open. */
+    poll(agentInfo, jobs, { isAll = false } = {}) {
       const p = of(agentInfo);
       if (!p || isStopped) return;
       const mine = jobs.filter(isSealed);
       p.seller.forgetOver();
       follow(p, mine);
       for (const job of [...mine, ...p.seller.lastSteps()]) look(p, job);
+      if (isAll) for (const job of p.seller.missing(new Set(mine.map(({ id }) => id)))) look(p, job, { isForced: true });
       if (mine.length) loop.heard(p.sealed, mine).catch((e) => log(`[Sealed hire] ${agentInfo.id} ${codeOf(e)}`));
     },
 

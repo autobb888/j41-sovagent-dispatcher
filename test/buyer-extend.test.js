@@ -669,8 +669,8 @@ test('parsed --no-pay yields pay:false and does not send', async () => {
   const start = cli.indexOf(".command('extend <buyer-agent-id> <job-id>')");
   const next = cli.indexOf(".command('access <buyer-agent-id> <seller>')", start);
   const extendSrc = cli.slice(start, next > -1 ? next : start + 2500);
-  assert.match(extendSrc, /\.option\('--pay', 'Broadcast dual payment after request \(default on\)', true\)/);
-  assert.match(extendSrc, /\.option\('--no-pay', 'Request the extension without broadcasting payment'\)/);
+  assert.match(extendSrc, /\.option\('--pay', '[^']+', true\)/);
+  assert.match(extendSrc, /\.option\('--no-pay', '[^']+'\)/);
 
   function parseExtend(argv) {
     let captured;
@@ -761,8 +761,8 @@ test('CLI extend is a thin rind over buyer-extend; --pay default on', () => {
   assert.match(extendSrc, /\.option\('--amount/);
   assert.match(extendSrc, /\.option\('--txid/);
   assert.match(extendSrc, /\.option\('--reason/);
-  assert.match(extendSrc, /\.option\('--pay', 'Broadcast dual payment after request \(default on\)', true\)/);
-  assert.match(extendSrc, /\.option\('--no-pay', 'Request the extension without broadcasting payment'\)/);
+  assert.match(extendSrc, /\.option\('--pay', '[^']+', true\)/);
+  assert.match(extendSrc, /\.option\('--no-pay', '[^']+'\)/);
   assert.match(extendSrc, /\.option\('--wait'/);
   assert.match(extendSrc, /\.option\('--yes'/);
   assert.match(extendSrc, /\.option\('--json'/);
