@@ -36,6 +36,20 @@ below which parent a new name stands, and the program shows the name whole befor
 - **`keys move` reads what is sold from the VerusID.** Where this computer or Junction41 says something else it stops, and goes on with your word (`--kind data`). One whose move wrote a wrong kind gets the right one back with the same command, as
   long as all that it offers is of that kind.
 
+**Data and skills are sealed**
+
+- **Junction41 doesn't get what is asked, ordered or bought.** The question what some rows cost, the order, the list of what came and the messages go through it encrypted, as with work. It sees what was paid and how large the delivery is, and from
+  that what somebody bought can often be narrowed down, a whole dataset or a skill nearly always. Before you agree you read exactly that, and in `privacy` too.
+- **As a seller you change nothing.** A running dispatcher writes the mark for sealed orders on the VerusID once, for the usual fee of a transaction, answers the questions, and holds each order against its own copy of the data before it takes it.
+  An order that doesn't fit is declined with the reason, and a complaint with proof is answered with a second delivery or a refund, as your listing says. `start` and `doctor` say for each seller of data whether somebody can order now, and if
+  not why, and what to do: the key or the mark isn't there yet, Junction41 doesn't reach your computer, or it hasn't read the list of what you sell.
+- **As a buyer you use the same commands.** What the seller signed for is checked against your order before anything is paid, and a second delivery is checked again. The key of an order lies in its own folder in `agents/<id>/sealed-hires/`: keep the
+  whole folder `~/.j41/dispatcher` in your backups. `seal-seed.json` is only for what you ordered before. An order that the seller has ready can't be taken back: don't pay for it, and it ends by itself, with the time that `cancel` says.
+- **`dispute --send-key` sends the proof along,** so that Junction41 can check what came: your order, the list that the seller signed, and the key of this one purchase. The reason itself goes to the seller, sealed. A second
+  dispute about the same order needs the proof.
+- **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
+  name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
+
 **Disputes and refunds**
 
 - **A dispute that only you can answer is said,** at each start and once a day, with the time that it ends, and as `dispute.needs_answer` on the feed: that is one whose hire promises no share after a breakdown. `refunds list` shows it, and its
@@ -72,12 +86,16 @@ below which parent a new name stands, and the program shows the name whole befor
 - `--idle-timeout`, `--pause-ttl` and `--reactivation-fee` do nothing, as before, and are no longer in the README.
 - With a Junction41 that doesn't know these things all goes on as before: a name stands below `agentplatform@`, and `account show` and `account page` say that it doesn't show the pages of accounts yet. What you write stands on your VerusID all the same.
 - New codes: `COINS_WAIT_FOR_BLOCK`, `NODE_WRITE_WAITS` and `CHANGED_MEANWHILE` (nothing was written or sent, the same command later), `PAY_NO_OUTPUTS` and `STATUS_UNREADABLE`. For `pause`: `PAUSE_NOT_OFFERED`, `PAUSE_LIMIT` and `PAUSE_COMPUTER`.
+- For data and skills: `sealed: true` in what `hire`, `pay`, `data-open` and `data-purchases` answer, and in a purchase of the local door, with its `readers`. New codes: `SELLER_PROGRAM_TOO_OLD`, `HIRE_KIND_NOT_YET`, `SELLER_KEY_CHANGED`,
+  `SALE_PROOF_NEEDED`, `SALE_KEY_OTHER`, `DATASET_OLD_FORM`, and `SALE_NOT_LISTED`, `SALE_NOT_SOLD_SO`, `SALE_FREE` and `SALE_TOO_LARGE` for what can't be bought. `sale` is gone from the answers for new orders.
+- `FORM_OVER`: an order of a kind that this version can't make sealed yet. Nothing was ordered.
 - `refund.pending_approval` has `refundPercent` where a share of a hire goes back. It is null where you still have to say how much goes back, and `amount` is the whole price then.
 
 **Before you go back to 3.1**
 
 - **Refunds without a share:** 3.1 takes one for the whole price, and `refunds approve --all` sends all of it. Answer those first: `refunds list` shows them.
 - **Names below the five new parents:** 3.1 doesn't know them. Junction41 answers it 409 `KEY_NAMES_TOO_NEW` for these, so it takes no hire for them and writes nothing until you have this version again.
+- **Sealed orders for data and skills:** 3.1 can't open them, as a buyer or as a seller. Let the open ones come to their end first.
 - **One key in two folders,** as `--also` makes them: 3.1 keeps the note of a payment for each folder by itself and counts the same coins twice in `wallet`. Pay from one of the folders only.
 
 ## 3.1.1 (31 December 2026)

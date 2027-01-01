@@ -72,11 +72,11 @@ More time, a budget, the answer to a dispute and the yes to a rework are signed 
 
 ### Hiring a dataset
 
-Since `2.42.0` each row of `listings --json` has `takesSealedHires`: `true`, `false`, or `null` where Junction41 doesn't say. Work is only hired sealed, so one with `false` can't be hired now. It is a hint: `hire` asks the chain, and says who can read the hire before it orders.
+Since `2.42.0` each row of `listings --json` has `takesSealedHires`: `true`, `false`, or `null` where Junction41 doesn't say. Work is only hired sealed, so one with `false` can't be hired now. The same goes for data and skills. It is a hint: `hire` asks the chain, and says who can read the hire before it orders.
 
 It also has `acceptedCurrencies`, every price of the listing: `[{ currency, price }]`, or `null`. `price` and `currency` are the first of them. `hire` holds `--amount` to the one in `--currency` (the coin of the chain if you don't name one), and orders nothing if there is none, or no single one (`CURRENCY_NOT_ACCEPTED`).
 
-`listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, `price` per row and `wholePrice` for all of it, each `null` if there is none, and their `currency`. `editionDate` is the day of its edition, and `--since <YYYY-MM-DD>` leaves out older ones (`LISTINGS_SINCE`: that is no day, or `--kind` isn't data). A seller with any dataset other than the legacy `default` needs `--dataset` (`DATASET_REQUIRED`).
+`listings --kind data --json` has one row per dataset for sale, with `datasetId`, `fields`, `price` per row and `wholePrice` for all of it, each `null` if there is none, and their `currency`. `editionDate` is the day of its edition, and `--since <YYYY-MM-DD>` leaves out older ones (`LISTINGS_SINCE`: that is no day, or `--kind` isn't data). `hire` needs `--dataset` (`DATASET_REQUIRED`).
 
 ```text
 j41-dispatcher hire <buyer> <seller> --dataset <id> [--where field:op:value]... [--new-since <day>] [--q <text>] [--sort field:asc|desc] [--limit <n>] --yes --json
@@ -85,11 +85,13 @@ j41-dispatcher hire <buyer> <seller> --dataset <id> --whole --yes --json
 
 `--new-since <YYYY-MM-DD>` is the condition `observed_at:gte:` with the first second of that day (UTC), for a dataset that has the number field `observed_at`; for any other it is a `VALIDATION_ERROR`.
 
+**The question and the order are sealed:** Junction41 passes them on and doesn't get them, and `sealed` is `true` in the answer. It sees what is paid and how large the delivery is. An order from before every order was sealed goes on as it began, and has no `sealed`.
+
 It asks for the price, orders at that price, and waits until the data is stored. The seller has 24 hours for that. Then it ends with `DATA_READY`, and nothing is paid yet. With `--pay` it goes on, pays (see [Paying for data](#paying-for-data)), opens the data, and ends with `DATA_OPENED` and the `txid` (see [Opening data](#opening-data)). `--out` names the folder then. `--amount` is optional. With it, nothing is ordered at any other price (`AMOUNT_NOT_PRICE`, with the price as `amount`). One hire holds at most 100 MB, and one for rows at most 20,000 of them.
 
 **The same command again goes on with the same order.** It may be stopped at any time. If the order has ended meanwhile, it says how; run after that, the command makes a new one.
 
-`step` says how far it is: `priced`, `keyed`, `hired` or `sealed`, and then `paying` (a payment may have gone out), `paid` (Junction41 has it on record), `released` (the data can be opened) and `opened` (it is in your folder). At `priced`, and where `step` is `null`, nothing was ordered. An answer without `step` says only that this run ordered nothing: there may be an order from before. From `keyed` on there are also `seller`, `datasetId`, `edition`, `sale`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again. An outage or a full disk has it, with the error's own code (`HIRE_FAILED` if there is none), and `step` and `jobId` say whether there is an order, if they are there. From `paying` on it has `next` instead, also where `hire --pay` has paid and couldn't open the data, because the same `hire` could order a newer edition.
+`step` says how far it is: `keyed`, `hired` or `sealed`, and then `paying` (a payment may have gone out), `paid` (Junction41 has it on record), `released` (the data can be opened) and `opened` (it is in your folder). Where `step` is `null` (or `priced`, for one from before), nothing was ordered. An answer without `step` says only that this run ordered nothing: there may be an order from before. From `keyed` on there are also `seller`, `datasetId`, `edition`, `buy` (`rows` or `whole`), `rows`, `bytes`, `price`, `amount`, `fee`, `total` and `currency`, with the amounts as text, and from `hired` on `jobId` and `jobHash`. At `keyed`, whether the order arrived isn't known yet. `fee` and `total` are missing for an order from before that had another price. `next` is the command to go on with, `payBy` until when to pay. `retryable: true`: run the same command again. An outage or a full disk has it, with the error's own code (`HIRE_FAILED` if there is none), and `step` and `jobId` say whether there is an order, if they are there. From `paying` on it has `next` instead, also where `hire --pay` has paid and couldn't open the data, because the same `hire` could order a newer edition.
 
 | Code | When |
 |---|---|
@@ -102,13 +104,20 @@ It asks for the price, orders at that price, and waits until the data is stored.
 | `DATASET_PRICE_CHANGED` | the price or the fee rose between the question and the order; nothing was ordered |
 | `AMOUNT_NOT_PRICE`, `CURRENCY_NOT_ACCEPTED` | `--amount` or `--currency` isn't that of the price, or of the order that is open |
 | `OPEN_ORDER_COSTS_MORE` | an order for the same is open, at a higher price than the one of now |
-| `ORDERED_ELSEWHERE` | it was ordered with a key that this computer doesn't have: on a phone, on another computer, or with a `seal-seed.json` that is gone |
+| `NOT_SEALED`, `SELLER_PROGRAM_TOO_OLD` | the seller takes no sealed orders, or their program none for data yet; nothing was ordered |
+| `HIRE_KIND_NOT_YET` | Junction41 takes no sealed orders for data yet; nothing was ordered, and none is made that it can read |
+| `SALE_NOT_LISTED`, `SALE_NOT_SOLD_SO`, `SALE_FREE`, `SALE_TOO_LARGE` | it isn't sold now, not in this way, costs nothing, or is more than one hire holds |
+| `SELLER_KEY_CHANGED` | the seller has a new key since you asked; run the same command again |
+| `DATASET_OLD_FORM` | the `default` dataset of before can't be ordered any more; name one with `--dataset` |
+| `ORDERED_ELSEWHERE` | it was ordered with a key that this computer doesn't have: on a phone, on another computer, or, for an order from before, with a `seal-seed.json` that is gone |
 | `ORDER_UNKNOWN` | Junction41 doesn't know the order any more; the message names its file |
 | `PURCHASE_FILE_DAMAGED` | a file in `data-purchases` can't be read and may be of an order for the same data; nothing was ordered |
 | `SELLER_COUNTING`, `SELLER_BUSY` | the seller didn't name a price for ten minutes |
 | `ORDER_IN_PROGRESS` | another program is working on this order just now |
 | `ORDER_DIFFERS`, `PRICE_DIFFERS`, `HIRE_TEXT_DIFFERS`, `SELLER_DIFFERS` | what Junction41 answered doesn't fit what was asked; don't pay for it, and tell support |
-| `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one than the data was ordered with; put the right one back from a backup, and don't pay before that |
+| `HIRE_FOLDER_NONE`, `SALE_KEY_OTHER` | the folder of this order in `agents/<buyer>/sealed-hires/` is gone, or its key isn't the one that the data is for; put it back from a backup, and don't pay before that |
+| `KEYSTORE_KEY_GONE`, `KEYSTORE_LOCKED` | the key of this dispatcher's folder is gone, or it needs your passphrase |
+| `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | the same for an order from before: `seal-seed.json` is gone, damaged, or another one than the data was ordered with |
 
 Every other refusal has Junction41's own code and message. The filter's rules are on the SovData page of the Junction41 docs.
 
@@ -138,7 +147,7 @@ It checks what the seller stored, pays the seller and the fee in one transaction
 | `PAY_ORDERED_ELSEWHERE` | it was ordered with a phone or another computer; go on with it there |
 | `PURCHASE_FILE_DAMAGED` | the file of this order in `data-purchases` can't be read, or is gone although a payment was begun here; nothing was sent, and the message says what to do: don't pay in another way. With a `txid`, that payment was found and reported. If it wasn't found, the code is the one for that (`PAY_UNKNOWN`, `PAY_EXPIRED`) |
 | `PAY_ORDER_UNFINISHED` | `hire` was stopped before it knew that the order arrived; run that `hire` again |
-| `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | `seal-seed.json` is gone, damaged, or another one, so this computer couldn't open the data; nothing was paid |
+| `HIRE_FOLDER_NONE`, `SALE_KEY_OTHER`, `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | this computer couldn't open the data, as for `hire`; nothing was paid |
 | `PAY_SEPARATELY` | another command than `pay` or `hire` was asked to pay for data |
 
 What can become of a payment itself (`PAY_UNKNOWN`, `PAY_EXPIRED`, `PAY_NOT_REPORTED`, `TX_REJECTED`, `SPEND_DENIED`) is the same as for every other job.
@@ -171,19 +180,19 @@ j41-dispatcher data-purchases <buyer> --json
 | `OUT_NOT_EMPTY`, `OUT_NOT_A_FOLDER`, `OUT_NOT_USABLE`, `FILE_EXISTS` | name another folder with `--out`. `hire --pay --out` looks at the folder before it orders |
 | `FORMAT_NOT_POSSIBLE` | this data can't be saved like that |
 | `ORDERED_ELSEWHERE` | this computer has no file of the order; one from a phone opens on the website, with that phone |
-| `ORDER_UNFINISHED`, `ORDER_IN_PROGRESS`, `PURCHASE_FILE_DAMAGED`, `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | as for `hire` and `pay`. Without the right `seal-seed.json` the data is fetched all the same, and opens once that file is back |
+| `ORDER_UNFINISHED`, `ORDER_IN_PROGRESS`, `PURCHASE_FILE_DAMAGED`, `HIRE_FOLDER_NONE`, `SALE_KEY_OTHER`, `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | as for `hire` and `pay`. Without the right `seal-seed.json` the data of an order from before is fetched all the same, and opens once that file is back |
 
 `data-purchases` lists what this buyer ordered from this computer, and needs no `--yes`: `purchases`, each with `step`, `title`, `how` in words, `openBy`, `files`, `storedIn`, `wrong` (the reasons, if it wasn't what was ordered), `dispute` (how your dispute stood when Junction41 was last asked: `status`, in `by` until when the seller has to send the data again, and `refundPercent` once they answered that they pay back), `deliveryNumber: 2` if the data came again, `ended` (if it ended without data) and the command in `next`. `damaged` are files that can't be read.
 
-The legacy `default` dataset takes `--color`, `--kind`, `--taste`, `--q` and `--amount`, and ends with `HIRED`. `hire` asks the seller's door for the price first: `--amount` must be exactly that (`DATASET_PRICE` names it), and a question that matches no row is `DATASET_NO_ROWS`. The JSON adds `datasetId` and `termsHash`, the hash signed into the hire line.
+The legacy `default` dataset can't be ordered any more (`DATASET_OLD_FORM`). One that was ordered goes on to its end.
 
-`dispute <buyer> <job-id> --reason <text> [--send-key] --yes --json` ends with `DISPUTED`. For data that you ordered, `--send-key` gives Junction41 the key of this one order with it, so that it can check the data: it can read that order then and nothing else, and deletes the key after the check. The key can't be sent later, and is never printed. `isChecked` says whether the data is being checked; `saleCheck` why it isn't, although the key was sent. The result comes after a few minutes: ask with `data-open`.
+`dispute <buyer> <job-id> --reason <text> [--send-key] --yes --json` ends with `DISPUTED`. For data that you ordered, `--send-key` gives Junction41 your order, the list of what came and the key of this one purchase with it, so that it can check the data: it can read that order then and nothing else, and deletes the key after the check. That can't be sent later, and the key is never printed. The reason goes to the seller, sealed. `isChecked` says whether the data is being checked; `saleCheck` why it isn't, although the key was sent. The result comes after a few minutes: ask with `data-open`.
 
 A complaint about work that was paid and delivered stays open until the seller answers it, however long that takes. `dispute-withdraw` takes it back until they have. That job can't be disputed again then. Once the seller's time to answer is over it doesn't keep `buyer empty` from emptying the wallet. Money that they give back later comes to the same VerusID: run `buyer empty` again then.
 
 | Code | When |
 |---|---|
-| `SALE_KEY_NEEDED` | the data came a second time, and Junction41 takes a dispute about that only with `--send-key` |
+| `SALE_PROOF_NEEDED`, `SALE_KEY_NEEDED` (an order from before) | the data came a second time, and Junction41 takes a dispute about that only with `--send-key` |
 | `SALE_KEY_NOT_HERE` | this computer has no file of such an order |
 | `SEAL_SEED_MISSING`, `SEAL_SEED`, `SEAL_SEED_OTHER` | without the right `seal-seed.json` there is no key to send |
 | `SALE_KEY_DOES_NOT_FIT`, `SALE_KEY_NOT_EXPECTED` | Junction41 doesn't take this key for this job |
