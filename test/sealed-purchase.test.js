@@ -14,6 +14,7 @@ const { soldAs } = require('../src/sealed-hires/kinds');
 const { priceOf } = require('../src/sealed-hires/purchase');
 const { checkPackage } = require('../src/skills/get');
 const { packFolder } = require('../src/skills/package');
+const { readersLine } = require('../src/who-can-read');
 const { rowsTo } = require('./helpers/sealed-sale-scene');
 const { createPurchaseScene, RED, SELLER } = require('./helpers/sealed-purchase-scene');
 const { identityOf } = require('./helpers/sealed-seller-scene');
@@ -171,6 +172,7 @@ test('the same command again goes on with the same order, and two at once make o
   const again = await x.buy(RED);
   assert.equal(bought(again, x), a.result.jobId);
   assert.match(again.text, /You have ordered this already/);
+  assert.ok(again.text.includes(readersLine({ kind: 'data', isSealed: true })), again.text);
   assert.deepEqual([x.j41.jobs.size, again.asked], [1, []]);
 });
 

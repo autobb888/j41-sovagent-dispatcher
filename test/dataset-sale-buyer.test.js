@@ -16,6 +16,7 @@ const { mustOpen } = require('../src/sale-key');
 const { readHire, jobHashOf } = require('../src/dataset-sale-seller');
 const { hashes } = require('../src/sovdata-hashes');
 const { holdFile } = require('../src/file-lock');
+const { readersLine } = require('../src/who-can-read');
 const { newIdentity, FIELDS } = require('./helpers/sale-world');
 const { signedLogin } = require('./helpers/signed-login');
 const { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, buy, goOn, run } = require('./helpers/sale-buyer');
@@ -59,6 +60,7 @@ test('the same command goes on with its order, also when the dataset is another 
   const { result, asked, text } = await goOn(world, RED, { onNap: () => answer(job) });
   assert.deepEqual([result.code, result.sale, result.edition, result.total, result.sealed, asked, jobsOf(world).length], ['DATA_READY', 1, 1, '0.01365', undefined, [], 1]);
   assert.match(text, /You have ordered this already[^]*Title: T\n[^]*Edition: 1\n[^]*Where: color is "red"\n[^]*Total: 0\.01365/);
+  assert.ok(text.includes(readersLine({ kind: 'data', isSealed: false })), 'this one was ordered in the form that Junction41 can read');
   assert.doesNotMatch(text, /Note:/);
   assert.deepEqual([stateOf(world).step, stateOf(world).payBy], ['sealed', READY_BY]);
 });
