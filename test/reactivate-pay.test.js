@@ -16,6 +16,25 @@ const GO_ON = ['reactivate', 'agent-1', JOB];
 
 // ── the buyer goes on ──
 
+test('where a limit on payments stops it, it says until when it has to be paid, and what happens then', async (t) => {
+  const MINUTE = 60_000;
+  const refused = async (more) => {
+    const w = await paused(t, more);
+    const sends = Array.from({ length: 10 }, () => ({ timestamp: Date.now() - MINUTE, amount: 1 }));
+    fs.writeFileSync(path.join(w.home, '.j41', 'dispatcher', 'send-history.json'), JSON.stringify({ perJob: {}, global: sends }));
+    const { out } = await w.run(GO_ON);
+    assert.deepEqual([out.code, out.retryable, w.s.broadcasts, w.s.goneOn], ['SPEND_DENIED', true, [], []], JSON.stringify(out));
+    return out.message;
+  };
+  const since = (minutes) => ({ job: { pausedAt: new Date(Date.now() - minutes * MINUTE).toISOString() } });
+  const by = (minutes) => `${new Date(Date.now() + minutes * MINUTE).toISOString().slice(0, 16).replace('T', ' ')} UTC`; // of the 45 minutes that its terms give it
+  const [before, open, after] = [by(40), await refused(since(5)), by(40)];
+  assert.match(open, /^Hourly global limit \(10\)/);
+  assert.ok([before, after].some((time) => open.endsWith(` at most. Going on has to be paid by ${time}. After that the hire isn't paused any more, but in a dispute. Nothing was paid.`)), open);
+  assert.match(await refused(since(50)), / The time for its pause is over, so it can be in a dispute at any moment\. Nothing was paid\.$/);
+  assert.match(await refused({ terms: { ...TERMS, pauseMinutes: null }, ...since(5) }), / Going on has to be paid before the time for its pause is over\. After that the hire isn't paused any more, but in a dispute\. Nothing was paid\.$/);
+});
+
 test('going on that costs nothing is one word to Junction41, and no payment', async (t) => {
   for (const terms of [{ ...TERMS, pauseFee: 0 }, { ...TERMS, pauseFee: null }, null]) {
     const { s, run } = await paused(t, { terms, invoice: null });

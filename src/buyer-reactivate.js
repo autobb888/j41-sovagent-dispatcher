@@ -18,6 +18,14 @@ const codeOf = (e) => (typeof e?.code === 'string' ? e.code : 'REACTIVATE_FAILED
 /** The parts of an invoice that Junction41 has no payment for. */
 const openIn = ({ legsRecorded: { agent, fee } = {} }) => ({ agent: !agent, fee: !fee });
 
+const minute = (time) => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+/** Until when going on has to be paid, and what happens then. Junction41 ends a pause whose time is over by itself. `minutes`: how long it may last, as pauseOfHire has it. */
+function byWhen(job, { minutes }, now = Date.now()) {
+  const end = minutes === null ? NaN : Date.parse(job.pausedAt ?? '') + minutes * 60_000;
+  if (end <= now) return 'The time for its pause is over, so it can be in a dispute at any moment.';
+  return `Going on has to be paid ${Number.isNaN(end) ? 'before the time for its pause is over' : `by ${minute(end)}`}. After that the hire isn't paused any more, but in a dispute.`;
+}
+
 /** Why this sum isn't paid, or null. `pause`: pauseOfHire; `most`: what the person gave with --amount; `mayAsk`: somebody is there who sees the sum first. */
 function whyNotThisFee({ pause, most, amount, mayAsk }) {
   if (most !== undefined && !(Number(most) > 0)) return fail('BAD_AMOUNT', '--amount is a number of coins. Nothing was paid.');
@@ -166,7 +174,7 @@ async function runBuyerReactivate({
     let by = 'typed';
     if (autonomous) { // the last thing before the payment: a yes takes one of the hour's places
       const g = await gateRework({ client, job, amount: plan.total, gate: gateExternalSend, attempts: attemptsOf(notesDir, id), payee });
-      if (!g.ok) return refuse(g, id);
+      if (!g.ok) return refuse({ ...g, message: `${String(g.message).replace(/\.?$/, '.')} ${byWhen(job, pause)} Nothing was paid.` }, id);
       by = 'gate';
     }
     const takeBack = permitFor(agent, { by, purpose: 'hire', outputs: plan.outputs });
