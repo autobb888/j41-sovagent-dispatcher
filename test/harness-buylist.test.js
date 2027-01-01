@@ -281,10 +281,10 @@ test('readable is gone: a file of before works, its rule holds, and one sentence
   const ask = { kind: 'agent', seller: 'any', listingId: 'x', mode: 'once', budget: '2', firstPayment: '1' };
   assert.equal(matchRule(createBuyLists({ dir }).get('h1'), ask).decision, 'allow');
   await runBuylistCommand('show', ['h1'], {}, io, { dir });
-  assert.match(said.join('\n'), /1\. r_old {2}allow agent [^\n]* day≤9\n {3}"readable" in rule r_old does nothing any more: a sovagent's work is only bought sealed, so that Junction41 can't read it\. The rule holds without it\.$/);
+  assert.match(said.join('\n'), /1\. r_old {2}allow agent [^\n]* day≤9\n {3}"readable" in rule r_old does nothing any more: everything is bought sealed now, and there is no other way\. The rule holds without it\.$/);
 
   const o = { kind: 'agent', modes: 'once', maxTotal: '5', dailyCap: '9' };
-  await assert.rejects(runBuylistCommand('add', ['h1'], { ...o, readable: true }, io, { dir }), /--readable isn't there any more: a sovagent's work is only bought sealed[^\n]* No rule was added\./);
+  await assert.rejects(runBuylistCommand('add', ['h1'], { ...o, readable: true }, io, { dir }), /--readable isn't there any more: everything is bought sealed now[^\n]* No rule was added\./);
   assert.equal(createBuyLists({ dir }).get('h1').length, 1);
   await runBuylistCommand('add', ['h1'], o, io, { dir });
   assert.deepEqual([createBuyLists({ dir }).get('h1').length, matchRule(createBuyLists({ dir }).get('h1'), ask).decision], [2, 'allow']);
