@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { refundOwed } = require('../src/sealed-hires/disputes');
 const { createSaleScene, RED, rowsTo } = require('./helpers/sealed-sale-scene');
+const { noAwardAndNoHelpers } = require('./helpers/no-award');
 
 const RED_ROWS = rowsTo(40).split('\n').filter((l) => l.includes('"red"')).map((l) => `${l}\n`).join('');
 /** What Junction41 says of the sale of this order. */
@@ -54,6 +55,12 @@ test('an order that can\'t be is declined with its reason, and nothing of it is 
     assert.deepEqual([job.stored, job.accept, job.entries.filter((e) => e.frame).length], [{}, null, 0], why);
     if (field) assert.match(s.lines.at(-1), new RegExp(`declined \\(${reason}, ${field}\\)`), why);
   }
+  assert.deepEqual(s.j41.hits.filter((h) => h.path.endsWith('/seal') || h.path.includes('/sealed/')), []);
+});
+
+test('an order for data is no award of a bounty and has no helpers: it is declined as no order, and nothing of it is made ready', async (t) => {
+  const { s, orders } = await noAwardAndNoHelpers(t, createSaleScene);
+  assert.deepEqual(orders.map(({ job }) => [job.sale.stage, job.sale.declineReason, job.stored]), [['declined', 'terms_invalid', {}], ['declined', 'terms_invalid', {}]]);
   assert.deepEqual(s.j41.hits.filter((h) => h.path.endsWith('/seal') || h.path.includes('/sealed/')), []);
 });
 

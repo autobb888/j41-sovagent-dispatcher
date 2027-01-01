@@ -14,6 +14,7 @@ process.env.J41_ALLOW_LOCAL_UPSTREAM = '1';
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createModelScene, LISTING, ONE } = require('./helpers/sealed-model-scene');
+const { noAwardAndNoHelpers } = require('./helpers/no-award');
 
 const COIN = 1e8;
 const other = 'iOtherOtherOtherOtherOtherOtherOt1';
@@ -152,6 +153,11 @@ test('while a payment is late nobody calls it, and once it is in a block it goes
   hired.job.watchState = 'mined';
   await s.look(hired);
   assert.equal((await s.call(hired)).status, 200);
+});
+
+test('an order for a model is no award of a bounty and has no helpers: it is declined as no order', async (t) => {
+  const { orders } = await noAwardAndNoHelpers(t, createModelScene);
+  assert.deepEqual(orders.map(({ job }) => job.declined.reason), ['terms_invalid', 'terms_invalid']);
 });
 
 test('an order below the price is declined. One for a listing without prices, or for a model that nobody can reach, waits, and its seller reads why', async (t) => {

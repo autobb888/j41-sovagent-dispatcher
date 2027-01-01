@@ -13,6 +13,7 @@ process.env.NODE_ENV = 'test';
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createComputerScene, KEYS } = require('./helpers/sealed-computer-scene');
+const { noAwardAndNoHelpers } = require('./helpers/no-award');
 
 const HOUR = 3600_000;
 const near = (ms, wanted) => assert.ok(Math.abs(ms - wanted) < 60_000, `${ms} isn't about ${wanted}`);
@@ -56,6 +57,12 @@ test('an order that isn\'t one of a computer, or that pays another price, is dec
     await s.program.poll();
     assert.deepEqual([job.status, job.declined?.reason], ['cancelled', reason]);
   }
+  assert.equal(s.docker.containers.length, 0);
+});
+
+test('an order for a computer is no award of a bounty and has no helpers: it is declined as no order, and nothing is started', async (t) => {
+  const { s, orders } = await noAwardAndNoHelpers(t, createComputerScene);
+  assert.deepEqual(orders.map(({ job }) => job.declined.reason), ['terms_invalid', 'terms_invalid']);
   assert.equal(s.docker.containers.length, 0);
 });
 
