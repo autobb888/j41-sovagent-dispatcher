@@ -34,6 +34,21 @@ test('a new one: registered, taken back by its owner\'s VerusID in one write, an
   assert.deepEqual([w.j41.isListed, w.j41.services.length], [undefined, 0], 'no profile and no listing');
 });
 
+test('without a connection it says what is wrong and what to do, and the same command goes on', async (t) => {
+  const w = await world(t);
+  const server = net.createServer();
+  await new Promise((go) => { server.listen(0, '127.0.0.1', go); });
+  w.awayAt = server.address().port;
+  await new Promise((go) => { server.close(go); });
+  const away = await w.run('buyer', 'add', 'newbie');
+  w.awayAt = null;
+  assert.equal(away.code, 1, away.out);
+  assert.match(away.out, /❌ Nobody answered: this computer has no connection to the internet, or the other side is away \(ECONNREFUSED 127\.0\.0\.1:\d+\)\. Look at the connection, and then give the same command again\./);
+  assert.doesNotMatch(away.out, /fetch failed/);
+  const now = await w.run('buyer', 'add', 'newbie');
+  assert.equal(now.code, 0, now.out);
+});
+
 test('a registration that takes long: whether Junction41 has it is said as it is', async (t) => {
   const w = await world(t);
   w.j41.more['POST /v1/onboard'] = () => [408, { error: { code: 'TIMEOUT', message: 'Request to POST /v1/onboard timed out after 30000ms' } }];

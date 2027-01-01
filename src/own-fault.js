@@ -17,9 +17,18 @@ const isOwnFault = (e) => [TypeError, ReferenceError, RangeError].some((kind) =>
 /** An order in a form that isn't taken any more. The library and Junction41 say with it which function or line to use, and that is for whoever writes programs. */
 const isFormOver = (e) => e?.code === 'FORM_OVER';
 
+/** Node's fetch says only "fetch failed" where no connection came about. Whom it tried stands in the cause. */
+function nobodyAnswered({ cause }) {
+  const at = cause?.errors?.[0] ?? cause;
+  const whom = at?.hostname ?? (at?.address ? `${at.address}:${at.port}` : '');
+  const tried = at?.code ? ` (${[at.code, whom].filter(Boolean).join(' ')})` : '';
+  return `Nobody answered: this computer has no connection to the internet, or the other side is away${tried}. Look at the connection, and then give the same command again.`;
+}
+
 /** What to say of an error to a person. Whether money left, the caller says beside it. */
 function saidOf(e) {
   if (isFormOver(e)) return sentenceOfCode(e.code);
+  if (e?.message === 'fetch failed') return nobodyAnswered(e);
   if (!isOwnFault(e)) return (e && e.message) || String(e);
   const file = fileOf();
   let isKept = true;

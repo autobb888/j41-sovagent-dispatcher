@@ -21,7 +21,7 @@ async function world(t, { typed = null, signer } = {}) {
   const w = { questions: [], asked: [], signs: signer ?? ((who) => who), onChain: {}, tipAge: 60 };
   const next = typed && [...typed];
   const rig = await onboardingRig(t, {
-    isQuick: true, env: (j41) => ({ J41_CHAIN_RPC_URL: `${j41.url}/chain` }),
+    isQuick: true, env: (j41) => ({ J41_CHAIN_RPC_URL: `${j41.url}/chain`, ...(w.awayAt && { J41_API_URL: `http://127.0.0.1:${w.awayAt}` }) }), // `w.awayAt`: a port where nobody answers
     ...(typed && { answer: (question) => { w.questions.push(question.trim()); const is = next.shift() ?? ''; return typeof is === 'function' ? is() : is; } }),
   });
   const { j41 } = rig;

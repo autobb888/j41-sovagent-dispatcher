@@ -109,7 +109,13 @@ test('a mistake of this program is no riddle for the person: what it means for t
 test('a network that is away is no mistake of this program', () => {
   const { isOwnFault, saidOf } = require('../src/own-fault');
   const away = new TypeError('fetch failed');
-  assert.deepEqual([isOwnFault(away), isOwnFault(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') })), saidOf(away)], [false, false, 'fetch failed']);
+  const said = (cause) => saidOf(Object.assign(new TypeError('fetch failed'), { cause }));
+  assert.deepEqual([isOwnFault(away), isOwnFault(new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') }))], [false, false]);
+  const [start, end] = ['Nobody answered: this computer has no connection to the internet, or the other side is away', '. Look at the connection, and then give the same command again.'];
+  assert.equal(saidOf(away), start + end);
+  assert.equal(said({ code: 'ENOTFOUND', hostname: 'api.example.com' }), `${start} (ENOTFOUND api.example.com)${end}`);
+  assert.equal(said({ code: 'ECONNREFUSED', address: '127.0.0.1', port: 9 }), `${start} (ECONNREFUSED 127.0.0.1:9)${end}`);
+  assert.equal(said({ code: 'ECONNREFUSED', errors: [{ code: 'ECONNREFUSED', address: '::1', port: 9 }] }), `${start} (ECONNREFUSED ::1:9)${end}`, 'several addresses were tried');
   assert.equal(isOwnFault(new TypeError('x is not a function')), true);
 });
 
