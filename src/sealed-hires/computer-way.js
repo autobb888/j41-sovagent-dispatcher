@@ -43,13 +43,14 @@ const buysTime = (hire, amount) => Boolean(rentalExtensionGrant({ amount, period
  * @param {(jobId: string) => Promise<{at: object|string, hostKey: string, user: string}|null>} o.access - how it is reached now; null while nobody may
  * @param {(jobId: string) => boolean} o.isAccessNew - it may be reached in another way than the buyer was told
  * @param {(jobId: string) => void} o.told
+ * @param {(jobId: string, at: number) => void} o.delivered - Junction41 took its delivery then: its time counts from there. Again: nothing more
  * @param {(jobId: string, more: {id: string, amount: string}) => boolean} o.extend - more time, and false where the computer can't have it any more. The same `id` again adds nothing
  * @param {(jobId: string, id: string) => boolean} o.isAdded - that time is in the lease, also in one that is over
  * @param {(jobId: string) => boolean} o.isGone - there is certainly no computer for this hire, and `endsAt(jobId)`: when its time ends or ended, null where nobody knows that any more
  * @param {(jobId: string) => Promise<void>} o.stop
  * @param {(agentInfo: object, jobId: string, part: object, why: string) => void} o.giveBack - puts what was paid for this part of a hire into the owner's list of refunds. Again for the same one: nothing more
  */
-const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, extend, isAdded, isGone, endsAt, stop, giveBack }) => (agentInfo) => ({ sealed, published, client, now, answer, say, kick, again, stage, due, settle, unseen, take }) => {
+const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, delivered, extend, isAdded, isGone, endsAt, stop, giveBack }) => (agentInfo) => ({ sealed, published, client, now, answer, say, kick, again, stage, due, settle, unseen, take }) => {
   const starting = new Map(); // of those that are being started: { error } once that failed
   const done = new Set(); // of those that wait for no computer and never will again: another kind, over, or they had theirs
   let turn = Promise.resolve(); // two orders that come together aren't both taken for the last computer
@@ -234,6 +235,7 @@ const createComputerWay = ({ free, start, isRunning, access, isAccessNew, told, 
       if (isOn) {
         await noteEnd(hire);
         if (round || isAccessNew(job.id)) await tell(hire, round);
+        delivered(job.id, hire.kept().delivery?.at);
         late = givesTime(job.status) ? await addTime(hire) : null;
         await noteEnd(hire);
         stage(job.id, 'working');

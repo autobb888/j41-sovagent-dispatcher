@@ -5,6 +5,7 @@
 // Never calls startJob / startJobContainer / startJobLocal / JOB_IMAGE.
 const { acquireRentalLease, assertPaidBeforePaidProvision, rentalExtensionGrant, rentalLeaseMinutes } = require('./rental-job');
 const { deliverSealed } = require('./rental-delivery');
+const { endDelivered } = require('./rental-end');
 const { classifyJobPayment } = require('./payment-signal');
 
 function isGpuRentalJob(job, services = []) {
@@ -115,6 +116,8 @@ async function startRentalJob(opts) {
   } = opts || {};
   // Injected in tests only to prove it is not called. Never invoke.
   void _startJobContainer;
+  const calledAt = Date.now();
+  const sinceCall = () => now + Date.now() - calledAt; // on the clock of `now`
 
   if (!controller) throw new Error('RENTAL_NO_CONTROLLER');
   if (!provider) throw new Error('RENTAL_NO_PROVIDER');
@@ -211,8 +214,12 @@ async function startRentalJob(opts) {
   }
 
   try {
-    if (renterKey) require('./ssh-host').assertPublicSshHost(deliverable.ssh.host);
-    else await deliverSealed({ client, signDeliver, signer, job, deliverable });
+    if (renterKey) require('./ssh-host').assertPublicSshHost(deliverable.ssh.host); // its hire delivers it, and says when (noteDelivered)
+    else {
+      deliverable = { ...deliverable, expiresAt: endDelivered(lease, sinceCall()).expiresAt };
+      await deliverSealed({ client, signDeliver, signer, job, deliverable });
+      controller.noteDelivered?.(lease.id, sinceCall());
+    }
   } catch (e) {
     try { await controller.releaseLease(lease); } catch (relErr) {
       console.error(`[Rental] release after deliver failure: ${relErr && relErr.message}`);
@@ -1273,11 +1280,11 @@ function shouldTeardownRental({ state, jobId, active, job, now = Date.now() }) {
   return rentalLeaseGoneOrExpired(lease, now);
 }
 
-/** What Junction41 calls the hire of this rental now. It counts at the end of its time, should Junction41 not answer then. */
-function noteRentalStatus(state, jobId, job) {
+/** What Junction41 says of the hire of this rental now: its state, which counts at the end of its time, should Junction41 not answer then, and when that end is. */
+function noteRental(state, jobId, job) {
   const ctrl = resolveComputeController(state);
   const lease = job?.status && findRentalLease(ctrl, state.active.get(jobId), jobId);
-  if (lease) ctrl.noteHireStatus?.(lease.id, job.status);
+  if (lease) ctrl.noteHire?.(lease.id, { status: job.status, endsAt: Date.parse(job.reviewWindowExpiresAt) });
 }
 
 /**
@@ -1344,7 +1351,7 @@ module.exports = {
   startRentalJob,
   stopRentalJob,
   shouldTeardownRental,
-  noteRentalStatus,
+  noteRental,
   servicesForAgent,
   agentIsRentalSlot,
   resolveRentalProvider,

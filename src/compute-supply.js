@@ -18,7 +18,7 @@ const path = require('path');
 const { createProvider } = require('./providers');
 const { persistLeases, readLeaseFile, loadActiveJobs, LEASES_PATH, LEASES_PREV_PATH } = require('./config');
 const { slotServicesFromAgentConfig } = require('./rental-setup');
-const { createEachAlone, staysUntil } = require('./rental-end');
+const { createEachAlone, endDelivered, endHeard, endMoved, givesTime, staysUntil } = require('./rental-end');
 
 const PAYMENT_HOLD_KINDS = Object.freeze(['hire', 'rework']);
 
@@ -338,8 +338,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
     // Extend from the CURRENT expiry, not from now: the buyer bought contiguous time and
     // must not silently lose the remainder of the hour they already paid for.
     const next = {
-      ...cur,
-      expiresAt: expiresAt + ms,
+      ...endMoved(cur, ms),
       appliedExtensions: extensionId ? [...applied, extensionId] : applied,
       extensionMs: extensionId ? { ...(cur.extensionMs || {}), [extensionId]: ms } : (cur.extensionMs || {}),
     };
@@ -375,6 +374,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
     }
     let is;
     let trouble = null;
+    let heardEnd = null;
     let timer = null;
     try {
       is = await Promise.race([
@@ -382,7 +382,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 100) / 10} s`)), timeoutMs); if (timer.unref) timer.unref(); }),
       ]);
       if (!Array.isArray(is?.paid)) throw new Error('no list of paid extensions');
-      noteHireStatus(lease.id, is.status);
+      noteHire(lease.id, is);
+      heardEnd = Number(leases.get(lease.id)?.expiresAt);
     } catch (e) {
       trouble = (e && e.message) || String(e);
       is = { status: leases.get(lease.id)?.hireStatus ?? null, paid: [], isMoreOpen: knowsOfMore(lease) };
@@ -397,7 +398,8 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
     const endsAt = Number(cur?.expiresAt);
     if (cur && cur.state !== 'released' && endsAt > now()) {
       waitsSaid.delete(lease.id);
-      console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) was past its local expiry, but the platform shows paid time this dispatcher had not recorded — kept, now until ${new Date(endsAt).toISOString()}`);
+      const why = endsAt === heardEnd ? 'counts its time a little longer' : 'shows paid time this dispatcher had not recorded';
+      console.warn(`[Compute] ${lease.id} (job ${lease.jobId}) was past its local expiry, but the platform ${why} — kept, now until ${new Date(endsAt).toISOString()}`);
       return 'keep';
     }
     const until = staysUntil({ endsAt, status: is.status, isMoreOpen: is.isMoreOpen, isAnswered: trouble === null });
@@ -415,12 +417,22 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
   function knowsOfMore(lease) {
     try { return Boolean(hook('isMoreAgreed', isMoreAgreed)?.(lease)); } catch { return false; }
   }
-  /** As the platform called its hire last: that counts while it can't be asked (expiryVerdict), also after a restart. */
-  function noteHireStatus(leaseId, status) {
+  /** As the platform called its hire last: that counts while it can't be asked (expiryVerdict), also after a restart. And when its time ends there, as long as it goes on. */
+  function noteHire(leaseId, { status, endsAt }) {
     const cur = leases.get(leaseId);
-    if (!cur || !status || cur.state === 'released' || cur.hireStatus === status) return;
-    leases.set(leaseId, { ...cur, hireStatus: status });
-    persist();
+    if (!cur || !status || cur.state === 'released') return;
+    const next = { ...(givesTime(status) ? endHeard(cur, endsAt) : cur), hireStatus: status };
+    if (next.hireStatus === cur.hireStatus && next.expiresAt === cur.expiresAt && next.endsThere === cur.endsThere) return;
+    leases.set(leaseId, next);
+    if (!persist() && next.expiresAt !== cur.expiresAt) noteUnsaved(leaseId, 'the end of its time');
+  }
+  /** The delivery of this rental was taken at `at`: its time counts from then. The same again changes nothing. */
+  function noteDelivered(leaseId, at) {
+    const cur = leases.get(leaseId);
+    const next = cur && endDelivered(cur, at);
+    if (next === cur) return;
+    leases.set(leaseId, next);
+    if (!persist()) noteUnsaved(leaseId, 'the end of its time');
   }
 
   // Payment integrity 3.6: persist a payment hold on the lease so a restart mid-hold still
@@ -1074,7 +1086,7 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
     attachLocalLeases, attachVastLeases, reconcileTick, releaseOrphansOnBoot, sweepOrphanJails, noteLeaseContainer, getLeases, leaseFileProblem, bootInputProblem,
     publishUpstream, unpublishUpstream, committedUsdPerHour, acquireUnderCeiling, recordLease, recordLeaseChecked,
     hostKeyOf, releaseLease, extendLease, revertLeaseExtension, setLeasePaymentHold, suspendLeaseAccess, restoreLeaseAccess, armLateWriteSettle, freezeLease, unfreezeLease, bindJobLease, _injectBoundLease,
-    expiryVerdict, noteHireStatus, // item 24b: the cleanup's local-expiry teardown asks through it too
+    expiryVerdict, noteDelivered, noteHire, // item 24b: the cleanup's local-expiry teardown asks through it too
   };
 }
 

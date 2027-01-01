@@ -65,6 +65,8 @@ below which parent a new name stands, and the program shows the name whole befor
 - **A computer is started for a payment, and for nothing else.** Once its time is over no complaint starts it again. Near the end the computer stays until it is clear whether more time that was agreed to was paid before that,
   for half an hour at most, and a payment that came in time counts also where it is confirmed later. One that is gone before its time is told to both sides, and what was paid for more time that couldn't be given any more waits in `refunds list`. In a dispute about a computer or the calls of a model you give money back or say no: to do it again is no answer
   there. A buyer to whom it was offered all the same is told that only a no helps (`rework-decline`), and the seller answers once more.
+- **The time of a rented computer counts from its delivery,** and no more from the moment that your program began to start it. So the buyer has all the time that they paid for, and you and the website see the same end. Where Junction41's end is a little later,
+  that one counts, for two minutes at most.
 - **A rented computer from Vast is given up only when Vast says twice that it is gone.**
 - **More time for less than one period of a computer costs can't be agreed to,** not by its seller's own hand either, because it buys nothing. If it was paid all the same, both sides hear once that no time came of it, and its refund waits in `refunds list`.
 - **A payment for more time that stands in `refunds list` twice,** once from your own program and once from Junction41, goes back once. The second one names the refund that returns it already, and `--pay-unconfirmed` doesn't send it either.

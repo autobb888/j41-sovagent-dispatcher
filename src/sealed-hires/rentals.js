@@ -80,6 +80,7 @@ function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), ref
     access: (jobId) => rentals.accessOf(state, jobId),
     isAccessNew: (jobId) => Boolean(state.active.get(jobId)?.isAccessNew),
     told(jobId) { const active = state.active.get(jobId); if (active) active.isAccessNew = false; },
+    delivered(jobId, at) { const lease = leaseOf(jobId); if (lease) rentals.resolveComputeController(state).noteDelivered(lease.id, at); },
     extend: (jobId, { id, amount }) => rentals.isRentalExtensionApplied({ state, jobId, extensionId: id }) || rentals.applyRentalExtension({ state, jobId, extensionId: id, amount, isPaid: true }).extended,
     isAdded: (jobId, id) => rentals.isRentalExtensionApplied({ state, jobId, extensionId: id }),
     /** May the buyer have more time for this? It is the lease that says so. No: it buys no whole period, or the computer's time is over. `hadOne`: this hire had its computer already. */

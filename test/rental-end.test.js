@@ -2,7 +2,8 @@
 /**
  * When a rented computer goes at the end of what is paid (src/rental-end.js), as a table: in which state its hire is, what became of more time, whether Junction41 answers, and
  * whether this program ran all the time or was started anew after the end. All of cli.js that looks at a rental runs here: the poll, the look once a minute, the one after every
- * hire, and a new start from what is on the disk. A hire over the network stands in sealed-computer-wired.test.js.
+ * hire, and a new start from what is on the disk. A hire over the network stands in sealed-computer-wired.test.js. The end itself is one for both sides: where Junction41's is
+ * later, that one counts (the last column, and the tests after the table).
  */
 process.env.NODE_ENV = 'test';
 const fs = require('node:fs');
@@ -17,7 +18,8 @@ const cli = require('../src/cli.js');
 const supply = require('../src/compute-supply');
 const { LEASES_PATH, LEASES_PREV_PATH } = require('../src/config');
 const { registerProvider } = require('../src/providers');
-const { stopRentalJob } = require('../src/rental-worker');
+const { startRentalJob, stopRentalJob } = require('../src/rental-worker');
+const { createRentals } = require('../src/sealed-hires/rentals');
 const { AS_PAID, AS_SIGNED, BUYER, SELLER } = require('./helpers/signed-hire');
 
 after(() => fs.rmSync(process.env.HOME, { recursive: true, force: true }));
@@ -39,7 +41,7 @@ const CFG = { compute: { enabled: true, max_usd_per_hour: 9, providers: { mine: 
 let made = 0;
 /** One delivered rental whose time ends at minute 0. `w.at` is the minute it is now. */
 function world(t, { price = PRICE } = {}) {
-  const w = { at: -60, said: [], isAway: false, isSeen: true, ext: null, kept: { asks: {} }, status: 'delivered' };
+  const w = { at: -60, said: [], isAway: false, isSeen: true, ext: null, endThere: null, kept: { asks: {} }, status: 'delivered' };
   const end = 1_800_000_000_000;
   for (const file of [LEASES_PATH, LEASES_PREV_PATH]) fs.rmSync(file, { force: true }); // what a test before this one wrote down
   const jobId = `3333333a-2222-4333-8444-${String(made += 1).padStart(12, '0')}`;
@@ -49,6 +51,7 @@ function world(t, { price = PRICE } = {}) {
   const job = () => ({
     id: jobId, status: w.status, amount: price, currency: 'VRSCTEST', serviceType: 'gpu-rental', buyerVerusId: BUYER, buyerPayAddress: BUYER, sellerVerusId: SELLER,
     payment: { verified: true, txid: 'aa'.repeat(32), status: 'confirmed' }, timestamps: { created: new Date(end - 3 * 60 * MINUTE).toISOString() },
+    reviewWindowExpiresAt: w.endThere === null ? null : new Date(end + w.endThere * MINUTE).toISOString(),
   });
   const client = new Proxy({
     getJob: answer(job), getMyJobs: async ({ status } = {}) => ({ data: !status || status === w.status ? [await answer(job)()] : [] }), getExtensions: answer(() => (w.ext ? [w.ext] : [])),
@@ -85,11 +88,15 @@ function world(t, { price = PRICE } = {}) {
     w.ext = { id: 'ext-1', kind: 'extension', requester: BUYER, amount: PRICE, status, createdAt: new Date(end - 30 * MINUTE).toISOString() };
     w.kept.asks.a = { what: 'extension', said: 'yes', amount: String(PRICE), last: 'approved' };
   };
-  w.hired = async () => {
+  /** In which minute its time ends, as it is written down with it. */
+  w.ends = () => (JSON.parse(fs.readFileSync(LEASES_PATH, 'utf8'))[w.id].expiresAt - end) / MINUTE;
+  /** `isOld`: a program before this one wrote it down, without the moment of its delivery. */
+  w.hired = async (isOld = false) => {
     box.there.add(w.id);
     await w.starts();
     w.state.computeSupply.recordLease({
       id: w.id, provider: 'box', providerName: 'mine', state: 'ready', jobId, usdPerHour: 0, meta: {}, appliedExtensions: [], rentalPeriodMin: 2 * DAY, rentalPeriodAmount: PRICE, expiresAt: end,
+      ...(isOld || { startedAt: end - 2 * DAY * MINUTE, deliveredAt: end - 2 * DAY * MINUTE }),
     }, undefined, 'agent-1');
     await cli.readoptLiveRentals(w.state);
     await w.looks();
@@ -104,31 +111,32 @@ const MORE = { none: null, approved: ['approved'], 'paid and seen': ['paid'], 'p
 const LOOKS = [-1, 1, 20, 31, DAY];
 const RAN = ['answers', 'is away from the end on', 'is away until 15 minutes after the end'];
 const STARTED = RAN.map((is) => `${is}, started anew`);
-const of = (...rows) => Object.fromEntries([...RAN, ...STARTED].map((name, i) => [name, rows[i]]));
+const LATER = 'answers, and its end is two minutes later';
+const of = (...rows) => Object.fromEntries([...RAN, ...STARTED, LATER].map((name, i) => [name, rows[i]]));
 const IS_NO = (...rows) => Object.fromEntries(['expired', 'stranded', 'closed', 'unpaid', 'a word of later'].map((word) => [word, of(...rows)]));
 
 /** The hire goes on, and nobody can get into the computer after its end: in a dispute, or not handed over yet. Only time that is paid moves the end. */
 const GOES_ON = {
-  none: of('x....', 'x....', 'x....', 'x....', 'xx...', 'xx...'),
-  approved: of('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...'),
-  'paid and seen': of('xxxxx', 'xxxxx', 'xxxxx', 'xxxxx', 'xxx..', 'xxxxx'),
-  'paid, not seen': of('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...'),
-  ...IS_NO('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...'),
+  none: of('x....', 'x....', 'x....', 'x....', 'xx...', 'xx...', 'xx...'),
+  approved: of('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...', 'xx...'),
+  'paid and seen': of('xxxxx', 'xxxxx', 'xxxxx', 'xxxxx', 'xxx..', 'xxxxx', 'xxxxx'),
+  'paid, not seen': of('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...', 'xx...'),
+  ...IS_NO('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...', 'xx...'),
 };
 /** No state that this program knows: what is paid runs to its end, and nothing is added. */
-const alike = (...rows) => ({ ...Object.fromEntries(Object.keys(MORE).map((more) => [more, of(...rows)])), none: of(...rows.slice(0, 4), 'xx...', rows[5]) });
-const NOT_KNOWN = alike('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...');
+const alike = (...rows) => ({ ...Object.fromEntries(Object.keys(MORE).map((more) => [more, of(...rows)])), none: of(...rows.slice(0, 4), 'xx...', ...rows.slice(5)) });
+const NOT_KNOWN = alike('x....', 'x....', 'x....', 'x....', 'xxx..', 'xx...', 'xx...');
 /** Over, and its computer goes as soon as that is heard, also before the end. */
-const OVER = alike('.....', '.....', '.....', 'x....', 'xxx..', 'xx...');
+const OVER = alike('.....', '.....', '.....', 'x....', 'xxx..', 'xx...', '.....');
 /** Junction41 pauses no hire of a computer. Should it call one paused, this program lets go of it, so what is paid then is added only by an answer at the end. */
-const PAUSED = { ...GOES_ON, 'paid and seen': of('xxxxx', 'x....', 'x....', 'xxxxx', 'xxx..', 'xxxxx') };
+const PAUSED = { ...GOES_ON, 'paid and seen': of('xxxxx', 'x....', 'x....', 'xxxxx', 'xxx..', 'xxxxx', 'xxxxx') };
 const TABLE = {
   delivered: {
-    none: of('x....', 'xx...', 'xx...', 'x....', 'xx...', 'xx...'),
-    approved: of('xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..'),
-    'paid and seen': of('xxxxx', 'xxxxx', 'xxxxx', 'xxxxx', 'xxx..', 'xxxxx'),
-    'paid, not seen': of('xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..'),
-    ...IS_NO('x....', 'xx...', 'xx...', 'x....', 'xxx..', 'xx...'),
+    none: of('x....', 'xx...', 'xx...', 'x....', 'xx...', 'xx...', 'xx...'),
+    approved: of('xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxxx.'),
+    'paid and seen': of('xxxxx', 'xxxxx', 'xxxxx', 'xxxxx', 'xxx..', 'xxxxx', 'xxxxx'),
+    'paid, not seen': of('xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxx..', 'xxxx.'),
+    ...IS_NO('x....', 'xx...', 'xx...', 'x....', 'xxx..', 'xx...', 'xx...'),
   },
   accepted: GOES_ON, in_progress: GOES_ON, paused: PAUSED, disputed: GOES_ON, rework: GOES_ON,
   completed: OVER, cancelled: OVER, failed: OVER, resolved: OVER, resolved_rejected: OVER,
@@ -138,6 +146,7 @@ const TABLE = {
 /** One row, from ten minutes before the end to a day after it. `starts`: in which minutes the program is started anew; it is off from 20 minutes before the end to the first one. */
 async function rowOf(t, { status, more, answers, starts }) {
   const w = world(t);
+  if (answers === LATER) w.endThere = 2;
   await w.hired();
   w.at = -25;
   if (more) w.more('approved');
@@ -174,6 +183,196 @@ for (const [status, rows] of Object.entries(TABLE).filter(([status]) => !only ||
     assert.deepEqual(wrong, []);
   });
 }
+
+/**
+ * A computer that is started now, for two days: `waits` minutes until it answers, `delivers` minutes until its delivery is taken. Its hire is sealed, or from before that (`isReadable`).
+ * Junction41 counts from the delivery.
+ */
+async function rented(t, { waits = 5, delivers = 1, isReadable = false }) {
+  const w = world(t);
+  await w.starts();
+  w.at = -2 * DAY;
+  const { state } = w;
+  const controller = state.computeSupply;
+  const ssh = { host: 'gpu.example.com', port: 2222, user: 'renter', hostKey: 'ssh-ed25519 AAAA', ...(isReadable && { password: 'pw' }) };
+  const provider = {
+    capabilities: { canSsh: true, isElastic: false }, discover: async () => [{ id: 'one', usdPerHour: 0 }], acquire: async () => ({ id: w.id, provider: 'box', state: 'pending', usdPerHour: 0, meta: {} }),
+    waitReady: async (lease) => { w.at += waits; box.there.add(w.id); return { ...lease, state: 'ready', ssh }; },
+  };
+  const taken = () => { w.at += delivers; w.endThere = w.at + 2 * DAY; };
+  w.posted = [];
+  const client = {
+    confirmWorkerAttached: async () => {}, getJob: async () => ({ id: w.jobId, status: 'in_progress' }), postRentalSecret: async (_, secret) => { w.posted.push(secret); }, deliverJob: async () => { taken(); return {}; },
+  };
+  await startRentalJob({
+    state, controller, provider, providerName: 'mine', client, agentInfo: AGENT, job: { id: w.jobId, amount: PRICE, currency: 'VRSCTEST', payment: { verified: true, txid: 'aa'.repeat(32) } },
+    jobTimeoutMin: 2 * DAY, periodPrice: PRICE, now: Date.now(), ...(isReadable ? { signDeliver: async () => ({ signature: 's', timestamp: 1 }) } : { renterKey: 'ssh-ed25519 AAAA' }),
+  });
+  w.rentals = createRentals({ state, settings: () => CFG, clientOf: () => client });
+  if (!isReadable) { taken(); w.rentals.delivered(w.jobId, Date.now()); }
+  return w;
+}
+
+test('a computer that takes five minutes to start has its whole time from the delivery on, and a payment that Junction41 counts in its last minute still gives time', async (t) => {
+  const w = await rented(t, {});
+  assert.equal(w.ends(), w.endThere);
+  const end = w.endThere;
+  w.at = end - 30;
+  w.more('approved');
+  await w.looks();
+  w.at = end - 1;
+  await w.looks();
+  assert.ok(w.isThere(), 'the buyer has the time that they paid for');
+  w.at = end + 24.5; // Junction41 counts a payment until 25 minutes after the end
+  await w.looks();
+  assert.ok(w.isThere(), w.said.join('\n'));
+  w.more('paid');
+  await w.looks();
+  assert.deepEqual([w.isThere(), w.ends()], [true, end + 2 * DAY]);
+  box.there.clear();
+});
+
+test('a hire from before the sealed ones: its time counts from the delivery too, and the end that its buyer reads is that one', async (t) => {
+  const w = await rented(t, { isReadable: true });
+  assert.equal(w.ends(), w.endThere);
+  const [{ expiresAt }] = w.posted;
+  assert.ok(Math.abs(new Date(expiresAt).getTime() - w.lease().expiresAt) <= MINUTE, 'but for the minute that the delivery itself took');
+  box.there.clear();
+});
+
+test('a second delivery of the same computer doesn\'t begin its time again, and one from before its start is none of its own', async (t) => {
+  const w = await rented(t, {});
+  const end = w.ends();
+  w.at += 60;
+  w.rentals.delivered(w.jobId, Date.now());
+  assert.equal(w.ends(), end);
+  const { deliveredAt, ...undelivered } = w.lease();
+  w.state.computeSupply.recordLease(undelivered, undefined, 'agent-1');
+  w.rentals.delivered(w.jobId, undelivered.startedAt - 1);
+  assert.equal(w.lease().deliveredAt, undefined);
+  box.there.clear();
+});
+
+test('a computer that runs at the update takes the later end from Junction41\'s first answer on, also where that comes only after its own end, and keeps it over a new start', async (t) => {
+  for (const hears of [-60, 1]) {
+    const w = world(t);
+    w.endThere = 6;
+    w.isAway = hears > 0;
+    await w.hired(true);
+    assert.equal(w.ends(), hears > 0 ? 0 : 6);
+    w.at = 1;
+    w.isAway = false;
+    await w.looks();
+    assert.deepEqual([w.isThere(), w.ends()], [true, 6], w.said.join('\n'));
+    w.isAway = true;
+    await w.starts();
+    w.at = 5;
+    await w.looks();
+    assert.deepEqual([w.isThere(), w.ends()], [true, 6]);
+    w.isAway = false;
+    w.at = 7;
+    await w.looks();
+    assert.equal(w.isThere(), false);
+    t.mock.restoreAll();
+  }
+});
+
+test('a new start, and the look once a minute, ask for Junction41\'s end themselves, also where no poll heard it before', async (t) => {
+  for (const asks of [(w) => w.starts(), (w) => w.state.computeSupply.reconcileTick()]) {
+    const w = world(t);
+    w.endThere = 6;
+    w.isAway = true;
+    await w.hired(true);
+    w.at = 1;
+    w.isAway = false;
+    await asks(w);
+    assert.deepEqual([w.isThere(), w.ends()], [true, 6], w.said.join('\n'));
+    box.there.clear();
+    t.mock.restoreAll();
+  }
+});
+
+test('more time twice is added to the one end, and taking one back takes only its own time', async (t) => {
+  const w = world(t);
+  w.endThere = 1;
+  await w.hired();
+  assert.equal(w.ends(), 1);
+  const more = (id) => { w.state.computeSupply.extendLease(w.id, 2 * DAY * MINUTE, id); };
+  more('ext-a');
+  await w.looks(); // Junction41's end doesn't have it yet
+  more('ext-b');
+  assert.equal(w.ends(), 4 * DAY);
+  w.endThere += 4 * DAY;
+  await w.looks();
+  await w.looks();
+  assert.equal(w.ends(), 1 + 4 * DAY);
+  w.state.computeSupply.revertLeaseExtension(w.id, 'ext-a');
+  w.endThere -= 2 * DAY;
+  await w.looks();
+  assert.equal(w.ends(), 1 + 2 * DAY);
+  box.there.clear();
+});
+
+test('Junction41 has added more time before this program does: with the poll that adds it the end is the old one and that time, never two minutes more, and never twice', async (t) => {
+  for (const [isOld, clock] of [[false, 0], [false, 1], [true, 6]]) {
+    const w = world(t);
+    w.endThere = clock;
+    await w.hired(isOld);
+    assert.equal(w.ends(), clock);
+    w.at = -25;
+    w.more('approved');
+    await w.looks();
+    assert.equal(w.ends(), clock);
+    w.more('paid');
+    w.endThere += 2 * DAY;
+    const ends = [];
+    w.isSeen = false; // its payment isn't seen here yet, so the time isn't added
+    await cli.pollForJobs(w.state);
+    ends.push(w.ends());
+    w.isSeen = true;
+    for (let i = 0; i < 3; i += 1) { await cli.pollForJobs(w.state); ends.push(w.ends()); await w.state.computeSupply.reconcileTick(); }
+    await w.starts();
+    await w.looks();
+    ends.push(w.ends());
+    assert.deepEqual(ends, [isOld ? 12 : 2, ...Array(4).fill(clock + 2 * DAY)]);
+    // At the end it is asked the same way.
+    w.at = clock + 2 * DAY + 1;
+    await w.looks();
+    assert.equal(w.isThere(), false);
+    t.mock.restoreAll();
+  }
+});
+
+test('an end far off in Junction41\'s answer keeps no computer: two minutes more count, and twelve where nobody here knows when it was delivered, asked however often', async (t) => {
+  for (const [isOld, most] of [[false, 2], [true, 12]]) {
+    const w = world(t);
+    w.endThere = 90 * DAY;
+    await w.hired(isOld);
+    for (w.at = -50; w.at < 0; w.at += 10) await w.looks();
+    assert.equal(w.ends(), most);
+    const heard = w.lease().endsThere;
+    w.endThere += DAY;
+    await w.looks();
+    assert.deepEqual([w.ends(), w.lease().endsThere - heard], [most, DAY * MINUTE], 'what Junction41 said last is kept, also where it changes nothing yet');
+    w.at = most + 1;
+    await w.looks();
+    assert.equal(w.isThere(), false);
+    t.mock.restoreAll();
+  }
+});
+
+test('no end in Junction41\'s answer, or an earlier one, changes nothing', async (t) => {
+  const w = world(t);
+  await w.hired();
+  for (const [there, ends] of [[null, 0], [-50, 0], [1, 1], [null, 1]]) {
+    w.endThere = there;
+    await w.looks();
+    assert.equal(w.ends(), ends, `${there}`);
+  }
+  for (const status of ['completed', 'resolved', 'a word of later']) w.state.computeSupply.noteHire(w.id, { status, endsAt: Date.now() + 90 * DAY * MINUTE });
+  assert.equal(w.ends(), 1, 'a hire that doesn\'t go on gives no time');
+  box.there.clear();
+});
 
 test('a rental that a version before this one wrote down: what Junction41 called its hire counts from its first answer on, and the log says once for what it waits', async (t) => {
   for (const [hears, wanted] of [[true, [true, true, false]], [false, [true, false, false]]]) {

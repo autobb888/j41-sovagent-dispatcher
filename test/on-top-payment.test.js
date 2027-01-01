@@ -218,9 +218,9 @@ test('a rental\'s end moves once the node shows the payment, by poll, by webhook
   await w.hears('job.extension_paid', { extensionId: 'ext-1', amount: 2.5 });
   await w.poll();
   assert.deepEqual(longer, [], w.said.join('\n'));
-  assert.deepEqual(await cli.rentalLeaseHooks(w.state).lookAtEnd(lease), { status: 'in_progress', paid: [], isMoreOpen: true });
+  assert.deepEqual(await cli.rentalLeaseHooks(w.state).lookAtEnd(lease), { status: 'in_progress', endsAt: NaN, paid: [], isMoreOpen: true });
   w.isThere.add(TOP_TX);
-  assert.deepEqual(await cli.rentalLeaseHooks(w.state).lookAtEnd(lease), { status: 'in_progress', paid: [{ extensionId: 'ext-1', ms: 3_600_000 }], isMoreOpen: false });
+  assert.deepEqual(await cli.rentalLeaseHooks(w.state).lookAtEnd(lease), { status: 'in_progress', endsAt: NaN, paid: [{ extensionId: 'ext-1', ms: 3_600_000 }], isMoreOpen: false });
   await w.hears('job.extension_paid', { extensionId: 'ext-1', amount: 2.5 });
   await w.poll();
   assert.deepEqual(longer, [3_600_000], w.said.join('\n'));

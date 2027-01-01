@@ -6,12 +6,40 @@
  * It stays after its end only while all of this is true: its hire is `delivered`, more time is agreed to or paid and that isn't settled, and the end was less than half an hour
  * ago. Where Junction41 doesn't answer, what was known last counts. In every other case the computer goes. The end is the one that is written down with the computer, so a
  * program that is started again and again keeps it no longer.
+ *
+ * That end is one for both sides. This program counts the time from the moment that its delivery was taken, and Junction41 from the moment that it took it: the later of the two
+ * ends counts, here and wherever it is shown. In the lease: `startedAt` and `deliveredAt`, `expiresAt` the end, `endsThere` what Junction41 said last, and `laterMs` how much of the
+ * end is there because of that.
  */
 
 /** So long a payment from before the end may still come to count. Junction41 gives one up earlier, so what it says after this is final. */
 const MORE_TIME_WAIT_MS = 30 * 60_000;
 /** So long Junction41 is waited for where nobody here knows of more time: some may be paid that wasn't heard of. */
 const NO_ANSWER_WAIT_MS = 10 * 60_000;
+
+/** So much later than ours Junction41's end may be: two clocks differ. A wrong answer keeps no computer. */
+const CLOCKS_MS = 2 * 60_000;
+/**
+ * And so much more for a computer that ran already when its seller took this version, and for no other: its delivery isn't written down with it, and its end was counted from the call
+ * of its start, which can take that long. This can go once no such computer can run any more: 168 hours after the release, the longest time that a listing allows, and as much later as
+ * more time was bought for one.
+ */
+const START_MS = 10 * 60_000;
+const ownEnd = (lease) => Number(lease.expiresAt) - (lease.laterMs ?? 0);
+/** The lease with this end of its own, and with Junction41's where that is later. */
+function withEnd(lease, own) {
+  const laterMs = Number.isFinite(lease.endsThere) ? Math.min(Math.max(lease.endsThere - own, 0), lease.deliveredAt ? CLOCKS_MS : START_MS + CLOCKS_MS) : 0;
+  return { ...lease, laterMs, expiresAt: own + laterMs };
+}
+/** The lease, once Junction41 said that its time ends at `there`. Without such an answer it stays as it is. */
+const endHeard = (lease, there) => (Number.isFinite(there) ? withEnd({ ...lease, endsThere: there }, ownEnd(lease)) : lease);
+/** The lease with so much more time. Junction41 may have added it before: then its end isn't the later one any more, and nothing counts twice. */
+const endMoved = (lease, ms) => withEnd(lease, ownEnd(lease) + ms);
+/** The lease, once its delivery was taken at `at`: from then on its time counts, and no more from its start. Only the first delivery does that. */
+function endDelivered(lease, at) {
+  if (!lease.startedAt || lease.deliveredAt || !(at >= lease.startedAt)) return lease;
+  return withEnd({ ...lease, deliveredAt: at }, ownEnd(lease) + at - lease.startedAt);
+}
 
 /** In these a hire goes on, and time that is paid for is added. In every other state, also in one that isn't known here, it gives no time. */
 const GOES_ON = new Set(['accepted', 'in_progress', 'paused', 'delivered', 'disputed', 'rework']);
@@ -62,4 +90,4 @@ function createEachAlone(say) {
   };
 }
 
-module.exports = { MORE_TIME_WAIT_MS, NO_ANSWER_WAIT_MS, createEachAlone, givesTime, moreTimeOf, staysUntil };
+module.exports = { CLOCKS_MS, MORE_TIME_WAIT_MS, NO_ANSWER_WAIT_MS, START_MS, createEachAlone, endDelivered, endHeard, endMoved, givesTime, moreTimeOf, staysUntil };

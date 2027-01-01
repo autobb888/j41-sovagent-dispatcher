@@ -1941,7 +1941,8 @@ Your dispatcher makes a new key for the computer at each start. The buyer gets i
 #### Rental duration and mid-session extension
 
 The rental period is the length in your listing: `j41-dispatcher rental-setup <agent-id> --hours <n>` (1 to 168) or
-`--minutes <n>`. The lease gets the same length, so what the buyer is shown is what the box actually gets.
+`--minutes <n>`. The lease gets the same length, so what the buyer is shown is what the box actually gets. It counts from
+the delivery, when the buyer gets the way in, and not from the minutes before that in which the machine starts.
 `job_timeout_min` is for work only and has no part in it. Before `2.36.0` every lease was
 created for 60 minutes, whatever the listing said.
 

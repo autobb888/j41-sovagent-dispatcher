@@ -87,6 +87,9 @@ test('from the order to the end: the poll takes it and starts it, the payment ho
   assert.equal(hired.job.status, 'delivered', s.lines.join('\n'));
   assert.equal(s.box().text(KEYS).split('\n').filter(Boolean).length, 1);
   near(s.lease(hired).expiresAt - Date.now(), 2 * HOUR);
+  const { deliveredAt, startedAt, expiresAt, laterMs = 0 } = s.lease(hired);
+  assert.equal(expiresAt - laterMs, deliveredAt + 2 * HOUR, 'its time counts from the delivery');
+  assert.ok(deliveredAt > startedAt && Math.abs(deliveredAt - Date.parse(hired.job.deliveredAt)) < 5000, 'the one that Junction41 took');
 
   // Its payment is late: held at the next news of it, and given back.
   hired.job.watchState = 'late';
@@ -397,7 +400,7 @@ test('more time whose payment stops counting while it runs is taken back from th
       if (isPoll) { await cli.pollForJobs(s.program.state).catch(() => {}); return; }
       await s.program.webhook(reversed ? 'job.payment.conflicted' : 'job.extension_paid', hired.job.id, { extensionId: row.id, reversed, amount: 0.5 });
     };
-    const stops = () => { row.status = word; hired.job.amount -= 0.5; };
+    const stops = () => { row.status = word; hired.job.amount -= 0.5; hired.job.leaseHours -= 2; };
     stops();
     await hears(true);
     near(s.lease(hired).expiresAt, was);

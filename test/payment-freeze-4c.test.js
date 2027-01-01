@@ -2975,7 +2975,7 @@ test('R3b: the CLI\'s hooks — paid extensions come from the platform\'s extens
   ];
   const asked = [];
   h.state._testAgentSession = { client: new Proxy(cl, { get: (t, p) => (p === 'getExtensions' ? async (jobId) => { asked.push(jobId); if (list instanceof Error) throw list; return list; } : t[p]) }) };
-  assert.deepEqual(await hooks.lookAtEnd(lease), { status: 'delivered', paid: [{ extensionId: 'e-paid', ms: 3_600_000 }, { extensionId: 'e-two', ms: 7_200_000 }], isMoreOpen: false });
+  assert.deepEqual(await hooks.lookAtEnd(lease), { status: 'delivered', endsAt: NaN, paid: [{ extensionId: 'e-paid', ms: 3_600_000 }, { extensionId: 'e-two', ms: 7_200_000 }], isMoreOpen: false });
   assert.deepEqual(asked, [h.jobId]);
   list = { data: [] };
   await assert.rejects(() => hooks.lookAtEnd(lease), /did not answer/);
@@ -3105,7 +3105,7 @@ function restartedRental({ leaseHours = 2, list = [EXT1], jobAt = null } = {}) {
     const lines = await captureLogs(async () => {
       out = await rw.startRentalJob({ state, job: { ...job }, agentInfo, controller: r.ctrl, provider: r.provider, client: cl, signDeliver: ({ hash }) => ({ signature: 's', timestamp: 1, hash }), jobTimeoutMin: 60, periodPrice: 5, providerName: r.name });
     });
-    return { lease: out.lease, lines };
+    return { lease: r.ctrl.getLeases().find((l) => l.id === out.lease.id), lines }; // as it is after the delivery, which its time counts from
   };
   return { r, state, be, job, jobId, agentInfo, start, now: () => r.ctrl.getLeases().find((l) => l.jobId === jobId) };
 }

@@ -202,7 +202,7 @@ const { encryptAllKeys, decryptAllKeys, hasLocked, listPlaintextKeys, removeLeft
 const sendBack = require('./send-back');
 const { createEachAlone, givesTime, moreTimeOf } = require('./rental-end');
 const { preflightAllowsAccept } = require('./preflight-gate.js');
-const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, isRentalExtensionApplied, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict, noteRentalStatus } = require('./rental-worker.js');
+const { YANK_RENTAL_STATUSES, isGpuRentalJob, startRentalJob, stopRentalJob, shouldTeardownRental, servicesForAgent, resolveRentalProvider, ensureComputeController, resolveComputeController, findRentalLease, decideRentalExtension, applyRentalExtension, isRentalExtensionApplied, revertRentalExtension, holdRentalForPayment, releaseRentalPaymentHold, rentalPaymentHold, setRentalPaymentHoldKind, adoptLiveRentals, retryRentalEdge, retryOwedRestore, retryOwedFreeze, rentalExpiryVerdict, noteRental } = require('./rental-worker.js');
 const {
   assertRentalHostPublic,
   shouldRefuseLanGpuRental,
@@ -401,7 +401,7 @@ function rentalLeaseHooks(state) {
       const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
       if (!agentInfo) throw new Error(`agent ${lease.boundAgentId} is not on this dispatcher`);
       const { client } = await getAgentSession(state, agentInfo);
-      const { status } = await client.getJob(lease.jobId);
+      const { status, reviewWindowExpiresAt } = await client.getJob(lease.jobId);
       if (typeof status !== 'string') throw new Error('the platform did not answer with the hire');
       if (!givesTime(status)) return { status, paid: [], isMoreOpen: false };
       const rows = await client.getExtensions(lease.jobId);
@@ -409,6 +409,7 @@ function rentalLeaseHooks(state) {
       const { rentalExtensionGrant } = require('./rental-job');
       return {
         status,
+        endsAt: Date.parse(reviewWindowExpiresAt),
         ...await moreTimeOf(rows, {
           msOf: (ext) => (isReworkExtension(ext) ? null : rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin })?.ms),
           isSeen: async (ext) => Boolean(lease.appliedExtensions?.includes(String(ext.id))) || await extraTimeMayBegin(state, agentInfo, client, lease.jobId, ext),
@@ -18927,7 +18928,7 @@ async function pollForJobs(state) {
     try {
       const agentSession = await getAgentSession(state, activeInfo.agentInfo);
       const currentJob = await agentSession.client.getJob(jobId);
-      if (activeInfo.kind === 'gpu-rental') noteRentalStatus(state, jobId, currentJob);
+      if (activeInfo.kind === 'gpu-rental') noteRental(state, jobId, currentJob);
       // Payment integrity 3.6: poll equivalents of job.payment.late / mined / conflicted.
       const payClass = paySig.classifyJobPayment(currentJob, { kind: activeInfo.kind });
       if (payClass === 'hold') {

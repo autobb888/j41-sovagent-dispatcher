@@ -198,7 +198,7 @@ async function acquireRentalLease({ controller, provider, spec = {}, jobId, agen
     // Wave 2: the buyer's signed data-sharing terms ride on the lease too (persisted, readopted
     // after a restart). They are recorded only: the dispatcher has no confidential compute or
     // verified deletion yet, so nothing here acts on them (J41 grants no discount for them).
-    { ...ready, jobId, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions), ...(renterKey && { isSealed: true, isElsewhere: provider.capabilities.isElastic === true }) },
+    { ...ready, jobId, startedAt: now, expiresAt, rentalPeriodMin: jobTimeoutMin, rentalPeriodAmount: periodAmount ?? null, dataTerms: dataTerms ?? null, ...countedExtensions(paidExtensions), ...(renterKey && { isSealed: true, isElsewhere: provider.capabilities.isElastic === true }) },
     provider, agentId, { providerName },
   );
   const lease = recorded.lease;
