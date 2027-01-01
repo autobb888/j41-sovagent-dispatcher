@@ -70,15 +70,15 @@ test('an order whose signature isn\'t the buyer\'s is declined as such; one that
   assert.deepEqual([...standsAt(job), job.sale.declineReason], ['cancelled', 'declined', 'signature_invalid'], s.lines.join('\n'));
 });
 
-test('an order that asks for a SovGuard that this seller doesn\'t have waits an hour, because the seller may just have changed it, and is declined then', async (t) => {
+test('an order on other terms than the listing has waits an hour, because the seller may just have changed it, and is declined then', async (t) => {
   let late = 0;
   const s = await createSaleScene(t, { now: () => Date.now() + late });
-  const { job } = await s.order({ line: { sovguardToSeller: 'j41' } });
+  const { job } = await s.order({ line: { termsHash: 'c'.repeat(64) } });
   await s.program.poll();
   assert.deepEqual(standsAt(job), ['requested', 'hired'], s.lines.join('\n'));
   late = 3601_000;
   await s.program.poll();
-  assert.deepEqual([...standsAt(job), job.sale.declineReason], ['cancelled', 'declined', 'seller_cannot_sell'], s.lines.join('\n'));
+  assert.deepEqual([...standsAt(job), job.sale.declineReason], ['cancelled', 'declined', 'terms_invalid'], s.lines.join('\n'));
 });
 
 test('wrong data: it is made ready once more for the same order, as another message, and the buyer has it', async (t) => {
