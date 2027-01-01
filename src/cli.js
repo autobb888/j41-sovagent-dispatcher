@@ -1679,8 +1679,7 @@ async function hiresNow(wanted = listRegisteredAgents(), { webhookUrl, isJustSta
     const kind = kindSold(id);
     if (!iAddress || (kind !== 'agent' && !await isKindSealed(kind))) return [];
     const { said, published } = partsOf(id);
-    let rows = [];
-    const listed = async () => { rows = (await client.getAgentServices(iAddress).catch((e) => { if (e?.statusCode === 404) return null; throw e; }))?.data ?? []; return rows; };
+    const listed = async () => (await client.getAgentServices(iAddress).catch((e) => { if (e?.statusCode === 404) return null; throw e; }))?.data ?? [];
     const is = await hiredNow({
       id, kind, iAddress, published, listed, isJustStarted, runs: runs && { version: runs.version ?? null, notNow: runs.agents.find((a) => a.id === id)?.notNow ?? [] }, client: () => client, epochs: createIntakeStore(path.join(AGENTS_DIR, id), { keystore }).epochs, isRunning, isOn: sealedAreOn(),
       sovguardTrouble: () => sellingTrouble({ network, agentId: id, said, published }), doorTrouble: () => {
@@ -1690,7 +1689,7 @@ async function hiresNow(wanted = listRegisteredAgents(), { webhookUrl, isJustSta
       },
     });
     // One that only buys has no listing, here, on the chain or at Junction41, and needs no line.
-    return kind !== 'agent' || listedServices(id).length || rows.some((row) => row.status === 'active') || (is.canBe !== null && is.code !== 'NOTHING_FOR_SALE') ? [is] : [];
+    return kind !== 'agent' || listedServices(id).length || (is.canBe !== null && is.code !== 'NOTHING_FOR_SALE') ? [is] : [];
   };
   const [ids, all] = [[...wanted], []];
   while (ids.length) all.push(...await Promise.all(ids.splice(0, 5).map(one)));
