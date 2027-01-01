@@ -755,6 +755,9 @@ async function signAndAccept(client, { key, address }, job) {
 const program = new Command();
 /** What several commands say of the same option. */
 const TEXT_FILE = 'The same from a file, or from standard input with -. What stands on the command line can be read by every program here';
+const PAY_ANYWAY = 'Pay even though an earlier payment of this wallet still waits for its block';
+const WAIT_FOR_BLOCK = 'Where an earlier payment of this wallet still waits for its block: wait for that, up to 3 minutes, and pay then';
+const YES_TO_PAYING = 'Don\'t ask before it pays. With real money and without a terminal this needs J41_HEADLESS_MAINNET_PAY=1 as well';
 const WITHOUT_KEYS = 'For a sealed hire whose keys aren\'t on this computer: do it all the same, without words';
 
 function ensureDirs() {
@@ -3532,8 +3535,8 @@ program
   .option('--currency <c>', 'Payment currency', NATIVE_COIN)
   .option('--pay', 'Pay the seller and the fee, in one transaction, as soon as the seller has taken the order. Data that was bought is fetched, checked and opened then.')
   .option('--out <dir>', 'With --pay, for data: the folder for it, empty or not there yet. Without it: a folder of its own below this buyer\'s.')
-  .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s) then create+pay')
-  .option('--force', 'Ignore wallet-pending.json and broadcast anyway (same as wallet --force)')
+  .option('--wait', `With --pay. ${WAIT_FOR_BLOCK}`)
+  .option('--force', PAY_ANYWAY)
   .option('--yes', 'Skip the interactive confirmation (with --pay, mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
   .option('--json', 'Emit the result as one JSON object on stdout. Non-interactive, so it requires --yes.')
   .action(async (buyerAgentId, seller, options) => {
@@ -3951,10 +3954,10 @@ async function openDataOrder({ signIn, agent = null, keys, buyerAgentId, partsOf
 program
   .command('pay <buyer-agent-id> <job-id>')
   .description('Pay an existing job (dual seller + platform fee). Honours wallet-pending.json.')
-  .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
+  .option('--yes', YES_TO_PAYING)
   .option('--json', 'One JSON object on stdout. Requires --yes.')
-  .option('--wait', 'Poll until wallet-pending clears (max 180s) then pay')
-  .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--wait', WAIT_FOR_BLOCK)
+  .option('--force', PAY_ANYWAY)
   .option('--pay-again', 'Send a new payment once an earlier one for this job can never go through any more. Without it the command says from when on')
   .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found the earlier payment in your wallet: report this transaction, send nothing')
@@ -4413,9 +4416,9 @@ program
 
 program
   .command('complete <buyer-agent-id> <job-id>')
-  .description('Buyer confirms delivery (SDK completeJob), then publishes pending buyer inbox job_record, review, and attestation items.')
-  .option('--rating <n>', '1-5. Submits the review after complete. --yes and --json do not ask.')
-  .option('--message <text>', 'Review text when a rating is submitted')
+  .description('You have what you hired for, and the hire is over. A rented computer ends at once, also with time left. Then the record of the hire and your review are written on your VerusID, where everybody can read them.')
+  .option('--rating <n>', 'Your review in stars, 1 to 5. Without it you are asked, but not with --yes or --json')
+  .option('--message <text>', 'What your review says, with --rating. Everybody can read it')
   .option('--without-keys', WITHOUT_KEYS)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
@@ -4962,21 +4965,21 @@ program
 
 program
   .command('extend <buyer-agent-id> <job-id>')
-  .description('Request a job extension and dual-pay it (labour in_progress/paused; GPU Cat-1 including delivered)')
-  .option('--amount <n>', 'Extension amount in the listing currency (required unless --txid)')
-  .option('--reason <text>', 'Why the extra time/budget is needed')
+  .description('More work, more time with a computer, or more calls of a model, in a hire that you have. Once the seller has agreed it is paid from your wallet, with the fee of Junction41.')
+  .option('--amount <n>', 'What you pay for it, without the fee, in the currency of the hire. Needed, except with --request or --txid')
+  .option('--reason <text>', 'What it is for, in your words. The seller reads it')
   .option('--reason-file <file>', TEXT_FILE)
   .option('--request <id>', 'A sealed hire: agree to this request of the seller, and pay it. The amount is the one that the seller wrote')
   .option('--request-id <id>', 'A sealed hire: your own number for this request. The same again asks and pays once')
-  .option('--pay', 'Broadcast dual payment after request (default on)', true)
-  .option('--no-pay', 'Request the extension without broadcasting payment')
-  .option('--wait', 'With --pay: poll until wallet-pending clears (max 180s)')
-  .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--pay', 'Pay as soon as the seller has agreed. It does so without this word too', true)
+  .option('--no-pay', 'Only ask the seller. Nothing is paid yet')
+  .option('--wait', WAIT_FOR_BLOCK)
+  .option('--force', PAY_ANYWAY)
   .option('--pay-again', 'Send a new payment once an earlier one for an extension of this job can never go through any more. Without it the command says from when on')
   .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
-  .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
+  .option('--yes', YES_TO_PAYING)
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('EXTEND_FAILED', async (at, buyerAgentId, jobId, options) => {
     at.jobId = jobId;
@@ -5406,13 +5409,13 @@ program
 program
   .command('pay-rework <buyer-agent-id> <job-id>')
   .description('Pay the seller\'s invoice for redoing a job that you accepted (rework-accept): the seller\'s part and the platform fee in one transaction, or only the part that is still open.')
-  .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--force', PAY_ANYWAY)
   .option('--pay-again', 'Send a new payment once an earlier one for the rework can never go through any more. Without it the command says from when on')
   .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--amount <coins>', REWORK_AMOUNT_OPTION)
-  .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
+  .option('--yes', YES_TO_PAYING)
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REWORK_PAY_FAILED', async (at, buyerAgentId, jobId, options) => {
     at.jobId = jobId;
@@ -5632,8 +5635,8 @@ async function modelKeyOf({ buyerAgentId, keys, agent, seller, fail, say = () =>
 
 program
   .command('access <buyer-agent-id> <seller>')
-  .description('Request ECDH API access from a model / api-endpoint seller (not a labour hire)')
-  .option('--json', 'One JSON object on stdout (includes apiKey). Requires --yes.')
+  .description('The key and the address for the calls of a model that you hired. The seller\'s program gives them, locked for this one alone, and the calls go straight to it.')
+  .option('--json', 'One JSON object on stdout, with the key in it. Requires --yes.')
   .option('--yes', 'Required with --json')
   .action(buyerAction('ACCESS_FAILED', async (at, buyerAgentId, seller, options) => {
     const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
@@ -11112,13 +11115,13 @@ program
 program
   .command('reactivate <buyer-agent-id> <job-id>')
   .description('Go on with a hire that its seller has paused. Where the terms of the hire say that this costs something, it is paid from your wallet, and you see the sum first.')
-  .option('--force', 'Ignore wallet-pending.json and broadcast anyway')
+  .option('--force', PAY_ANYWAY)
   .option('--pay-again', 'Send a new payment once an earlier one for this can never go through any more. Without it the command says from when on')
   .option('--risk-paying-twice', 'With --pay-again, if no coin of the earlier payment can be spent again: pay all the same. If the earlier one went through, you pay twice')
   .option('--txid <id>', 'You found that earlier payment in your wallet: report this transaction, send nothing')
   .option('--seller <name or i-address>', SELLER_OPTION)
   .option('--amount <coins>', 'The most that you want to pay for it, without the fee of Junction41. Needed with --yes or --json only where the terms of the hire can\'t be read')
-  .option('--yes', 'Skip the interactive confirmation (mainnet --yes still needs a TTY or J41_HEADLESS_MAINNET_PAY=1)')
+  .option('--yes', YES_TO_PAYING)
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(buyerAction('REACTIVATE_FAILED', async (at, buyerAgentId, jobId, options) => {
     at.jobId = jobId;
