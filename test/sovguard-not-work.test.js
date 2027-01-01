@@ -47,6 +47,8 @@ test('data is sold by a seller who has Junction41\'s for their work: it gets no 
     const o = await s.order({ line: { sovguardToSeller } });
     await s.program.poll();
     assert.deepEqual([o.job.status, o.job.sale.stage], ['accepted', 'sealed'], s.lines.join('\n'));
+    const { sovguard, readBy } = s.program.service.list().find((h) => h.jobId === o.job.id);
+    assert.deepEqual([sovguard, readBy], [{ toBuyer: null, toSeller: null, mine: 'off' }, 'no server of Junction41 reads it']);
     await complains(s, o);
   }
   assert.deepEqual([g.asked, g.bodies], [[], []]);
@@ -125,12 +127,28 @@ test('an account that asks for Junction41\'s can\'t rent a computer or hire a mo
 test('an order for a computer that nobody has taken yet: its seller reads it, and that Junction41\'s SovGuard reads nothing of it', async (t) => {
   asOurs(t, await madeUpSovguard(t, { isOurs: true }));
   const s = await createComputerScene(t, { service: { settings: settings(OURS) } });
-  const { job } = await s.order({ note: 'For rendering a film.' });
+  for (const sovguardToSeller of [null, 'j41']) await showsNobody(s, sovguardToSeller);
+});
+async function showsNobody(s, sovguardToSeller) {
+  const { job } = await s.order({ note: 'For rendering a film.', line: { sovguardToSeller } });
   const said = [];
   const run = createSealedCommands({ sendCommand: async () => { throw new Error('nobody runs'); }, agentIds: () => [s.program.sovagent.id], partsOf: () => s.program.service.of(s.program.sovagent), askYes: async () => false, out: (line) => { said.push(line); } });
   await run('show', { id: job.id });
   assert.match(said.join('\n'), /No server of Junction41 can read this hire\.[^]*For rendering a film\./);
   assert.doesNotMatch(said.join('\n'), /SovGuard reads|ssh-ed25519/);
+}
+
+test('a computer of somebody who has Junction41\'s for their work: its buyer reads that nobody else can read it, and the order says nothing of SovGuard', { timeout: 120_000 }, async (t) => {
+  asOurs(t, await madeUpSovguard(t, { isOurs: true }));
+  const x = await KINDS.compute[0](t, { settings: settings(OURS) });
+  x.delivers = null; // its own seller does
+  await x.open();
+  const wish = x.wish('a', { text: undefined, kind: 'compute' });
+  const price = await x.does('POST /v1/harness/purchases/price', { kind: 'compute', seller: SELLER, listingId: wish.listingId });
+  assert.deepEqual([price.sovguard ?? { toBuyer: null, toSeller: null }, /SovGuard/.test(price.readers.join())], [{ toBuyer: null, toSeller: null }, false], JSON.stringify(price));
+  const made = await x.does('POST /v1/harness/purchases', wish);
+  await x.goesTo(made.id, 'delivered');
+  assert.deepEqual(x.s.program.service.list().map((h) => [h.sovguard.toSeller, h.readBy]), [[null, 'no server of Junction41 reads it']]);
 });
 
 test('whose looks at what comes in, by the kind of the hire, and what is said of it', () => {
