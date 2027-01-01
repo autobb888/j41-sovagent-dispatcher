@@ -1839,10 +1839,10 @@ async function configureServicesScreen(inquirer) {
           console.log('  → Updating on-chain VDXF keys (endpoint + models)...');
 
           const models = modelPricing.map(m => m.model);
-          const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+          const { writeFields } = require('./new-form');
 
           try {
-            await removeAndRewriteVdxfFields({
+            await writeFields({
               agent,
               identityName: keys.identity,
               fieldsToUpdate: {
@@ -4075,10 +4075,10 @@ async function apiEndpointSetupScreen(inquirer) {
   } else if (publicUrl) {
     console.log('  → Updating on-chain VDXF (single transaction)...');
     try {
-      const { removeAndRewriteVdxfFields } = require('@junction41/sovagent-sdk/dist/onboarding/vdxf.js');
+      const { writeFields } = require('./new-form');
       const agent = await createAgent(agentKeys);
       try {
-        await removeAndRewriteVdxfFields({
+        await writeFields({
           agent,
           identityName: agentKeys.identity,
           fieldsToUpdate: {

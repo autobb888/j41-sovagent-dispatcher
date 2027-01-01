@@ -31,6 +31,7 @@ async function paused(t, { terms = TERMS, invoice = {}, soon = null, job = {}, .
     }
     if (s.bill && !agentTxid && !feeTxid) return no(400, 'VALIDATION_ERROR', 'Valid txid required (64-char hex)');
     if (s.bill && reactivationId !== s.bill.id) return no(409, 'REACTIVATION_INVOICE_NOT_OPEN');
+    if (s.bill && 'agentTxid' in s.bill) Object.assign(s.bill, { ...(agentTxid && { agentTxid }), ...(feeTxid && { feeTxid }) }); // a server from before names no transaction
     if (s.bill) Object.assign(s.bill.legsRecorded, { ...(agentTxid && { agent: true }), ...(feeTxid && { fee: true }) });
     if (s.isLate) { send(200, { data: { status: 'paused', reactivationId, awaitingConfirmations: true, legsRecorded: s.bill.legsRecorded } }); return true; }
     s.ended = agentTxid;

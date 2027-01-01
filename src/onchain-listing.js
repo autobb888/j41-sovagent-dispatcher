@@ -24,7 +24,7 @@ const { assertContentmultimapValueSizes, renameKeys } = sdkVdxf;
 const { verifyIdentityWrite } = require('./identity-update');
 const { keptWords } = require('./kept-coins');
 const { buildWith, orThatTheyWait } = require('./coins-wait');
-const { keepWrite, sendUpdate, whatWaits } = require('./last-write');
+const { noteWrite, standingIn, whatWaits } = require('./last-write');
 const { keyAddress, keyValue, namesOf, valueText, valuesOf } = require('./key-names');
 const { kindByName, parseListingKind } = require('./listing-kind');
 const newForm = require('./new-form');
@@ -783,7 +783,8 @@ function serviceStatusOf(s) {
 async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confirm = null, beforeSend = null }) {
   const raw = await client.getIdentityRaw();
   const stands = (raw && raw.data) || raw;
-  const waits = await whatWaits(client, key.iAddress, stands?.prevOutput?.txid);
+  const own = key.iAddress ?? stands?.identity?.identityaddress;
+  const waits = await whatWaits(client, own, standingIn(stands));
   if (waits) throw waits;
   const identityData = await newForm.withContent(client, stands);
   let planned = plan(identityData);
@@ -824,9 +825,7 @@ async function writeIdentityUpdate({ client, key, plan, expiryForIdentity, confi
   // other contentmultimap key byte-for-byte, ...) is unchanged. Whatever builder was passed.
   verifyIdentityWrite({ identityData, iAddress: key.iAddress, txHex: rawhex, vdxfAdditions: additionsNow(), network: key.network });
   await beforeSend?.(rawhex);
-  const txResult = await sendUpdate(client, rawhex);
-  const txid = typeof txResult === 'string' ? txResult : (txResult && txResult.txid) || null;
-  keepWrite(key.iAddress, txid);
+  const txid = await noteWrite(own, client.broadcast(rawhex).then((is) => (typeof is === 'string' ? is : is?.txid || null)));
   return { written: true, txid, planned };
 }
 

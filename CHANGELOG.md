@@ -89,6 +89,7 @@ below which parent a new name stands, and the program shows the name whole befor
 - For data and skills: `sealed: true` in what `hire`, `pay`, `data-open` and `data-purchases` answer, and in a purchase of the local door, with its `readers`. New codes: `SELLER_PROGRAM_TOO_OLD`, `HIRE_KIND_NOT_YET`, `SELLER_KEY_CHANGED`,
   `SALE_PROOF_NEEDED`, `SALE_KEY_OTHER`, `DATASET_OLD_FORM`, and `SALE_NOT_LISTED`, `SALE_NOT_SOLD_SO`, `SALE_FREE` and `SALE_TOO_LARGE` for what can't be bought. `sale` is gone from the answers for new orders.
 - `FORM_OVER`: an order of a kind that this version can't make sealed yet. Nothing was ordered.
+- `reactivate --json` has `unusedPayments` (`reactivationId`, `txid`, `amount`) where an earlier payment for going on was for another pause and doesn't count for this one. Show it to support.
 - `refund.pending_approval` has `refundPercent` where a share of a hire goes back. It is null where you still have to say how much goes back, and `amount` is the whole price then.
 
 **Before you go back to 3.1**
@@ -97,6 +98,8 @@ below which parent a new name stands, and the program shows the name whole befor
 - **Names below the five new parents:** 3.1 doesn't know them. Junction41 answers it 409 `KEY_NAMES_TOO_NEW` for these, so it takes no hire for them and writes nothing until you have this version again.
 - **Sealed orders for data and skills:** 3.1 can't open them, as a buyer or as a seller. Let the open ones come to their end first.
 - **One key in two folders,** as `--also` makes them: 3.1 keeps the note of a payment for each folder by itself and counts the same coins twice in `wallet`. Pay from one of the folders only.
+- **A `reactivate` that isn't through:** finish it first, until it says that the hire goes on. 3.1 sends no payment with it and doesn't know that one was sent, so that payment is never reported and doesn't count.
+- **Disputes that only you can answer:** `refunds list` shows them. Answer them first: 3.1 never tells you of one.
 
 ## 3.1.1 (31 December 2026)
 

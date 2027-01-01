@@ -47,7 +47,7 @@ const sentenceOf = (id, { agentId, amount, currency, buyer, isNothing, endsAt })
 /**
  * One of them was seen. Says it where it is due, sends the event once, and tells the buyer once, tried again with each look until it went out.
  * @param {object} o
- * @param {Map<string, number>} o.saidAt - when this run of the program said which
+ * @param {Map<string, number>} o.saidAt - when this run of the program said what: the job, or a line that isn't the same each time
  * @param {(text: string) => Promise<void>} o.tellBuyer
  */
 async function seen({ dir, id, is, saidAt, say, emit, tellBuyer, now = Date.now }) {
@@ -57,7 +57,11 @@ async function seen({ dir, id, is, saidAt, say, emit, tellBuyer, now = Date.now 
     saidAt.set(id, now());
   }
   if (!before?.isTold) emit('dispute.needs_answer', { jobId: id, agentId: is.agentId, endsAt: is.endsAt, amount: is.amount, currency: is.currency, buyer: is.buyer });
-  const isBuyerTold = Boolean(before?.isBuyerTold) || await tellBuyer(TO_BUYER).then(() => true, (e) => { say(`The buyer of ${id} couldn't be told that you answer their dispute yourself (${untrusted(e.message, 200)}). It is tried again.`); return false; });
+  const isBuyerTold = Boolean(before?.isBuyerTold) || await tellBuyer(TO_BUYER).then(() => true, (e) => {
+    const line = `The buyer of ${id} couldn't be told that you answer their dispute yourself (${untrusted(e.message, 200)}). It is tried again.`;
+    if (now() - (saidAt.get(line) ?? -Infinity) >= DAY_MS) { say(line); saidAt.set(line, now()); }
+    return false;
+  });
   change(dir, (all) => { all[id] = { ...is, isTold: true, isBuyerTold }; });
 }
 
