@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scene, pays, lies, JOB, BUYER, SELLER, THIEF } = require('./helpers/pay-scene');
+const { scene, onItsWay, pays, lies, JOB, BUYER, SELLER, THIEF } = require('./helpers/pay-scene');
 const { paused, TERMS } = require('./helpers/paused-scene');
 const { newBuyer, newJob, offerFacts } = require('./helpers/signed-hire');
 const { REVIEW } = require('./helpers/offers');
@@ -143,6 +143,18 @@ test('a hire that was paid for on the website or a phone in between is seen as p
   const before = await paused(t, { invoice: { ...none, ...named } });
   const { out: is } = await before.run(GO_ON);
   assert.deepEqual([is.code, is.txid, before.s.broadcasts], ['REACTIVATION_AWAITING_CONFIRMATION', agentTxid, []], JSON.stringify(is));
+});
+
+test('going on that was paid with a phone, and whose payment waits for its block, isn\'t paid a second time', async (t) => {
+  const X = 'cd'.repeat(32);
+  for (const [sides, legsRecorded, sends] of [[['labour', 'fee'], {}, false], [['labour'], {}, false], [['fee'], {}, false], [['fee'], { fee: true }, true]]) { // one that is on record already isn't waited for
+    const { s, run } = await paused(t, { job: { paymentsSeen: onItsWay('react:re-1', X, sides) }, invoice: { legsRecorded: { agent: false, fee: false, ...legsRecorded } } });
+    const { out } = await run(GO_ON);
+    if (sends) { assert.deepEqual([out.ok, s.broadcasts.length], [true, 1], JSON.stringify(out)); continue; }
+    assert.deepEqual([out.ok, out.code, out.txid, out.retryable, s.broadcasts, s.goneOn], [false, 'PAY_ALREADY_SENT', X, true, [], []], JSON.stringify(out));
+  }
+  const { s, run } = await paused(t, { job: { paymentsSeen: onItsWay('react:re-0', X) } });
+  assert.deepEqual([(await run(GO_ON)).out.ok, s.broadcasts.length], [true, 1], 'one for an earlier pause is no payment for this one');
 });
 
 test('a payment that waits for its block is said as that: paid, and the hire goes on by itself', async (t) => {

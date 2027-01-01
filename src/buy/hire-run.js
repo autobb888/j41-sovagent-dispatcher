@@ -507,7 +507,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       } finally { takeBack(); }
       if (!paid.ok) {
         const unpaid = `Job ${job.id} is created, but not paid: ${paid.message} Do not hire again; pay it with: j41-dispatcher pay ${buyerAgentId} ${job.id}`;
-        fail(paid.code, paid.retryable ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });
+        fail(paid.code, paid.retryable && paid.code !== 'PAY_ALREADY_SENT' ? unpaid : paid.message, { jobId: job.id, txid: paid.txid, recorded: paid.recorded, ...(paid.retryable ? { retryable: true } : {}) });
       }
       txid = paid.txid;
       at.txid = txid;

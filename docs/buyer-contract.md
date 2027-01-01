@@ -217,6 +217,15 @@ Nothing is filed with any of these.
 
 `inspect --json` stays `jobId`, `status`, `dispute`, and `refund_txid`.
 
+**On its way:** `payments_waiting` lists payments that don't count yet: `txid`, `of` (`hire`, `more` for more time or work, `rework` or `going_on`), `parts` (`seller`, `fee`), `confirmations` and `required`.
+They count by themselves, so don't pay again. `pay_by` is there while an accepted hire isn't paid: it is kept for you until then.
+
+**Paid twice:** `paid_twice` is there where you paid a part of this hire a second time: `txid`, `part` (`seller` or `fee`), `amount`, `status` (`owed` or `refunded`), `refundTxid`, and `message`, Junction41's own words of who owes it to you.
+
+**Payments that Junction41 can't place:** `unplaced` of a hire, and of each order in `inspect <buyer> --orders`, is there where there are any: `txid`, `reason`, `message` (Junction41's own sentence, or `null`) and `until` (or `null`: when it goes back to you).
+`ambiguous`: it fits more than one of your orders, and counts for none until Junction41's part of one of them is paid. Until then `pay` doesn't pay that order (`PAY_UNPLACED`): pay Junction41's part on the website.
+`extra`: it came on top of what was paid already, and Junction41 still looks at it. Once it is some blocks deep, it stands in `paid_twice` of the hire that it belongs to.
+
 **Work that the seller promised after a complaint** (`status` is `rework`): `inspect` has `dispute_from`, and `job-chat` and the `state` of a sealed hire have `disputeFrom`. That is until when the seller has for it: from then on `dispute` can
 be filed anew, if the work isn't there. `null`: their time hasn't begun, because the work has a price that isn't paid yet. Before that time `dispute` is refused, and nothing is filed. The field isn't there where Junction41 couldn't be asked.
 
@@ -352,7 +361,8 @@ How a payment of `hire --pay`, `pay`, `extend` or `reactivate` can end without `
 | `PAY_COINS_SPENT` | `--pay-again`, but no coin of the first payment can be spent any more. Nothing was sent. Most likely the first one went through: look in the wallet, and report it with `--txid <id>`. See below |
 | `PAY_NOT_REPORTED` | it went out, and Junction41 has not recorded it yet; the same command reports it again |
 | `PAY_PENDING`, `PAY_BUSY` | another payment is leaving this wallet, or another program is paying for the same. Nothing was sent |
-| `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already. Nothing was sent |
+| `PAY_ALREADY_PAID`, `PAY_ALREADY_SENT` | Junction41 has a payment for it already, or has seen one on the chain that waits for its block, as from a phone. Nothing was sent, and neither `--force` nor `--pay-again` changes that. The same holds for more time, a rework and going on. `retryable: true`: it isn't counted yet, so look again in a few minutes |
+| `PAY_UNPLACED` | A payment of yours, `txid`, fits this order and another one of yours, so Junction41 can't say yet which one it paid. Nothing was sent, and no option changes that. Don't pay the seller again: pay Junction41's part of the order that it is for on the website, and it counts |
 | `PAY_SELLER_DIFFERS` | Junction41 names another seller for this job than the one it was ordered from, or than `--seller`. Nothing was paid. Don't pay for it in another way either: tell support |
 | `PAY_SELLER_UNKNOWN` | the job wasn't ordered on this computer, or with an older version, so whom it was ordered from isn't known here. Nothing was paid: add `--seller <name or i-address>` with the seller that you ordered from. Don't take it from Junction41's answer about the job: that is what is checked |
 | `PAY_AMOUNT_UNKNOWN` | the job wasn't ordered on this computer, or with an older version, so what you agreed to isn't known here. The same in `pay-rework` for a rework that was accepted on the website, or before `2.42.0`. Nothing was paid: add `--amount <coins>` with what you agreed to, without the fee |

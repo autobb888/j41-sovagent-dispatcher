@@ -4,9 +4,9 @@
  * nothing is paid a second time (hire-payment.js).
  */
 const path = require('node:path');
-const { planHirePayment, buyerOwnsJob, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
+const { planHirePayment, buyerOwnsJob, jobAlreadyPaid, paymentSeen, whyNotPayable } = require('../hire-pay');
 const { sellerPicks, takenByNow } = require('../seller-picks');
-const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, besides, othersOf } = require('../hire-payment');
+const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, seenAlready, attemptsOf, besides, othersOf } = require('../hire-payment');
 const { isSealedSale } = require('../job-payment');
 const { saidOf } = require('../own-fault');
 const { isTxid } = require('../money-outcome');
@@ -117,6 +117,8 @@ async function pay({ at, tools, buyerAgentId, jobId, options, isOnce = false, sa
   }
   const no = whyNotPayable(job);
   if (no) fail(no.code, no.message, { jobId: job.id, status: job.status });
+  const seen = paymentSeen(job, `hire:${job.id}`); // said before anybody is asked, and looked at again right before the money goes
+  if (seen) { const is = seenAlready(parts, seen); fail(is.code, is.message, { jobId: job.id, txid: is.txid, retryable: is.retryable }); }
   if (!sealed && job.status === 'requested' && sellerPicks(await agent.client.getAgent(job.sellerVerusId))) {
     await takenByNow({ job }).catch((e) => fail(e.code, `${e.message} Pay it once the seller has taken it.`, { jobId: job.id, retryable: true }));
   }

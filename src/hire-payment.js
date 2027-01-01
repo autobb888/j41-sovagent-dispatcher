@@ -25,7 +25,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { planHirePayment, sendOutcome } = require('./hire-pay');
+const { planHirePayment, sendOutcome, unplacedWords } = require('./hire-pay');
 const { acquireFileLock, releaseFileLock } = require('./file-lock');
 const { lookAt } = require('./chain-rpc');
 const { flushFolder, makeFolder } = require('./disk-files');
@@ -659,6 +659,7 @@ const saysWhom = (outputs) => Array.isArray(outputs) && outputs.length > 0 && ou
  * that may be live. `unsent()` is called if this call sent nothing: the place that the spend gate took is given back. `again` sends a new payment in place of one that can never go through; `mayPayTwice`: also if it can spend no
  * coin of that one, by the owner's word; `force` ignores the stamp.
  * `askPlatform` gives the transaction Junction41 has for this payment by now: it may have been paid on the website or a phone.
+ * `seenNow` gives the one that it has seen on the chain and that waits for its block (paymentSeen in hire-pay.js). Neither is paid beside, whatever was said.
  * `send(onBuilt, {spendOneOf})` hands the signed transaction to onBuilt before it leaves, and spends one of these coins if there
  * are any (the SDK's option); `resend(rawhex)` sends the same one again, and `node` is the Verus node that this computer asks:
  * {height(), lookup(txid), lookAt} (seller-address.js, ownNode). `isShielded`: it is paid from a shielded note (hire-shield-run.js), not
@@ -685,7 +686,9 @@ async function payOnce(p) {
     if (later) return { result: { txid: null, ...later } };
     const inWallet = async () => {
       const paidElsewhere = p.askPlatform ? await p.askPlatform() : null;
-      return paidElsewhere ? { refused: await resume({ ...p, platformTxid: paidElsewhere }, file) } : send(p, file, Boolean(earlier));
+      if (paidElsewhere) return { refused: await resume({ ...p, platformTxid: paidElsewhere }, file) };
+      const onItsWay = await p.seenNow?.();
+      return onItsWay ? { refused: seenAlready(p, onItsWay) } : send(p, file, Boolean(earlier));
     };
     const r = p.stamps.lockPath ? await locked(p.stamps.lockPath, p.lockMs || 2000, inWallet) : await inWallet();
     if (r === null) return { result: busy('Another payment is leaving this wallet right now.', p.stamps.lockPath) };
@@ -698,6 +701,16 @@ async function payOnce(p) {
       message: `${end.ok ? `The payment for ${told(p).what} went out (transaction ${end.txid}), and Junction41 has it on record.` : end.message} But this machine could not write down: ${r.unsaved.join(', ')}. Do not pay again, and keep this transaction id.`,
     } };
   });
+}
+
+/** Why nothing is paid beside a payment that Junction41 has seen and that waits for its block, or that it can't place (paymentSeen in hire-pay.js). */
+function seenAlready(p, { txid, side, unplaced = null }) {
+  const { what, report: lookAgain } = told(p); // never `hire`: that would order once more
+  if (unplaced) return { ok: false, code: 'PAY_UNPLACED', txid, mayPayAgain: false, message: unplacedWords(unplaced, what, 'Nothing was sent now.') };
+  return {
+    ok: false, code: 'PAY_ALREADY_SENT', txid, mayPayAgain: false, retryable: true,
+    message: `${side === 'fee' ? `Junction41's part for ${what} is paid already` : `There is a payment for ${what} already`} (transaction ${txid}). It waits for its block, and counts then. Nothing was sent now. To look again in a few minutes: ${lookAgain}`,
+  };
 }
 
 /** False if it failed, which is said. */
@@ -851,4 +864,4 @@ async function send(p, file, replaces) {
   return { unsaved, note: after };
 }
 
-module.exports = { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, paidOnTop, noteOfPayment, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, reactivationNotes, isTracked, besides, othersOf };
+module.exports = { payJobOnce, seenAlready, resumeJobPayment, adoptPayment, settlePayment, settleTold, paymentOnFile, paidOnTop, noteOfPayment, openPayments, markTold, attemptsOf, extensionNotes, reworkNotes, reactivationNotes, isTracked, besides, othersOf };

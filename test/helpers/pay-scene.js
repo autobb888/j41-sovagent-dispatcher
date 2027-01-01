@@ -108,6 +108,8 @@ async function platform(s) {
         if (s.jobFails) return send(400, { error: { code: 'BROKEN', message: 'no' } });
         ok(s.job);
         if (s.paidMeanwhile) s.job = { ...s.job, payment: { ...s.job.payment, txid: s.paidMeanwhile } };
+        if (s.seenMeanwhile) s.job = { ...s.job, paymentsSeen: s.seenMeanwhile };
+        if (s.unplacedMeanwhile) s.job = { ...s.job, paymentAmbiguities: s.unplacedMeanwhile };
         return undefined;
       }
       // What `pay-shielded` asks. Its lightwalletd is here too (fixtures/shielded-wallet.js), and s.shielded is what that one got.
@@ -240,6 +242,9 @@ async function scene(t, { noted = SELLER, redoAt = 1, me = generateKeypair('veru
   return { s, run, script, stamps, orderedBefore, ledger, home, url };
 }
 
+/** What Junction41 says of a payment that it has seen on the chain and that waits for its block: for `leg` (hire:, ext: or react: with its id), the seller's part, its own, or both. */
+const onItsWay = (leg, txid, sides = ['labour', 'fee']) => sides.map((side) => ({ txid, leg, side, confirmations: 0, required: 1 }));
+
 /** Does the transaction pay this address? */
 const pays = (rawhex, address) => rawhex.includes(address.startsWith('i') ? buildP2IDScript(address).toString('hex') : outputScriptFor(address, 'verustest'));
 /** Junction41 names somebody else's address, for the job and everywhere. With `asSeller` it calls that one the seller, too. */
@@ -250,4 +255,4 @@ function lies(s, { asSeller = false } = {}) {
   return address;
 }
 
-module.exports = { scene, idOf, pays, lies, iAddress, JOB, BUYER, SELLER, THIEF, NAME };
+module.exports = { scene, idOf, pays, lies, iAddress, JOB, BUYER, SELLER, THIEF, NAME, onItsWay };

@@ -11,7 +11,7 @@ const path = require('node:path');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { partyOf } = require('../src/job-parties');
 const { coinsOf } = require('../src/tx-coins');
-const { scene, idOf, pays, lies, JOB, BUYER, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
+const { scene, idOf, onItsWay, pays, lies, JOB, BUYER, SELLER, THIEF, NAME } = require('./helpers/pay-scene');
 
 const ON_DISK = path.join(__dirname, 'fixtures', 'on-disk.js');
 
@@ -127,7 +127,7 @@ test('who is paid must be the seller by the Verus node that this computer asks, 
     assert.deepEqual([good.out.ok, good.out.message, s.broadcasts.length], [true, undefined, 1], what);
     const who = ['getinfo', `getidentity ${SELLER}`, 'getblockcount'];
     // Before the order: what does the seller's VerusID say of their key and their listing, and what does the buyer's own account say of who checks what comes in? And after it: whose is the seller's yes?
-    const sealed = isHire ? [...who, `getidentity ${SELLER} 1000`, `getidentity ${BUYER}`, `getidentity ${BUYER}`, 'getblockcount', `getidentity ${SELLER} 1000`] : [];
+    const sealed = isHire ? [...who, `getidentity ${SELLER} 1000`, `getidentity ${BUYER}`, 'getblockcount', `getidentity ${SELLER} 1000`] : [];
     assert.deepEqual(s.asked, [...who, ...sealed, 'getblockcount'], `${what}: one question, how far the node is for that and for the payment's last block, and once which chain it is`);
     assert.ok(pays(s.broadcasts[0], s.job.payment.address));
 
@@ -578,6 +578,170 @@ test('pay: paid on the website after the command read the job: nothing is sent',
   const { s, run } = await scene(t, { paidMeanwhile: 'cd'.repeat(32) });
   const r = await run(['pay', 'agent-1', JOB]);
   assert.deepEqual([r.out.code, r.out.txid, s.broadcasts.length], ['PAY_ALREADY_SENT', 'cd'.repeat(32), 0], JSON.stringify(r.out));
+});
+
+test('pay: a payment from a phone that waits for its block isn\'t made a second time, and no word gets past that', async (t) => {
+  const X = 'cd'.repeat(32);
+  for (const sides of [['labour', 'fee'], ['labour'], ['fee']]) {
+    for (const when of ['before', 'in the last look']) {
+      const { s, run, script } = await scene(t);
+      const seen = onItsWay(`hire:${JOB}`, X, sides);
+      if (when === 'before') s.job.paymentsSeen = seen; else s.seenMeanwhile = seen;
+      for (const more of when === 'before' ? [[], ['--force'], ['--pay-again'], ['--pay-again', '--risk-paying-twice']] : [[]]) {
+        const { out } = await run(['pay', 'agent-1', JOB, ...more]); // with --json and --yes
+        assert.deepEqual([out.ok, out.code, out.txid, out.retryable, s.broadcasts.length], [false, 'PAY_ALREADY_SENT', X, true, 0], `${sides} ${when} ${more}: ${JSON.stringify(out)}`);
+        assert.match(out.message, sides[0] === 'fee' ? /^Junction41's part for job .* is paid already \(transaction cd.*waits for its block.*Nothing was sent now/ : /^There is a payment for job .* already \(transaction cd.*waits for its block.*Nothing was sent now/);
+      }
+      if (when === 'before') {
+        const asked = await run(['pay', 'agent-1', JOB], { typed: 'y\n' });
+        assert.ok(!/\(y\/N\)/i.test(asked.stdout), `nobody is asked for a yes: ${asked.stdout}`);
+        assert.match(await script(), /PAY_ALREADY_SENT/);
+        assert.equal(s.broadcasts.length, 0);
+      }
+    }
+  }
+  // What pays another part of the hire is no payment for this one.
+  const other = await scene(t);
+  other.s.job.paymentsSeen = [...onItsWay('ext:ext-9', X), { txid: 'no id', leg: `hire:${JOB}`, side: 'labour' }, null];
+  assert.equal((await other.run(['pay', 'agent-1', JOB])).out.code, 'PAID');
+  // Its own, which Junction41 saw before it heard of it, is finished and not refused.
+  const own = await scene(t);
+  await own.run(['pay', 'agent-1', JOB], { kill: true });
+  own.s.job.paymentsSeen = onItsWay(`hire:${JOB}`, idOf(own.s.broadcasts[0]));
+  own.s.known = true;
+  const { out } = await own.run(['pay', 'agent-1', JOB]);
+  assert.deepEqual([out.ok, out.txid, own.s.reported], [true, idOf(own.s.broadcasts[0]), [paysOnce(own.s)]], JSON.stringify(out));
+});
+
+test('hire --pay: paid with a phone before this program got to it: it is ordered, and isn\'t called unpaid', async (t) => {
+  const { s, run } = await scene(t, { seenMeanwhile: onItsWay(`hire:${JOB}`, 'cd'.repeat(32)) });
+  const { out } = await run(HIRE);
+  assert.deepEqual([out.ok, out.code, out.txid, out.jobId, out.ordered, out.retryable, s.broadcasts.length], [false, 'PAY_ALREADY_SENT', 'cd'.repeat(32), JOB, true, true, 0], JSON.stringify(out));
+  assert.match(out.message, new RegExp(`^There is a payment for job.* To look again in a few minutes: j41-dispatcher pay agent-1 ${JOB}$`));
+});
+
+/** A payment that fits this part of the hire, and something else as well. */
+const unplaced = (leg, txid, more = {}) => ({ txid, legs: [leg], reason: 'ambiguous', ...more });
+
+test('a payment that Junction41 can\'t place isn\'t made again, and its buyer reads what settles it', async (t) => {
+  const X = 'cd'.repeat(32);
+  const said = { message: 'Your payment of 2 VRSCTEST fits this order and one more.', until: '2027-01-02T10:00:30.000Z' };
+  for (const [more, words] of [[said, said.message], [{}, `Your payment ${X} fits more than one of your orders, so it counts for none yet.`]]) {
+    for (const when of ['before', 'in the last look']) {
+      const { s, run } = await scene(t);
+      const is = [unplaced(`hire:${JOB}`, X, more)];
+      // A newer Junction41 names it among the seen ones too, so that no website shows the code for the seller again.
+      const seen = more.message ? onItsWay(`hire:${JOB}`, X, ['labour']) : [];
+      if (when === 'before') Object.assign(s.job, { paymentAmbiguities: is, paymentsSeen: seen }); else Object.assign(s, { unplacedMeanwhile: is, seenMeanwhile: seen });
+      for (const how of when === 'before' ? [[], ['--force'], ['--pay-again', '--risk-paying-twice']] : [[]]) {
+        const { out } = await run(['pay', 'agent-1', JOB, ...how]);
+        assert.deepEqual([out.ok, out.code, out.txid, out.retryable, s.broadcasts.length], [false, 'PAY_UNPLACED', X, undefined, 0], JSON.stringify(out));
+        assert.equal(out.message, `${words} Nothing was sent now. Don't pay the seller again. If it is for job ${JOB}, pay Junction41's part of that on the website, and it counts.${more.until ? ' If that isn\'t settled by 2027-01-02 10:00 UTC, it goes back to you.' : ''}`);
+      }
+      // Once Junction41's part is there, nobody is sent to pay it.
+      s.job.paymentsSeen = [...seen, ...onItsWay(`hire:${JOB}`, 'ef'.repeat(32), ['fee'])];
+      const { out } = await run(['pay', 'agent-1', JOB]);
+      assert.deepEqual([out.code, out.txid, /website/.test(out.message), s.broadcasts.length], ['PAY_UNPLACED', X, false, 0], out.message);
+    }
+  }
+  // One that fits something else, and one that came on top of a hire that is paid, stop nothing here.
+  const other = await scene(t);
+  other.s.job.paymentAmbiguities = [unplaced('ext:ext-9', X), { ...unplaced(`hire:${JOB}`, X), reason: 'extra' }, { legs: null }, null];
+  assert.equal((await other.run(['pay', 'agent-1', JOB])).out.code, 'PAID');
+
+  const extend = await scene(t);
+  Object.assign(extend.s.job, { status: 'in_progress', paymentAmbiguities: [unplaced('ext:ext-1', X)] });
+  const { out } = await extend.run(['extend', 'agent-1', JOB, '--amount', '1']);
+  assert.deepEqual([out.code, extend.s.broadcasts.length], ['PAY_UNPLACED', 0], JSON.stringify(out));
+  assert.match(out.message, new RegExp(`If it is for extension ext-1 of job ${JOB}, pay Junction41's part `));
+});
+
+test('inspect: what was paid twice, in Junction41\'s own words, and a second payment that it still looks at', async (t) => {
+  const { s, run } = await scene(t);
+  const INSPECT = ['inspect', 'agent-1', JOB];
+  const none = await run(INSPECT);
+  assert.deepEqual(['paid_twice', 'unplaced'].map((k) => k in none.out), [false, false]);
+  const [X, Y, Z] = ['cd', 'ce', 'cf'].map((c) => c.repeat(32));
+  const owed = { txid: X, part: 'seller', leg: `hire:${JOB}`, amount: 2, status: 'owed', refundTxid: null, message: 'You paid 2 VRSCTEST twice. The seller owes you the second payment.' };
+  const back = { txid: Y, part: 'fee', leg: `hire:${JOB}`, amount: 0.1, status: 'refunded', refundTxid: Z, message: 'Junction41 sent its part back.\u001b[2J' };
+  s.job.payment.paidTwice = [owed, back];
+  const [W, V] = ['ca', 'cb'].map((c) => c.repeat(32));
+  const until = '2027-01-02T10:00:30.000Z';
+  s.job.paymentAmbiguities = [{ txid: Z, legs: [`hire:${JOB}`], reason: 'extra' }, unplaced(`hire:${JOB}`, W), unplaced(`hire:${JOB}`, V, { message: 'It fits two of your orders.\u001b[2J', until })];
+  s.job.payment.payBy = '2027-01-01T19:09:30.000Z';
+  s.job.paymentsSeen = onItsWay(`hire:${JOB}`, V, ['labour']); // a newer Junction41 names it there too, and it doesn't count by itself
+  const { out } = await run(INSPECT);
+  const { leg: _l, ...first } = owed;
+  const { leg: _m, ...second } = back;
+  assert.equal(out.payments_waiting, undefined);
+  assert.deepEqual([out.paid_twice, out.unplaced], [[first, second], [{ txid: Z, reason: 'extra', message: null, until: null }, { txid: W, reason: 'ambiguous', message: null, until: null }, { txid: V, reason: 'ambiguous', message: 'It fits two of your orders.\u001b[2J', until }]]);
+  const { stdout } = await run(INSPECT, { typed: '' });
+  assert.ok(stdout.includes(`  paid twice (transaction ${X}): ${owed.message}\n`), stdout);
+  assert.ok(stdout.includes(`  paid twice (transaction ${Y}): Junction41 sent its part back.`) && !stdout.includes('\u001b[2J'), stdout);
+  assert.match(stdout, new RegExp(`  one more payment came \\(transaction ${Z}\\)[^\\n]*shown here`));
+  const settle = 'Don\'t pay the seller again. If it is for this one, pay Junction41\'s part of that on the website, and it counts.';
+  assert.ok(stdout.includes(`  Your payment ${W} fits more than one of your orders, so it counts for none yet. ${settle}\n`), stdout);
+  assert.match(stdout, new RegExp(`  payment ${V}: It fits two of your orders\\.[^\\n]* ${settle} If that isn't settled by 2027-01-02 10:00 UTC, it goes back to you\\.\\n`));
+  assert.match(stdout, /  This hire is kept for you until 2027-01-01 19:09 UTC, and then it ends\.\n/);
+  assert.doesNotMatch(stdout, /To pay it:|waits for its block/);
+});
+
+test('inspect: a payment that waits for its block is named, with what it waits for and until when, and that it isn\'t to be made again', async (t) => {
+  const { s, run } = await scene(t);
+  const INSPECT = ['inspect', 'agent-1', JOB];
+  const [X, Y] = ['cd', 'ce'].map((c) => c.repeat(32));
+  const said = async () => ({ ...(await run(INSPECT)).out, text: (await run(INSPECT, { typed: '' })).stdout });
+  s.job.payment.payBy = '2027-01-01T19:09:30.000Z';
+  const none = await said();
+  assert.deepEqual([none.pay_by, none.payments_waiting], ['2027-01-01T19:09:30.000Z', undefined]);
+  assert.ok(none.text.includes(`  status: accepted\n  not paid yet. It is kept for you until 2027-01-01 19:09 UTC, and then it ends. To pay it: j41-dispatcher pay agent-1 ${JOB}\n`), none.text);
+
+  s.job.paymentsSeen = [...onItsWay(`hire:${JOB}`, X), { txid: 'no id\u001b[2J', leg: `hire:${JOB}`, side: 'labour' }, null];
+  const one = await said();
+  assert.deepEqual(one.payments_waiting, [{ txid: X, of: 'hire', parts: ['seller', 'fee'], confirmations: 0, required: 1 }]);
+  assert.ok(one.text.includes(`  payment: seen (transaction ${X}). It waits for its block, and counts by itself then. Don't pay again.\n  This hire is kept until 2027-01-01 19:09 UTC. If the payment isn't in a block by then, the hire ends, and what you paid is owed back to you.\n`), one.text);
+  assert.doesNotMatch(one.text, /not paid yet|no id/);
+
+  s.job.paymentsSeen = [{ txid: X, leg: `hire:${JOB}`, side: 'labour', confirmations: 2, required: 6 }, ...onItsWay('ext:e-1', Y, ['fee'])];
+  s.job.payment.payBy = null;
+  const more = await said();
+  assert.deepEqual(more.payments_waiting, [{ txid: X, of: 'hire', parts: ['seller'], confirmations: 2, required: 6 }, { txid: Y, of: 'more', parts: ['fee'], confirmations: 0, required: 1 }]);
+  assert.ok(more.text.includes(`  payment of the seller's part: seen (transaction ${X}). It has 2 of the 6 blocks that it needs, and counts by itself then. Don't pay again.\n  payment of Junction41's part for more time or work: seen (transaction ${Y}). It waits for its block,`), more.text);
+  assert.doesNotMatch(more.text, /kept/);
+
+  // On record already, and not deep enough yet: the same.
+  Object.assign(s.job, { paymentsSeen: [], payment: { ...s.job.payment, txid: X, platformFeeTxid: X, verified: false, platformFeeVerified: false } });
+  const recorded = await said();
+  assert.deepEqual(recorded.payments_waiting, [{ txid: X, of: 'hire', parts: ['seller', 'fee'], confirmations: null, required: null }]);
+  assert.match(recorded.text, new RegExp(`payment: seen \\(transaction ${X}\\)\\. It waits for its block`));
+  Object.assign(s.job.payment, { verified: true, platformFeeVerified: true });
+  assert.equal((await said()).payments_waiting, undefined);
+});
+
+test('pay: two at the same moment are one payment', async (t) => {
+  const { s, run } = await scene(t);
+  const both = await Promise.all([run(['pay', 'agent-1', JOB]), run(['pay', 'agent-1', JOB])]);
+  paysOnce(s);
+  assert.ok(both.some(({ out }) => out.ok), JSON.stringify(both.map((r) => r.out)));
+  for (const { out } of both) assert.ok(out.ok || ['PAY_BUSY', 'PAY_ALREADY_SENT', 'PAY_ALREADY_PAID', 'PAY_PENDING'].includes(out.code), JSON.stringify(out));
+});
+
+test('extend: more time that was paid with a phone and waits for its block isn\'t paid a second time', async (t) => {
+  const X = 'cd'.repeat(32);
+  for (const sides of [['labour', 'fee'], ['fee']]) {
+    const { s, run } = await scene(t);
+    s.job.status = 'in_progress';
+    s.job.paymentsSeen = onItsWay('ext:ext-1', X, sides);
+    const extend = ['extend', 'agent-1', JOB, '--amount', '1'];
+    for (const more of [[], ['--force']]) {
+      const { out } = await run([...extend, ...more]);
+      assert.deepEqual([out.ok, out.code, out.txid, out.retryable, s.broadcasts.length, s.extensions.length], [false, 'PAY_ALREADY_SENT', X, true, 0, 1], JSON.stringify(out));
+    }
+    // It never got into a block, and Junction41 doesn't see it any more.
+    s.job.paymentsSeen = onItsWay(`hire:${JOB}`, X);
+    const { out } = await run(extend);
+    assert.deepEqual([out.ok, out.extensionId, s.broadcasts.length], [true, 'ext-1', 1], JSON.stringify(out));
+  }
 });
 
 test('pay: a job that is over is not paid', async (t) => {

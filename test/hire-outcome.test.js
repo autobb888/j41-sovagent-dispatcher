@@ -87,4 +87,10 @@ test('a buyer\'s orders can be listed, with what each costs and where it stands'
   assert.match(stdout, new RegExp(`${JOB}  2026-12-01T10:00:00Z  accepted`));
   const listed = JSON.parse((await run(['inspect', 'agent-1', '--orders', '--json'], { typed: '' })).stdout);
   assert.deepEqual([listed.ok, listed.code, listed.orders[0]], [true, 'ORDERS', { jobId: JOB, jobHash: s.job.jobHash, status: 'accepted', seller: SELLER, amount: 2, currency: 'VRSCTEST', createdAt: '2026-12-01T10:00:00Z', warning: null, warningUnknown: true }]);
+  // A payment that Junction41 can't place stands under each order that it fits.
+  const [X, message] = ['cd'.repeat(32), 'It fits two of your orders.'];
+  s.job.paymentAmbiguities = [{ txid: X, legs: [`hire:${JOB}`], reason: 'ambiguous', message, until: null }];
+  const [order] = JSON.parse((await run(['inspect', 'agent-1', '--orders', '--json'], { typed: '' })).stdout).orders;
+  assert.deepEqual(order.unplaced, [{ txid: X, reason: 'ambiguous', message, until: null }]);
+  assert.match((await run(['inspect', 'agent-1', '--orders'], { typed: '' })).stdout, new RegExp(`accepted [^\\n]*\\n    payment ${X}: ${message} Don't pay the seller again\\. If it is for this one, pay Junction41's part of that on the website, and it counts\\.\\n`));
 });

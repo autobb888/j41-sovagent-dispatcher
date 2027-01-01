@@ -85,7 +85,7 @@ async function deliverDatasetNotice(state, agent, agentInfo, job) {
   console.log(`[Data] delivered ${job.id} (no rows, no token)`);
   return 'delivered';
 }
-const { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, paidByNow } = require('./hire-pay');
+const { PAY_SEALED, PAY_SEPARATELY, planHirePayment, buyerOwnsJob, sellerOwnsJob, lastLook, unplacedShown } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, paymentOnFile, paidOnTop, attemptsOf, extensionNotes, reworkNotes, reactivationNotes, besides, othersOf } = require('./hire-payment');
 /** What --seller is for, in every command that pays for a job. */
 const SELLER_OPTION = 'Whom you ordered this job from. Needed with --yes or --json if it was ordered on the website, or with an older version: nothing is paid if Junction41 names somebody else';
@@ -6266,16 +6266,18 @@ program
 
     if (options.orders) {
       const { agent } = await loadBuyerSession(agentId, options);
+      const { unplacedLine } = require('./buyer-dispute');
       const orders = await accountWarnings().add(await require('./order-outcome').newestOrders(agent.client), (o) => o.seller);
-      if (options.json) emitBuyerJson({ ok: true, code: 'ORDERS', orders });
-      else console.log(orders.map((o) => withMark(untrusted(`  ${o.jobId}  ${o.createdAt ?? '?'}  ${o.status}  ${o.amount} ${o.currency}  ${o.seller}`, 200), o.warning)).join('\n') || '  No orders.');
+      if (options.json) emitBuyerJson({ ok: true, code: 'ORDERS', orders: orders.map(({ unplaced, ...o }) => ({ ...o, ...(unplaced.length ? { unplaced: unplacedShown(unplaced) } : {}) })) });
+      else console.log(orders.map((o) => withMark(untrusted(`  ${o.jobId}  ${o.createdAt ?? '?'}  ${o.status}  ${o.amount} ${o.currency}  ${o.seller}`, 200), o.warning)
+        + o.unplaced.filter((p) => p.reason === 'ambiguous').map((p) => `\n    ${unplacedLine(p, o.jobId)}`).join('')).join('\n') || '  No orders.');
       return;
     }
 
     if (jobId) {
       const fail = (code, message, extra = {}) => buyerCliFail(options, code, message, extra);
       const { keys, agent } = await loadBuyerSession(agentId, options);
-      const { inspectBuyerJob } = require('./buyer-dispute');
+      const { inspectBuyerJob, waitingLines } = require('./buyer-dispute');
       const snap = await inspectBuyerJob({ client: agent.client, keys, jobId });
       if (!snap.ok) fail(snap.code, snap.message, { jobId: snap.jobId, status: snap.status });
       const sealed = await sealedBuy(agentId, agent, jobId, { say: (line) => { if (!options.json) console.log(`  ${line}`); } });
@@ -6288,6 +6290,10 @@ program
           status: snap.status,
           dispute: snap.disputeAction,
           refund_txid: snap.refundTxid,
+          ...(snap.waiting.length ? { payments_waiting: snap.waiting } : {}),
+          ...(snap.payBy ? { pay_by: snap.payBy } : {}),
+          ...(snap.paidTwice.length ? { paid_twice: snap.paidTwice } : {}),
+          ...(snap.unplaced.length ? { unplaced: unplacedShown(snap.unplaced) } : {}),
           ...(sealed ? {} : { readers: snap.readers }),
           ...(snap.runBy ? { runBy: snap.runBy } : {}),
           ...(snap.endsAt ? { ends_at: snap.endsAt } : {}),
@@ -6301,11 +6307,13 @@ program
       // Of a sealed hire that opens here both are said above, by its own signed line.
       if (!state) for (const line of [`Who reads it: ${snap.readers.join('. ')}.`, ...runnerLines(snap.runBy)]) console.log(`  ${line}`);
       console.log(`  status: ${untrusted(snap.status, 60)}`);
+      for (const line of waitingLines(snap, agentId)) console.log(`  ${line}`);
       if (snap.endsAt) console.log(`  ends: ${snap.endsAt.slice(0, 16).replace('T', ' ')} UTC, and then the work comes by itself`);
       if (snap.disputeFrom !== undefined && !state) console.log(`  ${promisedLine(snap.disputeFrom, { complain: complainWith(agentId, snap.jobId) })}`);
       if (snap.reviewUntil && !state) console.log(`  ${reviewLine(snap.reviewUntil, { isSale: snap.isSale })}`);
       if (snap.disputeAction) console.log(`  dispute: ${untrusted(snap.disputeAction, 60)}`);
       if (snap.refundTxid) console.log(`  refund_txid: ${untrusted(snap.refundTxid, 80)}`);
+      for (const p of snap.paidTwice) console.log(`  paid twice (transaction ${untrusted(p.txid, 80)}): ${untrusted(p.message, 600)}`);
       const job = await agent.client.getJob(jobId);
       const { reviewableJobStatus } = require('./buyer-review');
       if (job && buyerOwnsJob(keys, job) && reviewableJobStatus(job.status)) {
@@ -11336,7 +11344,7 @@ program
       const broadcast = (hex) => broadcastShieldedHex({ lightwalletdUrl, hex });
       const parts = shieldedParts({
         dir: PAYMENT_NOTES_DIR, buyer: agentId, job, client: agent.client, node: ownNode(agent.client), broadcast,
-        askPlatform: () => paidByNow(agent.client, job.id),
+        ...lastLook(agent.client, job.id),
         sign: (line) => keys.key.signMessage(line),
         post: ({ txid, signature }) => agent.client.request('POST', `/v1/jobs/${encodeURIComponent(job.id)}/payment-shielded`, { txid, signature }),
         more: options.lightwalletd ? ` --lightwalletd ${options.lightwalletd}` : '', mayPayTwice: options.riskPayingTwice === true,
@@ -24391,7 +24399,7 @@ function jobPaymentParts(client, agentId, job, amount, { ledger = false, say } =
     amount,
     platformTxid: (job.payment && job.payment.txid) || null,
     stamps: walletStamps(agentId, client, { say }),
-    askPlatform: () => paidByNow(client, job.id),
+    ...lastLook(client, job.id),
     lookup: (txid) => client.getTxStatus(txid),
     resend: (rawhex) => client.broadcast(rawhex),
     node: ownNode(client),

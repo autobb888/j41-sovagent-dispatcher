@@ -21,7 +21,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { parseVrscAmount } = require('../src/wallet.js');
 const { payJobOnce, resumeJobPayment, settlePayment, attemptsOf, besides } = require('../src/hire-payment.js');
-const { PAY_SEALED, PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, paidByNow } = require('../src/hire-pay.js');
+const { PAY_SEALED, PAY_SEPARATELY, buyerOwnsJob, whyNotPayable, lastLook } = require('../src/hire-pay.js');
 const { isSealedSale } = require('../src/job-payment.js');
 const { payeeOf, ownNode } = require('../src/seller-address.js');
 const { oneSpelling, spellAnswers } = require('../src/job-id.js');
@@ -107,7 +107,7 @@ async function payOneJob({
       dir: notesDir, jobId, buyer: identity, platformTxid: job.payment?.txid || null,
       olderIn: foldersOf(path.dirname(notesDir), iAddress),
       stamps: { load: () => null, save: () => {}, clear: () => {} }, // this wallet is the one in J41_WIF, not a dispatcher agent's
-      askPlatform: () => paidByNow(client, jobId),
+      ...lastLook(client, jobId),
       lookup: (txid) => client.getTxStatus(txid),
       resend: (rawhex) => client.broadcast(rawhex),
       node: ownNode(client, chain),

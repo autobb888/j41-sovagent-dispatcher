@@ -118,6 +118,9 @@ below which parent a new name stands, and the program shows the name whole befor
 **Paying**
 
 - **A VerusID made with `buyer add` pays for everything:** data, skills, more time, reworks and going on after a pause bring its money over by themselves, as a hire did.
+- **What was paid with a phone isn't paid again while it waits for its block:** `pay`, `hire --pay`, `extend`, `pay-rework`, `reactivate` and `pay-shielded` say that there is a payment already, with its transaction, and neither `--yes` nor
+  `--pay-again` changes that. The same for a payment that fits two of your orders: `pay`, `inspect` and the list of your orders say what settles it.
+- **`inspect` says what a hire waits for:** the payment that is on its way with its transaction and how deep it has to be, or that nothing is paid yet, and until when the hire is kept.
 - **A fault of this program is said in words,** with whether anything was paid, and what it was stands in `~/.j41/dispatcher/last-fault.txt` for a report.
 
 **What an account says of itself**

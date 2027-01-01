@@ -6,7 +6,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid } = require('./hire-pay');
+const { planHirePayment, buyerOwnsJob, dualPayTxids, feeAlreadyPaid, paymentSeen } = require('./hire-pay');
 const { permitFor } = require('./signer/permits');
 const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
@@ -204,6 +204,7 @@ async function runBuyerExtend({
         if (partOf(fresh) === 'fee') throw new Error(`${FEE_PAID.code}: ${FEE_PAID.message}`);
         return fresh.agentTxid || null;
       },
+      seenNow: async () => paymentSeen(await client.getJob(job.id), `ext:${ext.id}`),
       hint: { what: `extension ${ext.id} of job ${job.id}`, report: command, again: `${command} --pay-again` },
       lookup: (id) => client.getTxStatus(id),
       ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), node } : {}),

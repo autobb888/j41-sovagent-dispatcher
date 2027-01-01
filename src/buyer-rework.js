@@ -12,7 +12,7 @@
  *    invoice, as every payment here has (hire-payment.js). One transaction pays both parts (the seller's
  *    and the platform fee); when Junction41 has one of them already, only the other is paid.
  */
-const { buyerOwnsJob } = require('./hire-pay');
+const { buyerOwnsJob, paymentSeen } = require('./hire-pay');
 const { hireCode } = require('./sealed-hires/errors');
 const { payJobOnce, resumeJobPayment, adoptPayment, settleTold, openPayments, markTold, attemptsOf, isTracked, othersOf } = require('./hire-payment');
 const { isVerusAddr, loadSellerRecipientSet } = require('./hire');
@@ -192,6 +192,7 @@ async function runBuyerPayRework({
       }
       return null;
     },
+    seenNow: async () => paymentSeen(await client.getJob(job.id), `ext:${id}`, legs),
     lookup: (txid) => client.getTxStatus(txid),
     ...(typeof client.broadcast === 'function' ? { resend: (rawhex) => client.broadcast(rawhex), node } : {}),
     report: (txid) => client.payExtension(job.id, id, legs.agent ? txid : undefined, legs.fee ? txid : undefined),

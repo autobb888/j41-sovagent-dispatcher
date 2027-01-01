@@ -152,7 +152,7 @@ async function buildPreparedHire({ buildSpend, seedHex, plan, note, usePermit, o
  * @param {(line: string) => string} o.sign, @param {(body: {txid, signature}) => Promise<*>} o.post - the report to Junction41
  * @param {Function} o.recordSend, @param {Function} o.unsent - for the limits of the spend gate: it went out, or surely nothing did
  */
-function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, sign, post, more = '', mayPayTwice = false, recordSend, unsent }) {
+function shieldedParts({ dir, buyer, job, client, node, askPlatform, seenNow, broadcast, sign, post, more = '', mayPayTwice = false, recordSend, unsent }) {
   const { labourSats, feeSats } = costOf(job);
   const run = `j41-dispatcher pay-shielded ${buyer} ${job.id} --yes${more}`;
   return {
@@ -160,6 +160,7 @@ function shieldedParts({ dir, buyer, job, client, node, askPlatform, broadcast, 
     platformTxid: (job.payment && job.payment.txid) || null,
     stamps: { load: () => null, save: () => {}, clear: () => {} }, // it spends no output of the wallet
     askPlatform,
+    seenNow,
     lookup: (txid) => client.getTxStatus(txid),
     node,
     resend: broadcast,
