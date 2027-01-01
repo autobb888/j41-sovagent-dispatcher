@@ -70,8 +70,9 @@ function sshConfig({ files, folder, ask, shareIn }) {
  * @param {() => Promise<{host: string, port: number}|null>} o.place - where it is now, or null while the seller's program isn't there
  * @param {import('node:stream').Readable} o.input - what ssh says
  * @param {import('node:stream').Writable} o.output - what ssh hears
+ * @param {() => boolean} [o.isShared] - does the file have a place that the connections share? Then who finds one open can go through it
  */
-async function joinSsh({ place, input, output, connect = net.connect, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }), now = () => performance.now(), silentMs = SILENT_MS }) {
+async function joinSsh({ place, input, output, isShared = () => false, connect = net.connect, sleep = (ms) => new Promise((go) => { setTimeout(go, ms); }), now = () => performance.now(), silentMs = SILENT_MS }) {
   const first = await new Promise((go, no) => {
     const left = () => no(new HireError('WAY_IN_LEFT'));
     if (input.isTTY) { left(); return; }
@@ -92,7 +93,7 @@ async function joinSsh({ place, input, output, connect = net.connect, sleep = (m
     if (at) {
       if (await join(at)) return;
       takenSince ??= now();
-      if (now() - takenSince >= TAKEN_MS) throw new HireError('WAY_IN_TAKEN');
+      if (now() - takenSince >= TAKEN_MS) throw new HireError(isShared() ? 'WAY_IN_SHARED' : 'WAY_IN_TAKEN');
     } else if (now() - since >= AWAY_MS) throw away;
     await sleep(AGAIN_MS);
   }

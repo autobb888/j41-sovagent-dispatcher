@@ -43,6 +43,14 @@ test('a computer whose seller is away: the program hears what Junction41 says of
   await assert.rejects(accessOf({ buyer, hire: { kind: 'computer' } }), { status: 409, code: 'wrong_state', message: 'The seller\'s program isn\'t connected: for 6 minutes.', more: { cause: 'COMPUTE_EDGE_SELLER_AWAY', retryAfter: 30 } });
 });
 
+test('a computer behind the relay: the program reads that, because one connection at a time goes through there', async () => {
+  const way = { command: 'ssh …', host: 'h', port: 1, user: 'renter', fingerprint: 'f', keyFile: { name: 'a', text: 'x' }, hostFile: { name: 'b', text: 'y' } };
+  for (const isRelayed of [true, false]) {
+    const is = await accessOf({ buyer: { wayIn: async () => ({ ...way, isRelayed }) }, hire: { kind: 'computer' } });
+    assert.equal(is.relay, isRelayed);
+  }
+});
+
 test('a computer: what it costs and who can read it, then ordered and paid. Its way in is a command and two files, until the program is done with it', async (t) => {
   const x = await open(t, createComputerScene, 'compute');
   const { kind, seller, listingId } = x.wish('a');
@@ -61,7 +69,7 @@ test('a computer: what it costs and who can read it, then ordered and paid. Its 
   const is = await access(x, p.id);
   assert.equal(is.status, 200, JSON.stringify(is.body));
   const { how, command, host, port, user, fingerprint, files, ...rest } = is.data;
-  assert.deepEqual([how, typeof host, typeof port, typeof user, files.length, rest], ['ssh', 'string', 'number', 'string', 2, {}]);
+  assert.deepEqual([how, typeof host, typeof port, typeof user, files.length, rest], ['ssh', 'string', 'number', 'string', 2, { relay: false }]);
   assert.match(command, /^ssh -F none /);
   assert.match(fingerprint, /^SHA256:/);
   for (const { name } of files) { assert.match(name, /^\w[\w.-]{0,99}$/); assert.ok(command.includes(name), `${command}: ${name}`); }
@@ -90,7 +98,13 @@ test('a model: paid in advance with as much as the program says, and called at i
   assert.deepEqual([how, models, send], ['api', ['small'], { j41JobId: p.jobId }]);
   const key = files[0].text;
   assert.ok(!JSON.stringify({ ...is.data, files: null }).includes(key) && !kept(x).includes(key) && !x.log.includes(key));
-  const answer = await fetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'small', ...send, messages: [{ role: 'user', content: 'Hello' }] }) });
+  const call = () => fetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'small', ...send, messages: [{ role: 'user', content: 'Hello' }] }) });
+  let answer = await call();
+  for (let i = 0; answer.status === 409 && i < 50; i++) { // its seller's program opens the hire as soon as it has seen the payment
+    assert.equal((await answer.json()).code, 'SESSION_NOT_OPEN');
+    await new Promise((go) => { setTimeout(go, 100); });
+    answer = await call();
+  }
   assert.equal(answer.status, 200, await answer.text());
   assert.equal((await x.call(`POST /v1/harness/purchases/${p.id}/send-back`, { text: 'No.' })).code, 'wrong_state');
 

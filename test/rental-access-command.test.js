@@ -13,6 +13,7 @@ test('a rental from before every hire was sealed: rental-access prints host, por
   const block = cli.slice(start, end);
   assert.match(block, /if \(options\.out === undefined\) fail\('RENTAL_OUT'/, 'its key goes only where the buyer says');
   assert.match(block, /getRentalAccess\(jobId\)/);
+  assert.match(block, /One connection at a time goes through Junction41/);
   assert.equal(/\$\{[^}]*privateKey/.test(block), false);
   assert.equal(/console\.log\([^)\n]*privateKey/.test(block), false);
   assert.equal(/say\([^)\n]*privateKey/.test(block), false);

@@ -59,6 +59,7 @@ below which parent a new name stands, and the program shows the name whole befor
   it is on the right computer, and refuses any other. A computer that lets people in by a password only isn't offered any more, and its seller reads what to change.
 - **`rental-access <buyer> <job-id>` gives the way in:** one command for `ssh`, one for `scp`, and their files, in a folder that only you can open. They stay the same for the whole rental: Junction41's relay gives another port for each connection, and the
   command asks for the one of now. One connection at a time goes through the relay, so every further `ssh`, `scp` and editor shares the one that is open. Where somebody is in already, or the seller's program isn't there, you read that.
+  Programs at the local door read `relay`, and share a connection with `ssh`'s own options.
 - **The way into a computer lasts as long as its rental.** Before, a seller's program made the line to the relay thirty times and then no more, and a line that nobody used counted too. Now it is made again each time, also after a restart, and as soon as
   Junction41 is there again after it was away. It ends with the rental, and during a pause.
 - **The calls of a model go straight to its seller,** and not by an address of Junction41. `access` and `chat` ask the seller's program for the key. What a hire has paid for and what it has used is right again after a restart, and an answer that got lost

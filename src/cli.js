@@ -4405,6 +4405,7 @@ program
     const view = rentalAccessView(access);
     const pub = { host: view.host, port: view.port, user: view.user };
     for (const line of rentalAccessPrintLines(view)) say(line);
+    say('One connection at a time goes through Junction41\'s relay, and a second one reads "Connection reset by peer". So end one before you start the next.');
     if (!options.yes) {
       say('Preview only. Pass --yes to write the private key to --out. The key is not printed.');
       if (options.json) {

@@ -180,14 +180,15 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, ssh: its = 
     },
     /** What the file of `wayIn` starts for `ssh`: it joins the two (ssh-line.js). `input`, `output`: of this program. */
     async joinSsh(hire, folder, { input, output }) {
-      let isKnown = false;
+      let ssh = null;
       await joinSsh({
-        input, output, sleep,
+        input, output, sleep, isShared: () => Boolean(ssh?.shareIn),
         place: async () => {
-          if (isKnown) return buyer.relayOf(hire);
+          if (ssh) return buyer.relayOf(hire);
           const is = await buyer.wayIn(hire);
-          if (saveSsh(hire, folder, is).isNew) throw new HireError('WAY_IN_NEW');
-          isKnown = true;
+          const saved = saveSsh(hire, folder, is);
+          if (saved.isNew) throw new HireError('WAY_IN_NEW');
+          ({ ssh } = saved);
           return { host: is.host, port: is.port };
         },
       });

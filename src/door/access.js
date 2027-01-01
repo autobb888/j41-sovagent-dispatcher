@@ -24,9 +24,9 @@ const WAITS = ['WAY_IN_NONE', 'WAY_IN_AWAY', 'COMPUTE_EDGE_SELLER_AWAY'];
  */
 async function accessOf({ tools, buyer, hire, me, job }) {
   if (hire.kind === 'computer') {
-    const { command, host, port, user, fingerprint, keyFile, hostFile } = await buyer.wayIn(hire)
+    const { command, host, port, user, fingerprint, keyFile, hostFile, isRelayed } = await buyer.wayIn(hire)
       .catch((e) => { throw WAITS.includes(e.code) ? notYet(e.message, e.code, e.laterMs ?? AGAIN_MS) : e; });
-    return { how: 'ssh', command, host, port, user, fingerprint, files: [keyFile, hostFile].map(({ name, text }) => ({ name, text })) };
+    return { how: 'ssh', command, host, port, user, fingerprint, relay: isRelayed, files: [keyFile, hostFile].map(({ name, text }) => ({ name, text })) };
   }
   if (hire.kind !== 'model') throw notYet('Nothing is rented in this purchase', 'WAY_IN_KIND');
   if (job.status !== 'in_progress') throw notYet('The model can be called from the moment that the seller\'s program has seen the payment until the hire is over', String(job.status));

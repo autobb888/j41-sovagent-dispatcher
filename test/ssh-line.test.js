@@ -131,6 +131,27 @@ test('a key pool with a passphrase asks for it at the terminal, while input and 
   assert.ok(!shown.includes(pass), 'what is typed isn\'t shown');
 });
 
+test('where nothing can be shared, the second one reads that the first has to end, and nobody is sent to the same file', { skip, timeout: 200_000 }, async (t) => {
+  const x = await rented(t);
+  // A folder whose name is too long for what the connections would share.
+  const home = path.join(x.short, 'h'.repeat(90));
+  fs.symlinkSync(x.home, home);
+  x.env = ((env) => (more) => env({ ...more, HOME: home }))(x.env);
+  const { stdout, stderr } = await x.run(['rental-access', 'one', x.jobId], { typed: '' });
+  assert.match(stdout, /One connection at a time goes to it: end one before you start the next/, stderr);
+  const command = /Get in: +(ssh .*)/.exec(stdout)[1];
+  assert.doesNotMatch(fs.readFileSync(/-F '([^']+)'/.exec(command)[1], 'utf8'), /Control/);
+  const open = path.join(x.root, 'open');
+  const first = x.sh(`${asMe(command)} 'touch ${open}.in; while [ ! -e ${open} ]; do sleep 0.1; done'`);
+  await until(() => fs.existsSync(`${open}.in`), 'the first one is in', 60_000);
+  const second = await x.sh(`${asMe(command)} 'echo second'`);
+  assert.notEqual(second.status, 0);
+  assert.match(second.stderr, /One connection at a time goes through Junction41's relay to this computer, and there is one now\. End it/);
+  assert.doesNotMatch(second.stderr, /share/);
+  fs.writeFileSync(open, '');
+  assert.equal((await first).status, 0);
+});
+
 /** joinSsh with a clock of its own. `places`: what each question gives, the last one for good; an error is thrown. */
 function joining({ places, ...more }) {
   const [input, output] = [new PassThrough(), new PassThrough()];
@@ -167,13 +188,14 @@ test('what ssh said first is said again at the next place, until the computer an
 });
 
 test('a place that stays taken and a seller who stays away end in a sentence after a while, and what won\'t pass ends at once', async (t) => {
-  const ends = async (places, type = (input) => input.write('SSH-2.0-me\n')) => {
-    const x = joining({ places, silentMs: 300 });
+  const ends = async (places, type = (input) => input.write('SSH-2.0-me\n'), more = {}) => {
+    const x = joining({ places, silentMs: 300, ...more });
     type(x.input);
     const e = await x.done.then(() => null, (is) => is);
     return [e?.code ?? e?.statusCode, x.at, x.asked];
   };
   assert.deepEqual(await ends([await createTaken(t)]), ['WAY_IN_TAKEN', 15_000, 6]);
+  assert.deepEqual(await ends([await createTaken(t)], undefined, { isShared: () => true }), ['WAY_IN_SHARED', 15_000, 6]);
   assert.deepEqual(await ends([await createTaken(t, { isSilent: true })]), ['WAY_IN_SILENT', 0, 1]);
   assert.deepEqual(await ends([null]), ['WAY_IN_AWAY', 75_000, 26]);
   assert.deepEqual(await ends([busy()]), [503, 75_000, 26]);
