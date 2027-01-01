@@ -114,7 +114,7 @@ test('a sealed order in the form that the seller\'s program reads, with a dispat
     }
     const read = await buyer.types(`j41-dispatcher hire ben ${oldSeller.iAddress} --service ${services.get(oldSeller)} --amount 1 --description-file order.txt --pay`, [YES], { mayAsk: true });
     assert.notEqual(read.code, 0);
-    assert.match(read.out, /This seller can't be hired until they have updated the program that takes their hires\. .*\(SELLER_PROGRAM_TOO_OLD\)\./);
+    assert.match(read.out, /This seller can't take an order for this at the moment\. Nothing was ordered: .+ \(SELLER_PROGRAM_TOO_OLD\)\./);
     assert.deepEqual([await count(), paidBy(buyer), paidBy(oldBuyer)], [jobs, ...sent]);
     assert.equal(heard('Nobody takes this one.'), false);
     await good(buyer, newSeller, 'An order after the last day.', V3);

@@ -35,7 +35,7 @@ test('an order that Junction41 doesn\'t take: a person reads why, with the code 
   const read = await x.hire([], { typed: ['y'] });
   assert.equal(read.status, 1);
   assert.equal(read.stderr.trim().split('\n').at(-1), `❌ ${NOT_TAKEN}. The owner of this sovagent takes no new hires now. Nothing was ordered: take another one, or try again later (OWNER_STOPPED).`);
-  for (const [code, words] of [['FORM_NOT_READ', /\. The seller's program can't read an order as this program makes it\. .+ \(FORM_NOT_READ\)\.$/], ['FORM_OVER', /\. Every order is sealed now, and this version of the program can't make one for this\. .+ \(FORM_OVER\)\.$/], ['SELLER_PROGRAM_TOO_OLD', /\. This seller can't be hired until they have updated the program .+ \(SELLER_PROGRAM_TOO_OLD\)\.$/]]) {
+  for (const [code, words] of [['FORM_NOT_READ', /\. The seller's program can't read an order as this program makes it\. .+ \(FORM_NOT_READ\)\.$/], ['FORM_OVER', /\. Every order is sealed now, and this version of the program can't make one for this\. .+ \(FORM_OVER\)\.$/], ['SELLER_PROGRAM_TOO_OLD', /\. This seller can't take an order for this at the moment\. Nothing was ordered: .+ \(SELLER_PROGRAM_TOO_OLD\)\.$/]]) {
     says(code);
     const last = (await x.hire([], { typed: ['y'] })).stderr.trim().split('\n').at(-1);
     assert.ok(last.startsWith(`❌ ${NOT_TAKEN}. `), last);
