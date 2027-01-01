@@ -255,7 +255,9 @@ test('sticky v2: once a seller\'s v2 binding has passed, the legacy grant path r
   const other = await legacy('iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x');
   assert.notEqual(other.code, 'use_contract');
   const cli = fs.readFileSync(path.join(__dirname, '..', 'src', 'cli.js'), 'utf8');
-  assert.equal((cli.match(/keyState: createKeyCheckState\(path\.join\(AGENTS_DIR, buyerAgentId\)\)/g) || []).length, 2, 'both legacy call sites pass the buyer\'s key-check state');
+  const count = (what) => (cli.match(what) || []).length;
+  assert.deepEqual([count(/await requestAndOpenAccess\(/g), count(/keyState: createKeyCheckState\(path\.join\(AGENTS_DIR, buyerAgentId\)\)/g)], [1, 1],
+    'there is one place that asks the old way, for both commands, and it passes the buyer\'s key-check state');
 });
 
 test('review 4: a revoked identity is refused, and both sources must agree on the revoked flag', async () => {
