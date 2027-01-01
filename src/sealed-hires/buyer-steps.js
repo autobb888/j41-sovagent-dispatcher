@@ -13,8 +13,12 @@ const { buildCompleteMessage, buildDisputeWithdrawMessage, buildReworkAcceptMess
 const { HireError, codeOf } = require('./errors');
 const { heldError } = require('./look-at');
 const { fateOf, partsOf } = require('./junction41');
+const { isRented } = require('./kinds');
 const { jobPaymentReady } = require('../job-payment');
 const { isLate, promisedLine } = require('../promised-work');
+
+/** What is known before anybody says yes to sending this back: null, or why it can't be. */
+const whyNotBack = (hire) => (isRented(hire) ? new HireError('SEND_BACK_RENTED') : null);
 
 const NOTE_MAX = 500;
 const DAY_MS = 24 * 3600 * 1000;
@@ -193,6 +197,8 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
   return {
     /** Back to the seller, with a reason. Only the delivery that is there now. */
     async sendBack(hire, text) {
+      const not = whyNotBack(hire);
+      if (not) throw not;
       const [id, open] = Object.entries(hire.kept().steps ?? {}).find(([, s]) => s.what === 'send_back' && !s.isDone) ?? [];
       const job = await orders.view(hire);
       let { hash } = open && job.status !== 'delivered' ? {} : await reading.delivery(hire, job);
@@ -273,4 +279,4 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
   };
 }
 
-module.exports = { createBuyerSteps, buyerDo };
+module.exports = { createBuyerSteps, buyerDo, whyNotBack };

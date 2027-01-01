@@ -11,10 +11,11 @@ function reviewUntil(job) {
   return Number.isFinite(at) ? new Date(at).toISOString() : null;
 }
 
-/** The same for a person. Data that was bought can't be sent back. */
-function reviewLine(until, { isSale = false, now = Date.now() } = {}) {
+/** The same for a person. Data that was bought can't be sent back, and a computer neither: until then it is theirs. */
+function reviewLine(until, { isSale = false, isRental = false, now = Date.now() } = {}) {
   const at = `${until.slice(0, 16).replace('T', ' ')} UTC`;
   if (Date.parse(until) <= now) return `The time to open a dispute ended ${at}. The hire becomes completed by itself.`;
+  if (isRental) return `Until ${at} the computer is yours, and you can open a dispute. After that the hire ends by itself, and it is too late for both.`;
   return `Until ${at} you can ${isSale ? '' : 'send the work back or '}open a dispute. After that the hire becomes completed by itself, and it is too late for ${isSale ? 'that' : 'both'}.`;
 }
 

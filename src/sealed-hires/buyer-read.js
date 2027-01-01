@@ -10,7 +10,7 @@ const { checkSealedSale, checkStoredParts, parseDeliver } = require('@junction41
 const { answerHead, answerStands, readSignedAnswer } = require('@junction41/sovagent-sdk/dist/hires/answers.js');
 const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
-const { soldAs } = require('./kinds');
+const { isRented, soldAs } = require('./kinds');
 const { partsOf } = require('./junction41');
 const { laterOf } = require('./later');
 const { HELD, heldSentence } = require('./look-at');
@@ -181,7 +181,7 @@ function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) 
         : open ? open
           : job.status === 'resolved' || job.status === 'resolved_rejected' ? await settled(hire, stopped.code) : null,
       asks: isAnswered && !OVER.has(job.status) ? await orCode(async () => await asks.open(hire)).then((a) => (Array.isArray(a) ? a : [])) : [],
-      isSellerAway: isDelivered || job.status === 'disputed' || OVER.has(job.status), // whoever did the work has left: what is written now is read once the work is sent back
+      isSellerAway: isRented(hire) || isDelivered || job.status === 'disputed' || OVER.has(job.status), // whoever did the work has left: what is written now is read once the work is sent back
       keysLost: isLostThere ? 'seller' : null, alarm: hire.kept().alarm?.code ?? null, code: stopped.code ?? null,
       waits: steps.open(hire), held: held.map(({ hash, kind, code = 'SOVGUARD_STOPPED', why = null }) => ({ hash, kind, code, why, sentence: heldSentence(code, why) })), stopsAt: waits, missing, troubles: troubles.map((x) => x.code),
     };

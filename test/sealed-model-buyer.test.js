@@ -81,3 +81,5 @@ test('nothing is delivered in it: the buyer ends it when they have what they wan
   assert.equal(x.s.model.asked, 1);
   assert.equal((await x.run(['rental-access', 'one', hired.job.id])).out.code, 'WAY_IN_KIND');
 });
+  assert.equal((await x.run(['send-back', 'one', hired.job.id, '--reason', 'Shorter answers, please.'])).out.code, 'SEND_BACK_RENTED');
+  assert.match((await x.run(['job-chat', 'one', hired.job.id], { typed: '' })).stdout, /Nobody answers in the chat of a computer or a model/);

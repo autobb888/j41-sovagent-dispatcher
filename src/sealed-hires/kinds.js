@@ -21,6 +21,9 @@ const isOn = (entry) => (entry.status ?? 'active') === 'active';
 /** Is this one on, and of one of these kinds? */
 const isHiredSealed = (takes = TAKEN) => (entry) => isOn(entry) && takes.includes(kindOf(entry));
 
+/** A computer or a model: what came of it can't be sent back, and nobody answers in its chat. */
+const isRented = (hire) => hire.kind === 'computer' || hire.kind === 'model';
+
 /**
  * What was bought in this sealed hire, in the words of who-can-read.js: 'compute', 'model', 'data', 'skill', or undefined for work. A skill is ordered as data is: only its record says that it
  * is one, which the buyer keeps with the hire, and the seller notes when they open the order (`soldAs`).
@@ -44,4 +47,4 @@ function createKindsThere({ now = Date.now } = {}) {
   };
 }
 
-module.exports = { TAKEN, TYPES, createKindsThere, isHiredSealed, kindOf, soldAs };
+module.exports = { TAKEN, TYPES, createKindsThere, isHiredSealed, isRented, kindOf, soldAs };

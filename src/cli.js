@@ -5220,7 +5220,7 @@ disputeCommand
   });
 
 /** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. `writes`: the command, where it has words. */
-const reasonStep = ({ code, question, step, writes = null, what = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
+const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
   at.jobId = jobId;
   const fail = (c, message, extra = {}) => buyerCliFail(options, c, message, extra);
   const say = (line) => { if (!options.json) console.log(line); };
@@ -5232,6 +5232,8 @@ const reasonStep = ({ code, question, step, writes = null, what = null, readable
   if (!job || !job.id) fail('JOB_NOT_FOUND', `Job ${jobId} not found.`);
   if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
   const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
+  const why = mayBe && sealed?.hire && mayBe(sealed.hire);
+  if (why) fail(why.code, why.message, at);
   if (writes) await sayHireReaders(writes, options, { sealed, job, say });
   if (!options.yes && !await askYes(question)) { console.log('Cancelled.'); process.exit(0); }
   if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what); return; }
@@ -5249,7 +5251,7 @@ program
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(reasonStep({
-    code: 'SENT_BACK', step: 'sendBack', writes: 'send-back', question: 'Send this delivery back to the seller? (y/N) ', readable: ({ client, job, reason }) => client.rejectDelivery(job.id, reason),
+    code: 'SENT_BACK', step: 'sendBack', writes: 'send-back', mayBe: (hire) => require('./sealed-hires/buyer-steps').whyNotBack(hire), question: 'Send this delivery back to the seller? (y/N) ', readable: ({ client, job, reason }) => client.rejectDelivery(job.id, reason),
   }));
 
 program
