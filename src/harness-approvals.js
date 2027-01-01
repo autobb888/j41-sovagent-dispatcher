@@ -597,7 +597,7 @@ function createApprovals({
       const over = addRule === true ? {} : addRule;
       if (typeof over !== 'object' || Array.isArray(over)) throw httpErr(400, 'bad_request', 'addRule is true or rule fields');
       const rule = {
-        effect: 'allow', kind: r.kind, seller: r.seller, listing: r.listingId, modes: [r.mode], maxUnitPrice: r.mode === 'pass' ? null : r.price.unitPrice,
+        kind: r.kind, seller: r.seller, listing: r.listingId, modes: [r.mode], maxUnitPrice: r.mode === 'pass' ? null : r.price.unitPrice,
         maxTotal: r.budget, maxTermDays: r.term, autoRenew: false, dailyCap: r.budget, autoTopUp: null,
         ...over, effect: 'allow', ...(r.kind === 'data' ? { dataset: r.datasetId } : {}),
       };

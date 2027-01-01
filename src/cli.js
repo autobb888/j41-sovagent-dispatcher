@@ -26197,7 +26197,7 @@ if (process.env.NODE_ENV === 'test') {
     // action through commander, and `__getState` so it can then assert on what
     // that action actually did. See test/helpers/dispatcher-harness.js.
     program, __getState: () => _liveState,
-    loadAgentKeys, pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, rentalLeaseHooks, loadRentalStartReported, runBuyerComplete,
+    loadAgentKeys, pollForJobs, startRentalJobWired, skipRefusedRentalStart, claimJobStart, releaseJobStart, loadRentalStartReported, runBuyerComplete,
     };
 } else if (process.argv.length <= 2) {
   // No command — launch interactive dashboard.
