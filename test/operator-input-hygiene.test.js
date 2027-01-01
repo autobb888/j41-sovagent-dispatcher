@@ -118,7 +118,9 @@ test('every buyer-authored field on the refund approval screen goes through untr
   assert.ok(start > 0, 'printWhyReport must exist');
   const body = CLI.slice(start, start + 1400);
 
-  for (const field of ['entry.buyerDisplayName', 'entry.reason', 'entry.payTo || entry.buyerAddress']) {
+  // The reason of a stranded payment is the program's own sentence; what a buyer wrote has the fence too.
+  assert.ok(body.includes('${isStrandedEntry(entry) ? untrusted(entry.reason, 300) : untrustedField(entry.reason, 300)}'), 'entry.reason must be printed through untrusted()');
+  for (const field of ['entry.buyerDisplayName', 'entry.payTo || entry.buyerAddress']) {
     const printed = new RegExp(`\\$\\{untrusted(Field)?\\(${field.replace(/[.|]/g, '\\$&')}`);
     assert.match(body, printed, `${field} must be printed through untrusted()`);
   }

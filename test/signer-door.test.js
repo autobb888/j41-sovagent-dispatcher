@@ -70,7 +70,7 @@ test('a handle asks for API access and answers it, and the answer opens with the
   await g.atTime(at, async () => {
     const asked = await key.requestAccess({ sellerVerusId: request.sellerVerusId, ephPub: Buffer.from(secp256k1.getPublicKey(g.EPHEMERAL_KEY, true)) });
     assert.deepEqual(Object.keys(asked).sort(), Object.keys(request).sort());
-    assert.deepEqual({ ...asked, nonce: '', buyerSignature: '' }, { ...request, nonce: '', buyerSignature: '' });
+    assert.deepEqual({ ...asked, nonce: '', buyerSignature: '' }, { ...request, buyerVerusId: ID, nonce: '', buyerSignature: '' }, 'asked as the VerusID that it has');
     const answer = await key.mintAccess({ request: asked, payload });
     assert.deepEqual(Object.keys(answer).sort(), Object.keys(envelope).sort());
     const client = { getIdentityKeys: async () => ({ primaryAddresses: [g.GOLDEN_ADDRESS] }) };
