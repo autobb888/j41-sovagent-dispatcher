@@ -72,7 +72,10 @@ test('what keeps data from being ordered or paid is known before the yes: nobody
   await refuses('PAY_FAILED');
   x.front = null;
   fs.writeFileSync(sends, JSON.stringify({ perJob: {}, global: Array.from({ length: 10 }, () => ({ timestamp: Date.now() - 60_000, amount: 1 })) }));
+  const questions = () => x.asked.filter((at) => at.endsWith('/question')).length;
+  const before = questions();
   await refuses('SPEND_DENIED', { isProgramOnly: true }); // a person's own yes has no such limit
+  assert.equal(questions(), before, 'and the seller counts nothing for it');
   fs.rmSync(sends);
   await refuses('OVER_MAX_TOTAL', { more: ['--max-total', '0.001'] });
   x.j41.sealedKinds = ['agent'];

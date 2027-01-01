@@ -459,6 +459,7 @@ function checkDamaged(o) {
 /** Shows the price, asks whether to order, and orders. One that changes in between is shown and asked about again, once. */
 async function order(o) {
   checkDamaged(o);
+  await o.canPay?.(null); // before the seller counts rows for it
   let offer = null;
   for (let hasChanged = false; ; hasChanged = true) {
     try {
@@ -621,7 +622,8 @@ function factsOf(state) {
  * @param {string} [o.terms] - the fingerprint of the listing's terms that the buyer named: on other ones nothing is ordered
  * @param {(line: string) => void} o.say
  * @param {((total: string) => Promise<boolean>)|null} o.confirm - asks a person; null where nobody is there
- * @param {((price: object) => Promise<void>)|null} [o.canPay] - where it is paid right after: ends the run where that can't be done now, before anybody is asked and before it is ordered
+ * @param {((price: object|null) => Promise<void>)|null} [o.canPay] - where it is paid right after: ends the run where that can't be done now, before anybody is asked and before it is ordered.
+ *   Asked with null before the price is, and once more with it
  * @param {string} [o.purchase] - the number of a purchase of the local door
  * @param {boolean} [o.isOnce] - waits for nobody: where the seller hasn't answered yet, it ends with ORDER_WAITS
  * @param {boolean} [o.isOnlyFound] - orders nothing: only an order that may have gone out is looked for

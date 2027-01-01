@@ -19,12 +19,13 @@ const { runPay } = require('../buy/pay-run');
 const { disputeBuyerJob } = require('../buyer-dispute');
 const { deliveryDir, isSealedPurchase, partsDir, purchaseFile, readPurchases } = require('../data-purchase-files');
 const { readDataset } = require('../dataset-hire');
-const { buyData, priceNow } = require('../dataset-sale-buyer');
+const { buyData, priceNow, refuse } = require('../dataset-sale-buyer');
 const { keyToSend, noteDispute } = require('../dataset-sale-dispute');
 const { formatsOf } = require('../dataset-save-as');
 const { listingRefusal } = require('../harness-approvals');
 const { runnerOf } = require('../hosting/who-runs');
 const { doorNumber } = require('../junction41-rules');
+const { mayOrder } = require('../spend-policy');
 const { listingIn } = require('../order-facts');
 const { callError, causeOf, isOver, reasonOf } = require('./codes');
 const { handsOn, noting } = require('./hands');
@@ -121,9 +122,13 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const asked = askedOf(p, record);
     if (!asked.ok) return { ok: false, code: 'DATASET_PRICE_CHANGED' };
     if (!p.begun) move(p.id, { begun: true });
+    const canPay = async (price) => {
+      const may = mayOrder({ who: p.seller, amount: price?.amount ?? p.offer.price });
+      if (!may.allowed) throw refuse('SPEND_DENIED', `${may.reason.replace(/\.?$/, '.')} Nothing was ordered.`, may.retryable ? { retryable: true } : {});
+    };
     const is = await buyData({
       client, sealed, keys, key: keys.key, buyerId: p.buyerAgent, agentDir: dirOf(p), record, question: asked.question, notes: [], listing: p.offer.listing, amount: p.offer.price, maxTotal: p.maxTotal, currency: p.offer.currency,
-      say: quiet.say, confirm: null, purchase: p.id, isOnce: true, isOnlyFound, now,
+      say: quiet.say, confirm: null, canPay, purchase: p.id, isOnce: true, isOnlyFound, now,
     });
     // A purchase from before every hire was sealed that wasn't ordered yet: from here Junction41 can't read it any more.
     if (!p.offer.isHire && isSealedPurchase(orderOf(p) ?? {})) move(p.id, { offer: { ...p.offer, isHire: true } });
@@ -152,6 +157,7 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     }
     const reason = reasonOf(is);
     const cause = causeOf(is);
+    if (reason === 'limit_of_the_hour') return waits(p, { ...at, state: 'paying', reason, cause }, HOUR_AGAIN_MS);
     if (is.retryable || (!known && is.step === 'keyed')) return waits(p, { ...at, cause }, AGAIN_MS);
     if (ORDER_LATER.includes(cause)) return waits(p, { cause }, OWNER_AGAIN_MS);
     if (known || is.code === 'PURCHASE_FILE_DAMAGED') return waits(p, { ...at, state: 'needs_owner', reason, cause }, OWNER_AGAIN_MS);

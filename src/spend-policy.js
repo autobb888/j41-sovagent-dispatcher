@@ -703,6 +703,9 @@ function gateExternalSend({ jobId, toAddress, amount, amountSats, jobPrice, kind
   return decision;
 }
 
+/** Would the limits let `amount` go to `who` now, for something that isn't ordered yet? It takes no place among the payments of this hour. */
+const mayOrder = ({ who, amount }) => gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount: Number(amount), jobPrice: Number(amount), kind: 'payment', isOnlyAsked: true });
+
 /**
  * Record the result of a send. External kinds consume the refund limiter budget;
  * self-directed kinds (fleet_transfer / fee_sweep) do NOT — they only ledger, plus
@@ -742,7 +745,7 @@ module.exports = {
   // kill switch
   FINANCIAL_SUSPENDED_PATH, isFinanciallySuspended, setFinancialSuspended,
   // funnel
-  gateExternalSend, recordSendOutcome, giveBackSend, EXTERNAL_KINDS,
+  gateExternalSend, mayOrder, recordSendOutcome, giveBackSend, EXTERNAL_KINDS,
   // ledger
   SPEND_LEDGER_PATH, appendLedger,
   // hard ceilings (P2)

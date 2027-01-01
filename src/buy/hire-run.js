@@ -17,7 +17,7 @@ const { spellAnswers } = require('../job-id');
 const { changeLines, changesOf, nameOnChain, offerChanged } = require('../order-facts');
 const { isFormOver, saidOf } = require('../own-fault');
 const { permitFor } = require('../signer/permits');
-const { gateExternalSend } = require('../spend-policy');
+const { gateExternalSend, mayOrder } = require('../spend-policy');
 const { readBefore, whyOtherTerms } = require('../terms-shown');
 const { textOption } = require('../text-option');
 const { untrusted } = require('../untrusted');
@@ -30,6 +30,8 @@ const { payDataOrder } = require('./pay-run');
 /** So long it waits for the seller of a sealed hire before it pays. */
 const ACCEPT_WAIT_MS = 120_000;
 const LOOK_AGAIN_MS = 5000;
+/** The least that can be paid, for what is asked before a price is known. */
+const LEAST = '0.00000001';
 
 /**
  * @param {object} o
@@ -212,15 +214,15 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       const blocked = whyOlderBlocks([agentDir, path.join(dir, 'pay-jobs')]);
       if (blocked) fail(blocked.code, `${blocked.message} No job was made.`, more);
     };
-    /** The same of everything that can be known of this payment: the wallet, the limits, and whether there is enough in it. */
-    const canPay = async ({ amount: price, currency, who }) => {
+    /** The same of everything that can be known of this payment: the wallet, the limits, and whether there is enough in it. Without `amount` the price isn't known yet, and what refuses even the least is found. */
+    const canPay = async ({ amount: price = null, currency = tools.coin, who }) => {
       if (!sameCurrency(currency, tools.coin)) fail('PAY_CURRENCY', `This is priced in ${untrusted(currency, 40)}, and this program only pays in ${tools.coin}. Nothing was ordered.`);
       await needFreeWallet();
       if (isUnwatched(options)) { // what the limits refuse, too: a program that hears "again later" would order again each time
-        const g = gateExternalSend({ jobId: null, toAddress: who, expectedRecipients: [who], amount: Number(price), jobPrice: Number(price), kind: 'payment', isOnlyAsked: true });
+        const g = mayOrder({ who, amount: price ?? LEAST });
         if (!g.allowed) fail('SPEND_DENIED', `${g.reason.replace(/\.?$/, '.')} No job was made.`, { retryable: !!g.retryable });
       }
-      const few = await tools.walletStamps(buyerAgentId, agent.client).tooLittle?.(Number(withFee(price)));
+      const few = price === null ? null : await tools.walletStamps(buyerAgentId, agent.client).tooLittle?.(Number(withFee(price)));
       if (few) fail('PAY_FAILED', `${few} Nothing was ordered.`);
     };
 

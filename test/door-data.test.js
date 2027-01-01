@@ -76,6 +76,17 @@ test('nobody\'s order becomes another one\'s: a person and two programs\' purcha
   assert.equal((await x.does(`${POST}/${id}/cancel`)).state, 'ended');
 });
 
+test('the owner\'s limits are asked before the order: while they say no nothing is ordered, and the program reads why', async (t) => {
+  const x = await createDataScene(t);
+  await x.open();
+  const sends = path.join(x.dir, 'send-history.json');
+  fs.writeFileSync(sends, JSON.stringify({ perJob: {}, global: Array.from({ length: 10 }, () => ({ timestamp: Date.now() - 3_540_000, amount: 1 })) }));
+  const { id } = await x.does(POST, x.wish('a'));
+  let p = null;
+  await x.until(async () => { p = await x.get(id); return p.reason; }, () => JSON.stringify(p));
+  assert.deepEqual([p.state, p.reason, x.jobs().length, x.sent()], ['paying', 'limit_of_the_hour', 0, 0], JSON.stringify(p));
+});
+
 test('the same question under two keys, at the same moment: two purchases, two orders, each paid once', async (t) => {
   const x = await createDataScene(t);
   await x.open();

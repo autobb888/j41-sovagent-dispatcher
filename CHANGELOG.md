@@ -80,7 +80,9 @@ below which parent a new name stands, and the program shows the name whole befor
 **Buying**
 
 - **All that can be known is asked before your yes, and before any money moves:** whether the seller takes the order, the price, your limits, and whether the wallet can pay. Before, a VerusID that only buys could bring its money over for an order that was then
-  refused.
+  refused. For data and skills your limits are asked before the seller counts anything for you, again before money is brought over, and once more right before it is sent. Where only the limit of the hour stands in the way, a program reads that it
+  can try again later.
+- **Where the seller's list can't be read or doesn't fit, or the payment would go to an address that isn't the one on their VerusID,** you hear it before you are asked whether you want to pay, and not after your yes.
 - **Where Junction41 refuses an order, you read a plain sentence,** and not the one for whoever writes programs. Where nobody answers, you read that the connection is missing, and what to do.
 
 **Disputes and refunds**
