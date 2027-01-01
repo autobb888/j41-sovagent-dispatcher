@@ -218,17 +218,17 @@ test('the answer to a write got lost: the network is asked, and where it doesn\'
   assert.equal(run.isWell, true, run.text);
   assert.deepEqual([w.offers[0].status, w.sent('maple')], ['accepted', 1]);
 
-  const dark = await shop(t, ['shop', 'maple']);
+  const dark = await shop(t, ['shop', 'linden']); // no name from above: this computer still knows the writes of those, and waits for them
   dark.onSend = () => 'lose';
   dark.isSilent = true;
   const unknown = await dark.go();
   assert.equal(unknown.isWell, false);
-  assert.match(unknown.text, /maple: it isn't known whether its write arrived \([0-9a-f]{64}\)/);
+  assert.match(unknown.text, /linden: it isn't known whether its write arrived \([0-9a-f]{64}\)/);
   dark.onSend = () => null;
   for (const step of [() => {}, () => dark.mine(), () => {}]) {
     step();
     const again = await dark.go();
-    assert.deepEqual([again.asked, dark.offers.length, dark.sent('maple')], [[], 1, 1], again.text);
+    assert.deepEqual([again.asked, dark.offers.length, dark.sent('linden')], [[], 1, 1], again.text);
   }
 });
 
