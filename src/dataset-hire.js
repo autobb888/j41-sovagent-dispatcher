@@ -1,19 +1,9 @@
 'use strict';
 
 const { checkQuestion, firstSecondOf, isStandardField } = require('@junction41/sovagent-sdk/sovdata');
-const { newOrder } = require('@junction41/sovagent-sdk/dist/hires/order.js');
-const { buildJobRequestMessage, jobRequestDifference, parseJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
-const {
-  normalizeDatasetTerms,
-  postedDatasetTerms,
-  hasDatasetFilter,
-  hireTerms,
-} = require('./dataset-terms');
 const { DATASET_ID_RE, DEFAULT_DATASET_ID, I_ADDRESS_RE, QUESTION_OPS } = require('./dataset-filter');
 const { chooseDataset, printableText } = require('./hire');
 
-/** An error that has all its words already, also for the purchase of data (readFailure in dataset-sale-buyer.js). */
-const refusal = (code, message) => Object.assign(new Error(message), { code, more: undefined });
 const refused = (message) => ({ ok: false, code: 'VALIDATION_ERROR', message });
 // A number as JSON writes one: no hex, no blanks, no Infinity or NaN. A value past a double's range is refused below.
 const NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
@@ -121,84 +111,63 @@ function questionFrom({ whole, q, sort, limit }, where) {
 
 const SELLER_DIFFERS = { ok: false, code: 'SELLER_DIFFERS', message: 'Junction41 answered with the dataset of another seller than the one you asked for, so nothing was ordered. Try again later. If it happens again, tell support.' };
 
+/** A seller lists at most this many datasets, so their list ends. */
+const MAX_DATASETS = 1000;
+/** A seller's datasets as Junction41 lists them, always to the end, else the last page would say which one was looked for: { found, all, catalogState }. `isIt`: that one. */
+async function datasetsOf(client, seller, isIt = () => false) {
+  const all = [];
+  for (let cursor; all.length < MAX_DATASETS;) {
+    const { data, nextCursor, sellerCatalogState = null } = await client.getDatasets({ seller, ...(cursor && { cursor }), limit: 100 }) ?? {};
+    const page = Array.isArray(data) ? data : [];
+    all.push(...page);
+    if (!nextCursor || page.length === 0) return { found: all.find(isIt) ?? null, all, catalogState: sellerCatalogState };
+    cursor = nextCursor;
+  }
+  return { found: all.find(isIt) ?? null, all, catalogState: null };
+}
+
 /**
  * The dataset as Junction41 lists it now. Everything that is bought comes in here, also when it is read again: its seller gets
- * the money, so another one's is refused, and so is another dataset.
- * @param {{isSkill?: boolean}} [o] - a skill is sold like a dataset, and Junction41 lists it apart
+ * the money, so another one's is refused, and so is another dataset. It is taken out of the seller's whole list: asked for alone, Junction41 would
+ * know which one is bought.
+ * @param {{isSkill?: boolean}} [o] - a skill is sold like a dataset, and Junction41 lists it apart. Its list lacks what a buyer needs, so its page is read
  * @returns {Promise<{ok: true, record: object} | {ok: false, code: string, message: string}>}
  */
 async function readDataset(client, seller, id, { isSkill = false } = {}) {
   if (isSkill) return require('./skills/get').readForSale(client, { seller, id });
-  const notForSale = { ok: false, code: 'DATASET_NOT_FOUND', message: `This seller has no dataset ${id} for sale. \`j41-dispatcher listings --kind data\` lists what is.` };
-  let record;
-  try {
-    record = await client.getDataset(seller, id);
-  } catch (e) {
-    if (e && (e.statusCode === 404 || e.code === 'DATASET_NOT_FOUND')) return notForSale;
-    throw e;
-  }
-  if (record?.datasetId !== id) return notForSale;
-  if (!I_ADDRESS_RE.test(seller) || record.seller !== seller) {
-    return SELLER_DIFFERS;
-  }
-  return { ok: true, record };
+  if (!I_ADDRESS_RE.test(seller)) return SELLER_DIFFERS;
+  const { found: record } = await datasetsOf(client, seller, (d) => d?.datasetId === id);
+  if (!record) return { ok: false, code: 'DATASET_NOT_FOUND', message: `This seller has no dataset ${id} for sale. \`j41-dispatcher listings --kind data\` lists what is.` };
+  return record.seller === seller ? { ok: true, record } : SELLER_DIFFERS;
 }
 
+/** The one dataset of a seller without a catalog. Its order named a colour, a kind or a taste, and Junction41 could read it. Nobody can order so any more. */
+const OLD_FORM = { ok: false, code: 'DATASET_OLD_FORM', message: 'This seller sells their data in the way from before, by --color, --kind or --taste, and an order for it could be read by Junction41. Every order is sealed now, so nothing was ordered. Ask the seller to publish it as a dataset with a price: j41-dispatcher datasets publish' };
+
 /**
- * Which dataset a hire buys, and what it asks, before anything is signed. The dataset is the one --dataset names (read
- * with getDataset, so the field types are the seller's), or, with no --dataset, the seller's one `default` dataset
- * (chooseDataset: no auto-pick of a catalog dataset). The `default` dataset keeps the legacy terms (--color/--kind/
- * --taste/--q, bytes unchanged); a catalog dataset takes a question, and is bought by dataset-sale-buyer.js. Refusals
- * carry Junction41's codes where it has one.
- * @param {{client: {getDataset:Function, getDatasets:Function}, seller:string, dataset?:string, where?:string[],
+ * Which dataset a hire buys, and what it asks, before anything is signed: {ok, record, datasetId, question, notes}. The dataset is the one that --dataset names. Without it
+ * nothing is picked: the answer names what this seller sells. It takes a question in the names and types of its own fields. Refusals carry Junction41's codes where it has one.
+ * @param {{client: {getDatasets:Function}, seller:string, dataset?:string, where?:string[],
  *   newSince?:string, q?:string, sort?:string, limit?:string, whole?:boolean, color?:string, kind?:string, taste?:string}} o
  */
 async function planDatasetHire(o = {}) {
   const { client, seller } = o;
   const where = Array.isArray(o.where) ? o.where : [];
-  let record;
-  const named = o.dataset != null && o.dataset !== '';
-  if (named) {
-    const id = String(o.dataset);
-    if (!DATASET_ID_RE.test(id)) return refused(`--dataset ${id} is not a dataset id (lower-case letters, digits and -, at most 48).`);
-    const read = await readDataset(client, seller, id, { isSkill: Boolean(o.skill) });
-    if (!read.ok) return read;
-    record = read.record;
-  } else {
-    const resp = await client.getDatasets({ seller, limit: 100 });
-    const chosen = chooseDataset({
-      datasets: resp && resp.data,
-      hasMore: !!(resp && resp.nextCursor),
-      catalogState: resp && resp.sellerCatalogState,
-    });
-    if (!chosen.ok) return chosen;
-    record = chosen.record;
-    if (record.seller !== seller) return SELLER_DIFFERS;
+  if (o.dataset == null || o.dataset === '') {
+    if (legacyFlagsGiven(o)) return OLD_FORM;
+    const { all, catalogState } = await datasetsOf(client, seller);
+    const chosen = chooseDataset({ datasets: all, catalogState });
+    return chosen.ok ? OLD_FORM : chosen;
   }
-  const datasetId = record.datasetId;
-
-  if (datasetId === DEFAULT_DATASET_ID) {
-    if (where.length || o.sort != null || o.limit != null || o.whole || o.newSince != null) {
-      return refused('The legacy dataset (default) is filtered with --color/--kind/--taste/--q, not --where, --new-since, --sort, --limit or --whole.');
-    }
-    const terms = postedDatasetTerms({ color: o.color, kind: o.kind, taste: o.taste, q: o.q });
-    if (!hasDatasetFilter(normalizeDatasetTerms(terms))) {
-      return { ok: false, code: 'DATASET_TERMS_REQUIRED', message: 'The legacy dataset is sold by a filter: give --color, --kind, --taste or --q.' };
-    }
-    return {
-      ok: true,
-      record,
-      datasetId,
-      named,
-      version: 1,
-      terms,
-      built: hireTerms(terms),
-      note: named ? `Dataset: ${datasetId}` : `Dataset: ${datasetId} (this seller's one dataset)`,
-    };
-  }
+  const datasetId = String(o.dataset);
+  if (datasetId === DEFAULT_DATASET_ID && !o.skill) return OLD_FORM;
+  if (!DATASET_ID_RE.test(datasetId)) return refused(`--dataset ${datasetId} is not a dataset id (lower-case letters, digits and -, at most 48).`);
+  const read = await readDataset(client, seller, datasetId, { isSkill: Boolean(o.skill) });
+  if (!read.ok) return read;
+  const { record } = read;
 
   if (legacyFlagsGiven(o)) {
-    return refused(`Dataset ${datasetId} takes --where field:op:value, --q, --sort and --limit, or --whole. --color/--kind/--taste are for the legacy dataset (default) only.`);
+    return refused(`Dataset ${datasetId} takes --where field:op:value, --q, --sort and --limit, or --whole. --color, --kind and --taste were for a dataset without a catalog.`);
   }
   const parsed = parseWhereFlags(where, record.fields);
   if (!parsed.ok) return parsed;
@@ -209,87 +178,12 @@ async function planDatasetHire(o = {}) {
   if (o.sort != null && !SORT_DIR.test(o.sort)) return refused(`--sort ${o.sort}: write field:asc or field:desc.`);
   const checked = checkQuestion(questionFrom(o, [...parsed.where, ...since.where]), record.fields);
   if (!checked.ok) return refused(checked.message);
-  return { ok: true, record, datasetId, named, version: 2, question: checked.question, notes: [...parsed.notes, ...since.notes] };
+  return { ok: true, record, datasetId, question: checked.question, notes: [...parsed.notes, ...since.notes] };
 }
-
-/**
- * The line that a buyer signs for a dataset hire: the line of every hire (J41-JOB), with the hash of the terms in it. It is
- * built here, from the order. Junction41's own is held against it first, without the terms: those don't go to
- * GET /v1/jobs/message/request.
- * @param {{client: object, sellerVerusId: string, description: string, amount: number, currency: string, sovguardEnabled: boolean}} order
- */
-async function hireLine({ client, sellerVerusId, description, amount, currency, sovguardEnabled }, datasetTermsHash, now) {
-  const order = { sellerVerusId, description, amount, currency, sovguardEnabled, timestamp: Math.floor(now() / 1000) };
-  const served = await client.getJobRequestMessage(order);
-  const other = jobRequestDifference(buildJobRequestMessage(order), served && served.message);
-  if (other) {
-    throw refusal('HIRE_TEXT_DIFFERS', `The text that Junction41 gave to sign isn't the one for this order, so nothing was signed. It differs in: ${other}. Try again later. If it happens again, tell support.`);
-  }
-  const message = buildJobRequestMessage({ ...order, datasetTermsHash });
-  if (!parseJobRequestMessage(message)) {
-    throw refusal('HIRE_LINE_UNCLEAR', 'The text of this order could be read in two ways, so nothing was signed. Use another --description.');
-  }
-  return { timestamp: order.timestamp, message };
-}
-
-/**
- * SovGuard reads the chat of a hire only where the seller's listing says yes: such a listing takes no hire without it. An order always
- * says which, because Junction41 takes one that doesn't for a yes.
- */
-const hasSovguard = async (client, serviceId) => (await client.getService(serviceId)).sovguard === true;
-
-/**
- * The hire of a `default` dataset. The filter is datasetTerms on POST /v1/jobs, never on GET /v1/jobs/message/request, and
- * its hash is in the signed line: SHA-256 of the JCS terms, the legacy filter with the server version v:1. With `facts` (order-facts.js) it is a
- * whole order.
- */
-async function createDatasetHire({
-  agent,
-  key,
-  sellerVerusId,
-  description,
-  amount,
-  currency,
-  serviceId,
-  terms,
-  buyer = null,
-  facts = null,
-  now = Date.now,
-}) {
-  const { posted: datasetTerms, hash } = hireTerms(terms || {});
-  if (facts) {
-    const { line } = newOrder({ from: buyer, facts, words: description, amount, currency: currency || agent.defaultCurrency, sovguardToBuyer: null, now: Math.floor(now() / 1000), saleTermsHash: hash });
-    return agent.client.createHireV1({ line, words: description, signature: await key.signMessage(line), datasetTerms });
-  }
-  const order = { sellerVerusId, description, amount, currency: currency || agent.defaultCurrency, sovguardEnabled: await hasSovguard(agent.client, serviceId) };
-  const { timestamp, message } = await hireLine({ client: agent.client, ...order }, hash, now);
-  const signature = await key.signMessage(message);
-  try {
-    return await agent.client.createJob({
-      ...order,
-      serviceId,
-      timestamp,
-      signature,
-      datasetTerms,
-    });
-  } catch (err) {
-    if (err && err.code === 'INVALID_SIGNATURE') {
-      err.message = `${err.message} (DataFilter ${hash})`;
-    }
-    throw err;
-  }
-}
-
-/** What DATASET_TERMS_USE_FLAGS says, for the legacy dataset. Of a catalog dataset, Junction41 says it. */
-const TERMS_USE_FLAGS = 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.';
 
 module.exports = {
   I_ADDRESS_RE,
   parseWhereFlags,
   readDataset,
   planDatasetHire,
-  hasSovguard,
-  hireLine,
-  createDatasetHire,
-  TERMS_USE_FLAGS,
 };

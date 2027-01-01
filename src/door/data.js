@@ -16,8 +16,8 @@ const readline = require('node:readline');
 const { checkQuestion } = require('@junction41/sovagent-sdk/sovdata');
 const { KIND_OF_SERVICE } = require('../access-contract-buyer');
 const { runPay } = require('../buy/pay-run');
-const { cancelBuyerJob, disputeBuyerJob } = require('../buyer-dispute');
-const { deliveryDir, partsDir, purchaseFile, readPurchases } = require('../data-purchase-files');
+const { disputeBuyerJob } = require('../buyer-dispute');
+const { deliveryDir, isSealedPurchase, partsDir, purchaseFile, readPurchases } = require('../data-purchase-files');
 const { readDataset } = require('../dataset-hire');
 const { buyData, priceNow } = require('../dataset-sale-buyer');
 const { keyToSend, noteDispute } = require('../dataset-sale-dispute');
@@ -25,12 +25,12 @@ const { formatsOf } = require('../dataset-save-as');
 const { listingRefusal } = require('../harness-approvals');
 const { runnerOf } = require('../hosting/who-runs');
 const { doorNumber } = require('../junction41-rules');
-const { factsFor, listingIn } = require('../order-facts');
-const { callError, isOver, reasonOf } = require('./codes');
-const { noting } = require('./hands');
+const { listingIn } = require('../order-facts');
+const { callError, causeOf, isOver, reasonOf } = require('./codes');
+const { handsOn, noting } = require('./hands');
 const { moneyOf } = require('./money');
 const { termsOf } = require('./terms');
-const { SOON_MS } = require('./work');
+const { SOON_MS, isAway } = require('./work');
 
 const AGAIN_MS = 20_000;
 const HOUR_AGAIN_MS = 5 * 60_000;
@@ -39,7 +39,7 @@ const ROWS = doorNumber('rows');
 const ROWS_BYTES = doorNumber('rows-size') * 1_000_000;
 
 /** The seller can't say a price now, or the dataset is being published anew: the same again later. */
-const PRICE_LATER = ['SELLER_COUNTING', 'SELLER_BUSY', 'SELLER_UNREACHABLE', 'SELLER_ANSWER_INVALID', 'DATASET_EDITION_CHANGED', 'DATASET_PRICE_CHANGED'];
+const PRICE_LATER = ['SELLER_COUNTING', 'SELLER_BUSY', 'SELLER_UNREACHABLE', 'SELLER_ANSWER_INVALID', 'SELLER_KEY_CHANGED', 'DATASET_EDITION_CHANGED', 'DATASET_PRICE_CHANGED'];
 /** Nothing is wrong with the purchase itself: it can be ordered once another one is paid or over. */
 const ORDER_LATER = ['ORDER_OPEN_ALREADY', 'TOO_MANY_UNPAID_SALES'];
 /** The order is over, and nothing is paid for it any more. */
@@ -61,8 +61,15 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     return checkQuestion(whole ? { buy: 'whole' } : { buy: 'rows', where, ...(q === undefined ? {} : { q }), ...(sort === undefined ? {} : { sort }), ...(limit === undefined ? {} : { limit }) }, fields);
   }
 
+  /** Who buys, with their session and their sealed hires: every order for data is one. */
+  async function sealedBuyerOf(p) {
+    const { keys, agent } = await buyerOf(p);
+    return { keys, client: agent.client, sealed: tools.sealedBuyerOf(p.buyerAgent, agent).buyer };
+  }
+
   async function offer(q, buyerAgent) {
-    const { agent: { client } } = await tools.openBuyer(buyerAgent, () => throws('no_buyer_agent', 'no_buyer_agent'));
+    const { agent } = await tools.openBuyer(buyerAgent, () => throws('no_buyer_agent', 'no_buyer_agent'));
+    const { client } = agent;
     const listing = await client.getService(q.listingId).catch((e) => { if (e.statusCode === 404) return null; throw e; });
     if (!listing) return { refuse: 'not_for_sale' };
     const no = listingRefusal(q, listing);
@@ -75,28 +82,32 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     if (record.serviceId !== q.listingId) return { refuse: 'not_for_sale', cause: 'DATASET_OF_ANOTHER_LISTING' };
     const asked = askedOf(q, record);
     if (!asked.ok) return { refuse: 'invalid_request', cause: 'QUESTION_DOESNT_FIT', wrong: `question: ${asked.message}` };
+    if (!tools.sealedAreOn()) return { refuse: 'not_sealed', cause: 'SEALED_OFF_HERE' };
     let price;
-    try { price = await priceNow({ client, record, question: asked.question, currency: tools.coin, now }); } catch (e) {
+    try { price = await priceNow({ client, sealed: tools.sealedBuyerOf(buyerAgent, agent).buyer, record, question: asked.question, currency: tools.coin, now }); } catch (e) {
       if (PRICE_LATER.includes(e.code)) throw callError('seller_busy', 'The seller can\'t say the price just now. Nothing was kept. Ask again with the same key.', { retryAfter: e.retryAfter || 30, cause: e.code });
       const reason = reasonOf(e);
       if (reason !== 'error') return { refuse: reason === 'price_changed' ? 'not_for_sale' : reason, cause: e.code };
+      if (isAway(e)) throw e;
+      if (e.name === 'HireError') return { refuse: 'not_sealed', cause: e.code };
+      if (e.name === 'BuyerHireError') return { refuse: 'invalid_request', cause: e.code }; // the seller's program, or the shared rules, take no such question
       if (e.statusCode >= 400 && e.statusCode < 500 && ![401, 408, 429].includes(e.statusCode)) return { refuse: 'invalid_request', cause: e.code };
       throw e;
     }
     const runner = await runnerOf(tools, client, q.seller);
     if (runner.refuse) return runner;
     if (runner.runBy) return { refuse: 'kind_not_available', cause: 'HOSTED_NOT_HERE' };
-    const facts = await factsFor(client, listing, q.seller);
+    const { facts } = price;
     return {
-      listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, sovguard: null,
+      listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, isHire: true, sovguard: null,
       terms: termsOf(listing, { isData: true, isSkill: record.kind === 'package', facts }), warning: listing.warning, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(facts),
     };
   }
 
   // ── the order and its payment ───────────────────────────────────────────────────────────────────────────────────
-  /** Orders it, or looks how the order stands: what buyData says. */
-  async function order(p) {
-    const { keys, agent: { client } } = await buyerOf(p);
+  /** Orders it, or looks how the order stands: what buyData says. `isOnlyFound`: only an order that went out is looked for. */
+  async function order(p, { isOnlyFound = false } = {}) {
+    const { keys, client, sealed } = await sealedBuyerOf(p);
     const its = orderOf(p);
     if (p.jobId && !its) return { ok: false, code: 'PURCHASE_FILE_DAMAGED' }; // nothing is ordered a second time
     let { record } = its ?? {};
@@ -109,10 +120,13 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const asked = askedOf(p, record);
     if (!asked.ok) return { ok: false, code: 'DATASET_PRICE_CHANGED' };
     if (!p.begun) move(p.id, { begun: true });
-    return buyData({
-      client, keys, key: keys.key, buyerId: p.buyerAgent, agentDir: dirOf(p), record, question: asked.question, notes: [], listing: p.offer.listing, amount: p.offer.price, maxTotal: p.maxTotal, currency: p.offer.currency,
-      say: quiet.say, confirm: null, purchase: p.id, isOnce: true, now,
+    const is = await buyData({
+      client, sealed, keys, key: keys.key, buyerId: p.buyerAgent, agentDir: dirOf(p), record, question: asked.question, notes: [], listing: p.offer.listing, amount: p.offer.price, maxTotal: p.maxTotal, currency: p.offer.currency,
+      say: quiet.say, confirm: null, purchase: p.id, isOnce: true, isOnlyFound, now,
     });
+    // A purchase from before every hire was sealed that wasn't ordered yet: from here Junction41 can't read it any more.
+    if (!p.offer.isHire && isSealedPurchase(orderOf(p) ?? {})) move(p.id, { offer: { ...p.offer, isHire: true } });
+    return is;
   }
 
   const paidNow = (p, txid) => {
@@ -136,12 +150,13 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
       default: break;
     }
     const reason = reasonOf(is);
-    if (is.retryable || (!known && is.step === 'keyed')) return waits(p, { ...at, cause: is.code }, AGAIN_MS);
-    if (ORDER_LATER.includes(is.code)) return waits(p, { cause: is.code }, OWNER_AGAIN_MS);
-    if (known || is.code === 'PURCHASE_FILE_DAMAGED') return waits(p, { ...at, state: 'needs_owner', reason, cause: is.code }, OWNER_AGAIN_MS);
+    const cause = causeOf(is);
+    if (is.retryable || (!known && is.step === 'keyed')) return waits(p, { ...at, cause }, AGAIN_MS);
+    if (ORDER_LATER.includes(cause)) return waits(p, { cause }, OWNER_AGAIN_MS);
+    if (known || is.code === 'PURCHASE_FILE_DAMAGED') return waits(p, { ...at, state: 'needs_owner', reason, cause }, OWNER_AGAIN_MS);
     // Nothing is ordered, and it isn't any more what somebody said yes to: it is judged anew, each time after a longer wait.
-    if (['price_changed', 'offer_changed'].includes(reason) || is.code === 'DATASET_EDITION_CHANGED') return waits(p, { begun: false, judgedAt: 0, rounds: (p.rounds ?? 0) + 1 }, Math.min(1000 * 2 ** (p.rounds ?? 0), OWNER_AGAIN_MS));
-    move(p.id, over('refused', reason, is.code));
+    if (['price_changed', 'offer_changed'].includes(reason) || cause === 'DATASET_EDITION_CHANGED') return waits(p, { begun: false, judgedAt: 0, rounds: (p.rounds ?? 0) + 1 }, Math.min(1000 * 2 ** (p.rounds ?? 0), OWNER_AGAIN_MS));
+    move(p.id, over('refused', reason, cause));
     return {};
   }
 
@@ -166,18 +181,17 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const state = orderOf(p);
     if (!state || state.step === 'priced') return end();
     if (!p.jobId) {
-      const { jobId, step, retryable } = await order(p); // finds the order that went out
+      const { jobId, step, retryable } = await order(p, { isOnlyFound: true });
       if (!jobId) return retryable || step === 'keyed' ? { again: AGAIN_MS } : end();
       p = move(p.id, { jobId });
     }
     const paid = await paymentOnFile(p);
     if (paid?.code) return { again: AGAIN_MS };
-    const { agent: { client }, keys } = await buyerOf(p);
-    const { payment, sale } = await client.getJob(p.jobId);
+    const hire = await handsOn({ tools, of: { buyerAgent: p.buyerAgent, jobId: p.jobId, isSealed: isSealedPurchase(state) } });
+    const { payment, sale } = hire.job;
     if ((paid && !paid.isRefused) || payment?.txid) { move(p.id, { cancelled: null, todo: 'buy' }); return {}; }
     if (sale?.stage !== 'hired') return end(paid); // it isn't paid, and so it ends by itself
-    const is = await cancelBuyerJob({ client, keys, jobId: p.jobId });
-    if (!is.ok && is.retryable) return { again: AGAIN_MS };
+    try { await hire.cancel(); } catch (e) { if (isAway(e) || e.laterMs) return { again: AGAIN_MS }; }
     return end(paid);
   }
 
@@ -237,8 +251,13 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     return {};
   }
 
-  /** With `sendKey` Junction41 gets the key of this one order, and can check the data. It can't be sent later. */
-  async function dispute(p, reason, { sendKey = false, note } = {}) {
+  /** With `sendKey` Junction41 gets the key of this one order, and can check the data: of a sealed one with what was ordered and what came. It can't be sent later. */
+  async function dispute(p, reason, { sendKey = false, note, hire } = {}) {
+    if (hire?.isSealed) {
+      await hire.dispute(reason, note, { isProven: sendKey === true });
+      await noteDispute(dirOf(p), p.jobId).catch(() => {}); // it is open, whatever this disk says
+      return;
+    }
     const { keys, agent: { client } } = await buyerOf(p);
     const saleKey = sendKey === true ? await keyToSend(dirOf(p), keys.iAddress, p.jobId) : undefined;
     const is = await disputeBuyerJob({ client, keys, key: noting(keys.key, note), jobId: p.jobId, reason, saleKey });

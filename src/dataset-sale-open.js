@@ -26,11 +26,12 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
-const { checkContent, checkManifest, manifestHash, toHex } = require('@junction41/sovagent-sdk/sovdata');
+const { checkContent, checkManifest, manifestHash, manifestText, toHex } = require('@junction41/sovagent-sdk/sovdata');
 const { packageFault } = require('@junction41/sovagent-sdk/sovskills');
+const { checkSealedSale } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
-const { nameOf, purchaseFile, deliveryDir, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
+const { isSealedPurchase, nameOf, purchaseFile, deliveryDir, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
   FIRST_NAP_MS, LAST_NAP_MS, SLOWER, paymentDied, factsOf, isNo, jobById, locked, minute, readFailure, refuse, save,
 } = require('./dataset-sale-buyer');
@@ -41,6 +42,7 @@ const { printableText } = require('./hire');
 const { whyNotPayable } = require('./hire-pay');
 const { deliveryNo, disputeOf, isInQuestion, disputeCommand, disputeSoFar } = require('./dataset-sale-dispute');
 const { purchaseKey } = require('./sale-key');
+const { hireOf, keyOf, namedBy } = require('./sealed-hires/purchase');
 const { hashes } = require('./sovdata-hashes');
 
 const CHILD = path.join(__dirname, 'dataset-open-child.js');
@@ -80,8 +82,11 @@ async function online(o) {
 async function purchaseOf(o) {
   const state = readPurchases(o.agentDir).find((s) => s?.jobId === o.jobId);
   if (state) return state;
-  const { sellerVerusId: seller, sale: { sale } } = await jobById(await online(o), o.jobId);
-  const file = purchaseFile(o.agentDir, { seller, sale });
+  const job = await jobById(await online(o), o.jobId);
+  const { sellerVerusId: seller } = job;
+  const its = await namedBy(job.sealed && o.sealed(), job);
+  if (!its) throw refuse('ORDERED_ELSEWHERE', `This order wasn't made with this computer, so its key isn't here. Open it where it was made: on the website, with a phone or on another computer. If it was made here, put its folder under ${path.join(o.agentDir, 'sealed-hires')} back from a backup.`);
+  const file = purchaseFile(o.agentDir, its);
   if (readPurchase(file)) throw refuse('ORDER_UNFINISHED', 'This order was made here, but this computer doesn\'t know yet that it arrived. Run the same `hire` command again: it finds the order.');
   if (damagedPurchases(o.agentDir, seller).includes(file)) {
     throw refuse('PURCHASE_FILE_DAMAGED', `${file} can't be read, so this computer doesn't know any more what you ordered, and can't check the data. Put it back from a backup, and run this again. Without one, tell support.`);
@@ -202,18 +207,44 @@ function clearFolder(o) {
 
 // ── fetching ────────────────────────────────────────────────────────────────
 
+/** Is this list of parts what was ordered? As checkManifest says it. That of a sealed hire is held against the order as it lies here. */
+function checkedList(o, manifest) {
+  const { jobHash, termsHash, terms, price } = o.state;
+  if (!isSealedPurchase(o.state)) return checkManifest(manifest, { jobHash, termsHash, terms, rows: price.rows, bytes: price.bytes });
+  const hire = hireOf(o.sealed(), o.state);
+  try { return { ok: true, manifest: checkSealedSale({ ref: hire.ref, order: hire.orderText(), record: hire.kept().saleRecord, manifest: manifestText(manifest) }).manifest }; } catch (e) {
+    if (!(e.name === 'SealedHireError' || e instanceof TypeError)) throw e;
+    return { ok: false, message: 'what the seller signed for is something else' };
+  }
+}
+/** The delivery that Junction41 has: { deliveryNumber, manifest, signature, signedAt }. In a sealed hire it is in a message that only this side opens, and `hash` is what the seller signed for. Who signed it is looked at there. */
+async function askDelivery(o) {
+  const { client } = await online(o);
+  const { deliveryNumber, manifest, signature, signedAt, parts } = await client.getSealedDelivery(o.jobId);
+  if (!isSealedPurchase(o.state)) return { deliveryNumber, manifest, signature, signedAt };
+  const sealed = o.sealed();
+  const hire = hireOf(sealed, o.state);
+  const job = await sealed.view(hire);
+  await sealed.look(hire, job); // a computer that was away when it was paid hasn't seen the seller's answer yet
+  try {
+    const is = await sealed.saleDelivery(hire, job, parts, { checked: o.state.signedFor });
+    return { deliveryNumber, manifest: is.manifest, hash: is.hash, signedAt: is.signedAt };
+  } catch (e) {
+    if (!['SealedHireError', 'HireError'].includes(e.name) || e.laterMs !== undefined) throw e;
+    throw refuse('DELIVERY_DIFFERS', `What Junction41 has stored doesn't fit your order: ${e.message.replace(/\.$/, '')}. Nothing was fetched. ${support(o)}`);
+  }
+}
+
 /** What the seller stored, by the list that they signed. The one that is here already counts, until the seller has sent it again. */
 async function deliveryOf(o) {
-  const { jobHash, termsHash, terms, price } = o.state;
   const file = path.join(o.folder, DELIVERY);
-  const check = (d) => checkManifest(d?.manifest, { jobHash, termsHash, terms, rows: price.rows, bytes: price.bytes });
+  const check = (d) => checkedList(o, d?.manifest);
   let kept = null;
   try { kept = JSON.parse(ifThere(() => fs.readFileSync(file, 'utf8'))); } catch (e) {
     if (e.syscall) throw e;
   }
   if (kept?.deliveryNumber && check(kept).ok) return { ...kept, manifest: check(kept).manifest };
-  const { client } = await online(o);
-  const { deliveryNumber, manifest, signature, signedAt } = await client.getSealedDelivery(o.jobId);
+  const { deliveryNumber, manifest, ...signed } = await askDelivery(o);
   const checked = check({ manifest });
   if (!checked.ok) {
     throw refuse('DELIVERY_DIFFERS', `What Junction41 has stored doesn't fit your order: ${checked.message.replace(/\.$/, '')}. Nothing was fetched. ${support(o)}`);
@@ -227,7 +258,7 @@ async function deliveryOf(o) {
   if (deliveryNumber !== deliveryNo(o.state)) {
     throw refuse('DELIVERY_DIFFERS', `Junction41 gives another delivery of this order than the one it named before. Nothing was fetched. ${support(o)}`);
   }
-  const delivery = { deliveryNumber, manifest: checked.manifest, signature, signedAt };
+  const delivery = { deliveryNumber, manifest: checked.manifest, ...signed };
   replace(file, JSON.stringify(delivery));
   return delivery;
 }
@@ -604,11 +635,11 @@ async function goOn(o) {
   const delivery = await deliveryOf(o);
   await fetchParts(o, delivery);
   // After the parts: without the secret they are worth having too, because it may come back from a backup.
-  const ivk = await purchaseKey(o.agentDir, o.keys.iAddress, o.state).catch((e) => {
+  const ivk = isSealedPurchase(o.state) ? await keyOf(hireOf(o.sealed(), o.state)) : await purchaseKey(o.agentDir, o.keys.iAddress, o.state).catch((e) => {
     throw e.isSecret ? refuse(e.code, `${e.message}, so the ${nameOf(o.state.record)} can't be opened here. All of it was fetched, and stays in ${o.folder}. Put the right one back from a backup, and run the same command again: ${again(o)}. Without it nobody can open the ${nameOf(o.state.record)} any more.`) : e;
   });
   const came = await openAndCheck(o, delivery, toHex(ivk));
-  const wasSigned = o.state.signedFor === manifestHash(delivery.manifest, hashes); // checked before the payment
+  const wasSigned = isSealedPurchase(o.state) || o.state.signedFor === manifestHash(delivery.manifest, hashes); // checked before the payment, and in a sealed hire also when it was fetched
   const signature = o.state.signature ?? (wasSigned ? { signed: true } : await signatureOf(o, delivery));
   return came.failures ? dataIsWrong(o, came.failures, signature) : dataIsHere(o, came, signature);
 }
@@ -616,6 +647,7 @@ async function goOn(o) {
 /**
  * @param {object} o
  * @param {() => Promise<{client: object, checker: object}>} o.connect - signs in as the buyer. Asked only when something is missing here
+ * @param {() => object} o.sealed - the buyer's sealed hires (createBuyer in sealed-hires/buyer.js). Asked only for a purchase that is one, or that nothing here names
  * @param {{iAddress: string}} o.keys
  * @param {string} o.buyerId - the buyer's name on this computer, for the commands to go on with
  * @param {string} o.agentDir

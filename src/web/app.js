@@ -244,7 +244,7 @@
           `price ${fmt(p.price)} + fee ${fmt(p.fee)} = ${fmt(p.total)} ${fmt(p.currency, 20)}${e.before ? `; it was ${fmt(obj(e.before).total)}` : ''}; at most ${fmt(e.maxTotal)} with everything that comes on top`,
           ...list(e.changes).map((line) => `changed since it was asked for: ${fmt(line, 500)}`),
           `spend today ${fmt(sp.today)}; after this ${fmt(sp.after)}; queued: ${fmt(e.queueReason)}`,
-          `who can read it: ${list(e.readers).map((line) => fmt(line, 200)).join('. ')}.`, ...runnersNow(e.runBy),
+          `who can read it: ${list(e.readers).map((line) => fmt(line, 1000)).join('. ')}.`, ...runnersNow(e.runBy),
           ...list(e.terms).map((line) => fmt(line, 500)), e.sellerSays ? `the seller wrote about money back: «${fmt(e.sellerSays, 500)}»` : null,
           `the program wrote: ${e.text ? `«${wrote(e.text, 2000)}»` : '(nothing)'}`, e.purpose ? `why: «${wrote(e.purpose, 1000)}»` : null,
           `“Approve and add rule”: ${obj(e.rule).dataset ? `this dataset, ${fmt(e.rule.dataset)},` : 'this listing'} can be bought again without asking, for at most ${fmt(obj(e.rule).maxTotal)} ${fmt(p.currency, 20)} each and ${fmt(obj(e.rule).dailyCap)} a day`)), decide(id));

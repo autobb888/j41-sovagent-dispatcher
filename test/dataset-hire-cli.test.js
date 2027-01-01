@@ -1,15 +1,13 @@
 'use strict';
 /**
- * The hire of a `default` dataset, with the real `hire --json --yes` (no --pay) against a fake Junction41 and a fake
- * seller door, in a child process with a throwaway HOME. When the door refuses the quote (409) or asks for a wait past
- * the bound (429, Retry-After 60), the hire stops there: no J41-JOB line is signed, the job message is never fetched and
- * nothing is posted to /v1/jobs. A control run with a good quote shows what is signed and posted otherwise.
+ * What `hire --json --yes` looks at before it orders data, a model or a computer, against a fake Junction41 in a child process with a throwaway HOME: whether the listing is
+ * what Junction41 calls it, by the chain, and whether somebody said yes. Where something is in the way no J41-JOB line is signed and nothing is posted to /v1/jobs. How
+ * data is ordered then is in sealed-purchase-order.test.js.
  *
  * The child signs through the SDK as always; test/fixtures/sign-spy.js (NODE_OPTIONS=--require) logs each message.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
 const http = require('node:http');
 const os = require('node:os');
 const fs = require('node:fs');
@@ -18,6 +16,7 @@ const { spawn } = require('node:child_process');
 const { generateKeypair } = require('@junction41/sovagent-sdk/dist/identity/keypair.js');
 const { buildJobRequestMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { loginAnswer } = require('./helpers/signed-login');
+const { createPurchaseScene, SELLER: SHOP } = require('./helpers/sealed-purchase-scene');
 const { writeAccountSovguard } = require('@junction41/sovagent-sdk/dist/account/index.js');
 const { keyAddress } = require('@junction41/sovagent-sdk/dist/keys/index.js');
 const { textAdditions } = require('../src/onchain-listing');
@@ -28,16 +27,10 @@ const SPY = path.join(__dirname, 'fixtures', 'sign-spy.js');
 const CLI = path.join(__dirname, '..', 'src', 'cli.js');
 
 const DATASET = {
-  seller: SELLER,
-  sellerName: 'orchard.sovdata@',
-  datasetId: 'default',
-  title: 'Orchard apples',
-  pricing: { currency: 'VRSCTEST', amount: '0.0001' },
-  serviceId: 'svc-orchard',
-  catalogState: 'verified',
+  seller: SELLER, sellerName: 'orchard.sovdata@', datasetId: 'apples', title: 'Orchard apples', description: '', kind: 'rows', rows: 20, bytes: 2000, fields: [{ name: 'color', type: 'string' }],
+  pricing: { currency: 'VRSCTEST', amount: '0.0001' }, wholePrice: null, edition: { number: 1, date: '2026-12-20T10:00:00.000Z', sha256: 'ab'.repeat(32), rowsRoot: null },
+  serviceId: 'svc-orchard', catalogState: 'verified',
 };
-const GOOD_QUOTE = { quote: true, unit: 'row', unitPrice: '0.00010000', matchCount: 2, units: 2, amount: '0.00020000' };
-const RED_HASH = crypto.createHash('sha256').update('{"color":"red","v":1}').digest('hex');
 
 function listen(handler) {
   const hits = [];
@@ -57,23 +50,13 @@ const send = (res, status, body, headers = {}) => {
   res.end(JSON.stringify(body));
 };
 
-/** The seller's door: every quote gets `answer` ({status, body, headers}). */
-const fakeDoor = (answer) => listen((req, res) => {
-  const u = new URL(req.url, 'http://127.0.0.1');
-  if (req.method === 'GET' && u.pathname === '/j41/datasets/orchard-apples.json' && u.searchParams.get('quote') === '1') {
-    send(res, answer.status, answer.body, answer.headers || {});
-    return;
-  }
-  send(res, 404, { error: 'not found' });
-});
-
 const TYPES = { agent: 'agent', model: 'api-endpoint', compute: 'gpu-rental', data: 'dataset' };
 const onChainAs = (kind) => ({ identityaddress: SELLER, primaryaddresses: ['RKey'], minimumsignatures: 1, flags: 0,
   contentmultimap: textAdditions('agent.services', JSON.stringify(Object.entries(typeof kind === 'string' ? { Orchard: kind } : kind)
     .map(([name, is]) => ({ name, serviceType: TYPES[is], price: 1, currency: 'VRSCTEST' }))), { network: 'verustest', form: 'new' }) });
 /** `onChain`: what the seller sells by the chain, where that is something else than Junction41 says: one kind, or { name: kind } of each listing. */
-const fakeJ41 = (doorUrl, kind = 'data', onChain = kind, word = null) => listen((req, res, raw) => {
-  const BUYER_IS = { identityaddress: BUYER, name: 'buyer', contentmultimap: word ? { [keyAddress('account.sovguard', 'verustest')]: [writeAccountSovguard(word)] } : {} };
+const fakeJ41 = (kind = 'data', onChain = kind) => listen((req, res, raw) => {
+  const BUYER_IS = { identityaddress: BUYER, name: 'buyer', contentmultimap: {} };
   const ON_CHAIN = onChainAs(onChain);
   const u = new URL(req.url, 'http://127.0.0.1');
   // The Verus node that this computer asks.
@@ -95,7 +78,7 @@ const fakeJ41 = (doorUrl, kind = 'data', onChain = kind, word = null) => listen(
     return;
   }
   if (req.method === 'GET' && u.pathname === `/v1/agents/${SELLER}`) {
-    send(res, 200, { data: { id: SELLER, name: 'orchard', qualifiedName: 'orchard.sovdata@', kind, status: 'active', website: doorUrl } });
+    send(res, 200, { data: { id: SELLER, name: 'orchard', qualifiedName: 'orchard.sovdata@', kind, status: 'active' } });
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/services/svc-1') {
@@ -106,8 +89,8 @@ const fakeJ41 = (doorUrl, kind = 'data', onChain = kind, word = null) => listen(
     send(res, 200, { data: { id: 'svc-orchard', name: 'Orchard', serviceType: 'dataset', sovguard: false } });
     return;
   }
-  if (req.method === 'GET' && u.pathname === `/v1/datasets/${SELLER}/default`) {
-    send(res, 200, { data: DATASET });
+  if (req.method === 'GET' && u.pathname === '/v1/datasets') {
+    send(res, 200, { data: [DATASET, { ...DATASET, datasetId: 'default', edition: null }], nextCursor: null, sellerCatalogState: 'verified' });
     return;
   }
   if (req.method === 'GET' && u.pathname === '/v1/jobs/message/request') {
@@ -154,24 +137,22 @@ function runHire(args, { home, apiUrl, signLog, answer }) {
 
 const signedLines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
-async function hireAgainst(answer, args, { kind, onChain, word } = {}) {
-  const door = await fakeDoor(answer);
-  const j41 = await fakeJ41(door.url, kind, onChain, word);
+async function hireAgainst(args, { kind, onChain } = {}) {
+  const j41 = await fakeJ41(kind, onChain);
   const home = homeWithBuyer();
   const signLog = path.join(home, 'signed.log');
   try {
     const r = await runHire(args, { home, apiUrl: j41.url, signLog });
     const t = r.stdout.trim();
     assert.ok(t.startsWith('{'), `one JSON object on stdout, got: ${t.slice(0, 300)}\nstderr=${r.stderr.slice(0, 600)}`);
-    return { r, out: JSON.parse(t), j41Hits: j41.hits, doorHits: door.hits, signed: signedLines(signLog) };
+    return { r, out: JSON.parse(t), j41Hits: j41.hits, signed: signedLines(signLog) };
   } finally {
     j41.server.close();
-    door.server.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
 }
 
-const HIRE_ARGS = ['--dataset', 'default', '--color', 'red', '--amount', '0.0002'];
+const HIRE_ARGS = ['--dataset', 'apples', '--where', 'color:eq:red'];
 
 function assertNothingSignedOrPosted(run) {
   assert.equal(run.j41Hits.some((h) => h.method === 'POST' && h.url.startsWith('/v1/jobs')), false, 'no POST /v1/jobs');
@@ -179,110 +160,92 @@ function assertNothingSignedOrPosted(run) {
   assert.deepEqual(run.signed.filter((m) => m.startsWith('J41-JOB')), [], 'no hire line is signed');
 }
 
-test('control: a good quote is signed (J41-JOB with its DataFilter) and posted, so the harness sees both', async () => {
-  const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS);
-  assert.equal(run.r.status, 0, run.r.stderr);
-  assert.equal(run.out.ok, true, JSON.stringify(run.out));
-  const jobLines = run.signed.filter((m) => m.startsWith('J41-JOB'));
-  assert.equal(jobLines.length, 1);
-  const post = run.j41Hits.find((h) => h.method === 'POST' && h.url === '/v1/jobs');
-  assert.ok(post, 'POST /v1/jobs');
-  const { signature, timestamp, ...body } = post.body;
-  assert.deepEqual(body, { sellerVerusId: SELLER, description: 'Dataset hire', amount: 0.0002, currency: 'VRSCTEST', serviceId: 'svc-orchard', sovguardEnabled: false, datasetTerms: { color: 'red' } });
-  assert.equal(typeof signature, 'string');
-  assert.equal(jobLines[0], buildJobRequestMessage({ ...body, timestamp, datasetTermsHash: RED_HASH }));
-  assert.deepEqual([run.out.code, run.out.datasetId, run.out.termsHash, run.out.amount], ['HIRED', 'default', RED_HASH, 0.0002]);
-  assert.deepEqual(run.doorHits.map((h) => h.url), [`/j41/datasets/orchard-apples.json?quote=1&color=red&seller=${SELLER}`]);
-});
-
-test('a 409 from the door: no hire line signed, nothing posted', async () => {
-  const run = await hireAgainst({ status: 409, body: { error: 'DATASET_CURRENCY_MISMATCH', message: 'This dataset is priced in VRSC.' } }, HIRE_ARGS);
-  assert.equal(run.r.status, 1);
-  assert.equal(run.out.code, 'DATASET_CURRENCY_MISMATCH');
-  assertNothingSignedOrPosted(run);
+test('the `default` dataset of before: it can only be ordered in the open, so it isn\'t', async () => {
+  for (const args of [['--dataset', 'default', '--color', 'red', '--amount', '0.0002'], ['--color', 'red']]) {
+    const run = await hireAgainst(args);
+    assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'DATASET_OLD_FORM', false], JSON.stringify(run.out));
+    assert.match(run.out.message, /Every order is sealed now, so nothing was ordered/);
+    assertNothingSignedOrPosted(run);
+  }
 });
 
 test('--sovguard on data: nothing signed, nothing posted, and it says why', async () => {
-  const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, [...HIRE_ARGS, '--sovguard']);
-  assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'SOVGUARD_NOT_HERE', false]);
-  assert.match(run.out.message, /^Data .*listing.*Nothing was ordered/);
+  const run = await hireAgainst([...HIRE_ARGS, '--sovguard']);
+  assert.deepEqual([run.r.status, run.out.code], [1, 'SOVGUARD_NOT_HERE']);
+  assert.match(run.out.message, /SovGuard can't look into data.*Nothing was ordered/);
   assertNothingSignedOrPosted(run);
 });
 
-test('an account that asks for Junction41\'s SovGuard on its VerusID buys no data: the node of this computer says so, and nothing is signed', async () => {
-  const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS, { word: 'junction41' });
-  assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'ACCOUNT_ASKS_FOR_SOVGUARD', false]);
-  assert.match(run.out.message, /can't look into data\. Nothing was ordered\./);
-  assertNothingSignedOrPosted(run);
+test('an account that asks for Junction41\'s SovGuard on its VerusID buys no data: the node of this computer says so, and nothing is signed', async (t) => {
+  const x = await createPurchaseScene(t);
+  x.buyerIs.contentmultimap = { [keyAddress('account.sovguard', 'verustest')]: [writeAccountSovguard('junction41')] };
+  const { status, out } = await x.run(['hire', 'one', SHOP, ...HIRE_ARGS]);
+  assert.deepEqual([status, out.code], [1, 'ACCOUNT_ASKS_FOR_SOVGUARD'], JSON.stringify(out));
+  assert.match(out.message, /can't look into data\. Nothing was ordered\./);
+  assert.deepEqual([x.j41.jobs.size, x.files()], [0, []]);
 });
 
 test('Junction41 calls work data, a model or a computer: nothing is signed or sent, and the buyer\'s words stay here', async () => {
   for (const [kind, args] of [['data', HIRE_ARGS], ['model', ['--service', 'svc-1', '--amount', '1']], ['compute', ['--service', 'svc-1', '--amount', '1']]]) {
-    const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, [...args, '--description', 'my secret plan'], { kind, onChain: 'agent' });
-    assert.deepEqual([run.r.status, run.out.code, run.out.ordered, run.doorHits.length], [1, 'LISTING_KIND_DIFFERS', false, 0], kind);
+    const run = await hireAgainst([...args, '--description', 'my secret plan'], { kind, onChain: 'agent' });
+    assert.deepEqual([run.r.status, run.out.code, run.out.ordered], [1, 'LISTING_KIND_DIFFERS', kind === 'data' ? undefined : false], kind);
     assertNothingSignedOrPosted(run);
     assert.doesNotMatch(JSON.stringify(run.j41Hits), /secret/);
   }
 });
 
-test('data of a seller who sells work too is ordered, by the name of its listing; under the name of the work nothing is', async () => {
-  const both = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS, { onChain: { Orchard: 'data', Writer: 'agent' } });
-  assert.deepEqual([both.r.status, both.out.code], [0, 'HIRED'], JSON.stringify(both.out));
-  const swapped = await hireAgainst({ status: 200, body: GOOD_QUOTE }, HIRE_ARGS, { onChain: { Orchard: 'agent', Rows: 'data' } });
-  assert.deepEqual([swapped.out.code, swapped.doorHits.length], ['LISTING_KIND_DIFFERS', 0]);
+test('data of a seller who sells work too is looked at by the name of its listing; under the name of the work nothing is asked', async () => {
+  const both = await hireAgainst(HIRE_ARGS, { onChain: { Orchard: 'data', Writer: 'agent' } });
+  assert.deepEqual([both.r.status, both.out.code], [1, 'NOT_SEALED'], `what is in the way is the next thing: ${JSON.stringify(both.out)}`);
+  assertNothingSignedOrPosted(both);
+  const swapped = await hireAgainst(HIRE_ARGS, { onChain: { Orchard: 'agent', Rows: 'data' } });
+  assert.equal(swapped.out.code, 'LISTING_KIND_DIFFERS');
   assert.match(swapped.out.message, /shows Orchard as data/);
   assertNothingSignedOrPosted(swapped);
 });
 
-test('a 429 with Retry-After 60: one ask, the wait is said, no hire line signed, nothing posted', async () => {
-  const run = await hireAgainst({ status: 429, body: { error: 'DATASET_RATE_LIMITED', message: 'Too many questions.' }, headers: { 'Retry-After': '60' } }, HIRE_ARGS);
-  assert.equal(run.r.status, 1);
-  assert.equal(run.out.code, 'DATASET_RATE_LIMITED');
-  assert.equal(run.out.retryAfter, 60);
-  assert.equal(run.doorHits.length, 1, 'a wait past the bound is not taken');
-  assertNothingSignedOrPosted(run);
-});
+const NOBODY = '❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes.';
 
-test('a filter in --description is told to use the flags', async () => {
-  const run = await hireAgainst({ status: 200, body: GOOD_QUOTE }, [...HIRE_ARGS, '--description', 'apples color=red']);
-  assert.equal(run.r.status, 1);
-  assert.equal(run.out.code, 'DATASET_TERMS_USE_FLAGS');
-  assert.equal(run.out.message, 'Put color, kind, taste, and q on --color/--kind/--taste/--q. --description is only a label.');
-  assert.equal(run.doorHits.length, 0, 'refused before the quote');
-  assertNothingSignedOrPosted(run);
+test('data that nobody says yes to: exit code 1 and nothing ordered; a no stays a no, and a yes a yes', async (t) => {
+  const x = await createPurchaseScene(t);
+  const hire = (typed) => x.run(['hire', 'one', SHOP, ...HIRE_ARGS], { typed });
+  const none = await hire('');
+  assert.deepEqual([none.status, none.stderr.trim().split('\n').at(-1)], [1, NOBODY], none.stdout);
+  assert.match(none.stdout, /\(y\/N\)/);
+  for (const no of ['n\n', '\n']) {
+    const said = await hire(no);
+    assert.deepEqual([said.status, /Cancelled\.|Nothing was ordered/.test(said.stdout)], [0, true], said.stdout + said.stderr);
+  }
+  assert.deepEqual([x.j41.jobs.size, x.files()], [0, []]);
+  assert.equal((await hire('y\n')).status, 0);
+  assert.equal(x.j41.jobs.size, 1);
 });
 
 test('a hire that nobody confirms, for lack of a terminal: exit code 1, nothing ordered, and it names --yes', async () => {
-  const door = await fakeDoor({ status: 200, body: GOOD_QUOTE });
   const home = homeWithBuyer();
   const signLog = path.join(home, 'signed.log');
   const SERVICE_ARGS = ['--service', 'svc-1', '--amount', '1'];
-  const kinds = [['data', HIRE_ARGS], ['model', SERVICE_ARGS], ['model', [...SERVICE_ARGS, '--pay']], ['compute', SERVICE_ARGS]];
+  const kinds = [['model', SERVICE_ARGS], ['model', [...SERVICE_ARGS, '--pay']], ['compute', SERVICE_ARGS]];
   let j41;
   try {
     for (const [kind, args] of kinds) {
-      j41 = await fakeJ41(door.url, kind);
+      j41 = await fakeJ41(kind);
       const hire = (answer) => runHire(args, { home, apiUrl: j41.url, signLog, answer });
       const none = await hire(null);
-      assert.deepEqual([none.status, none.stderr.trim().split('\n').at(-1)], [1, '❌ Nobody answered, so nothing was ordered. Without a terminal, pass --yes.'], `${kind} ${none.stdout}`);
+      assert.deepEqual([none.status, none.stderr.trim().split('\n').at(-1)], [1, NOBODY], `${kind} ${none.stdout}`);
       assert.match(none.stdout, /\(y\/N\)/, kind);
       // A no stays a no, also one that a program types, and Enter alone.
       for (const no of ['n\n', '\n']) {
         const said = await hire(no);
         assert.deepEqual([said.status, /Cancelled\./.test(said.stdout)], [0, true], `${kind} ${said.stderr}`);
       }
-      const goesOn = () => j41.hits.some((h) => h.url.startsWith('/v1/jobs'));
-      assert.equal(goesOn(), false, kind);
+      assert.equal(j41.hits.some((h) => h.url.startsWith('/v1/jobs')), false, kind);
       // And a yes a yes.
-      if (!args.includes('--pay')) {
-        await hire('y\n');
-        assert.equal(goesOn(), true, kind);
-      }
+      if (!args.includes('--pay')) assert.doesNotMatch((await hire('y\n')).stdout, /Cancelled\./, kind);
       j41.server.close();
     }
   } finally {
     j41.server.close();
-    door.server.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

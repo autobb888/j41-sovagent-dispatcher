@@ -90,8 +90,8 @@ function sealedHands({ buyer, commands, hire, job }) {
     accept: () => kept(() => commands.accept(hire)),
     sendBack: (text) => kept(() => commands.sendBack(hire, text)),
     /** One that waits here for its turn isn't noted: whose it was isn't known then. */
-    async dispute(text, note) {
-      const { isDone, signature } = await buyer.openDispute(hire, text);
+    async dispute(text, note, { isProven = false } = {}) {
+      const { isDone, signature } = await buyer.openDispute(hire, text, { isProven });
       if (isDone && signature) note(signature);
     },
     withdraw: () => kept(() => commands.withdraw(hire)),

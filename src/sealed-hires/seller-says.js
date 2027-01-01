@@ -10,12 +10,13 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { READS_HIRE, READS_JOB_4 } = require('@junction41/sovagent-sdk/dist/hires/order.js');
+const { READS_HIRE, READS_JOB_4, READS_ORDERS } = require('@junction41/sovagent-sdk/dist/hires/order.js');
 const { ifThere, makeFolder, ownTmp, replace } = require('../disk-files');
 const { holdFile } = require('../file-lock');
 const { contentIn } = require('../offers');
 const { HireError, codeOf } = require('./errors');
 const { isObject } = require('./folder');
+const { TAKEN, kindOf } = require('./kinds');
 const { createPublished, MARK } = require('./published');
 
 const FILE = 'sealed-sellers.json';
@@ -83,11 +84,11 @@ async function forBuyer(call) {
 function createSellerSays({ network, node, client, known, checkerFor, now = Date.now }) {
   /**
    * { isSealed: false } when every source says that this seller takes no sealed hires, else { isSealed: true, key, … }. Throws a
-   * HireError when that can't be said, or when they take them and no good key is there.
+   * HireError when that can't be said, or when they take them and no good key is there. `kind`: what is hired from them (kinds.js).
    */
-  return async function ask(seller) {
+  return async function ask(seller, { kind = 'work' } = {}) {
     const isKnown = known.has(seller);
-    const published = createPublished({ me: { iAddress: seller }, network, node, now, client: () => ({ getIdentityRaw: () => shownIdentity(client(), seller) }) });
+    const published = createPublished({ me: { iAddress: seller }, network, node, now, takes: [...new Set([...TAKEN, kind])], client: () => ({ getIdentityRaw: () => shownIdentity(client(), seller) }) });
     const marks = await forBuyer(() => published.marks());
     let is;
     const checker = checkerFor({ floor: known.floor, raiseFloor() {}, markV2() {} }); // a new one: it remembers an answer for an hour
@@ -118,10 +119,10 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
       guard,
       /** Their listing on the chain says something else about SovGuard than their key. The key counts. No listing can say that they have their own. */
       isSovguardOther: guard !== 'own' && await published.sovguard().catch(() => sovguard) !== sovguard,
-      /** The listing with that name or offer with that id, as both sources have it (published.js). */
+      /** The listing with that name or offer with that id, as both sources have it (published.js). One of another kind isn't it. */
       async listing(name) {
         const found = await forBuyer(() => published.listing(name));
-        if (!found) throw new HireError('SELLER_LISTING');
+        if (!found || kindOf(found.entry) !== kind) throw new HireError(kind === 'work' ? 'SELLER_LISTING' : 'SELLER_LISTING_KIND');
         return found;
       },
       /**
@@ -131,6 +132,8 @@ function createSellerSays({ network, node, client, known, checkerFor, now = Date
       readsForm: () => reads(READS_HIRE),
       /** The same for the award of a bounty (`J41-JOB|v:4`). There is no other order for one, so with a no they can't be hired for it. */
       readsAward: () => reads(READS_JOB_4),
+      /** And for a sealed order of another kind than work. There is no other order for one either. */
+      readsKind: async () => kind === 'work' || reads(READS_ORDERS[kind]),
     };
   };
 }

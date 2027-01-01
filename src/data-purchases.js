@@ -5,7 +5,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { nameOf, purchasesDir, deliveryDir, readPurchase, readPurchases } = require('./data-purchase-files');
+const { isSealedPurchase, nameOf, purchasesDir, deliveryDir, readPurchase, readPurchases } = require('./data-purchase-files');
 const { DAY_MS, factsOf, minute } = require('./dataset-sale-buyer');
 const { deliveryNo, isOpen, isInQuestion, disputeCommand, disputeSoFar } = require('./dataset-sale-dispute');
 const { printableText } = require('./hire');
@@ -38,7 +38,7 @@ function rowOf(state, { agentDir, buyerId, now }) {
               : step === 'opened' ? { how: `${far}${canDispute}`, next: run('data-open') }
                 : { how: `${far} ${isOver ? 'Junction41 has deleted its copy: it opens only if all of it was fetched before.' : `Open it ${isDated ? `by ${minute(partsExpireAt)}: then` : 'within 7 days after the payment: after that'} Junction41 deletes its copy, and you can't open a dispute any more.`}`, next: run('data-open') };
   return {
-    ...factsOf(state), kind: name, title: printableText(record.title, 120), openBy: partsExpireAt, ...(isSecond && { deliveryNumber: 2 }), files, storedIn: fs.existsSync(deliveryDir(agentDir, state)) ? deliveryDir(agentDir, state) : undefined, ended: over, wrong, dispute: state.dispute, ...at,
+    ...factsOf(state), kind: name, sealed: isSealedPurchase(state), title: printableText(record.title, 120), openBy: partsExpireAt, ...(isSecond && { deliveryNumber: 2 }), files, storedIn: fs.existsSync(deliveryDir(agentDir, state)) ? deliveryDir(agentDir, state) : undefined, ended: over, wrong, dispute: state.dispute, ...at,
   };
 }
 
@@ -66,7 +66,7 @@ function purchaseLines({ purchases, damaged }) {
       `  ${p.how}`, ...p.files.map((file) => `  It is in ${file}`), ...(p.next ? [`  ${p.next}`] : []),
     ]),
     ...damaged.map((file) => `${file} can't be read. Put it back from a backup.`),
-    '', ...['data', 'skill'].filter((kind) => purchases.some((p) => p.kind === kind)).map((kind) => readersLine({ kind })),
+    '', ...['data', 'skill'].flatMap((kind) => [true, false].filter((isSealed) => purchases.some((p) => p.kind === kind && p.sealed === isSealed)).map((isSealed) => readersLine({ kind, isSealed }))),
   ];
 }
 

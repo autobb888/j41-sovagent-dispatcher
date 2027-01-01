@@ -6,10 +6,11 @@
  * delivery is the message that the seller's signed line names, and the percentage or the price of an answer stands at the head of its
  * words, and in what they signed for it where the hire has signed steps. Where these don't fit, that is said, and nothing follows from it.
  */
-const { parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
+const { checkSealedSale, checkStoredParts, parseDeliver } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { answerHead, answerStands, readSignedAnswer } = require('@junction41/sovagent-sdk/dist/hires/answers.js');
 const { reviewUntil } = require('../review-window');
 const { HireError, codeOf, sentenceOf } = require('./errors');
+const { soldAs } = require('./kinds');
 const { partsOf } = require('./junction41');
 const { laterOf } = require('./later');
 const { HELD, heldSentence } = require('./look-at');
@@ -90,18 +91,32 @@ function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) 
     return { hash, commit, no, at, signedAt, text, flagged, check, ...await filesOf(hire, about?.manifest) };
   }
 
-  /** The seller's signed line about the delivery that counts now. */
-  async function signedDelivery(hire, job) {
+  /** The seller's signed line about the delivery that counts now. The chain isn't asked again who signed for the one that is `checked`. */
+  async function signedDelivery(hire, job, checked) {
     const { delivery: is } = partsOf(job);
     if (!is) throw new HireError('DELIVERY_NONE');
     let line;
     try { line = parseDeliver(is.text); } catch { throw new HireError('DELIVERY_UNPROVEN'); }
     if (line.ref !== hire.ref) throw new HireError('DELIVERY_UNPROVEN');
-    const isIts = await checkSigned({ by: hire.facts().to, text: is.text, signature: is.signature, since: hire.kept().keysSince });
+    const isIts = line.delivery === checked || await checkSigned({ by: hire.facts().to, text: is.text, signature: is.signature, since: hire.kept().keysSince });
     if (isIts === false) throw new HireError('DELIVERY_UNPROVEN');
     if (isIts !== true) throw new HireError('DELIVERY_UNCHECKED', { laterMs: 60_000 });
     if ((hire.kept().sentBack ?? []).includes(line.delivery)) throw new HireError('DELIVERY_AGAIN');
     return line;
+  }
+
+  /**
+   * Of data or a skill: the list of the parts that the seller sealed and signed for, held against the order: { terms, manifest, hash, signedAt }. `stored`: the parts
+   * that Junction41 has, which have to be those. Before anything is paid nobody else looks at it: Junction41 can read neither. Throws where it isn't what was ordered.
+   * `checked`: the hash of the one whose signature was looked at before.
+   */
+  async function saleDelivery(hire, job, stored, { checked } = {}) {
+    const { delivery: hash, ts } = await signedDelivery(hire, job, checked);
+    const m = await hire.find(hash, { isHeldToo: true });
+    if (!m || m.by !== 'seller' || m.kind !== 'delivery') throw new HireError('DELIVERY_MISSING', { field: 'its message' });
+    const { terms, manifest } = checkSealedSale({ ref: hire.ref, order: hire.orderText(), record: hire.kept().saleRecord, manifest: m.text });
+    if (stored) checkStoredParts(manifest, stored);
+    return { terms, manifest, hash, signedAt: ts };
   }
 
   /** The list of the files of that delivery, for whoever only fetches them. SovGuard isn't asked: nothing is opened or handed on. */
@@ -160,7 +175,7 @@ function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) 
     const until = reviewUntil(job);
     const open = isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null;
     return {
-      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
+      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(hire.kind !== 'work' && { kind: soldAs(hire) }), ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
       delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null), ...(has.code && laterOf(has)) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: !isAnswered ? null
         : open ? open
@@ -172,7 +187,7 @@ function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) 
     };
   }
 
-  return { handlers, delivery, deliveredFiles, dispute, catchUp, state, orCode };
+  return { handlers, delivery, saleDelivery, deliveredFiles, dispute, catchUp, state, orCode };
 }
 
 module.exports = { answerIn, createReading };

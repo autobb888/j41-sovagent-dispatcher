@@ -8,7 +8,7 @@ const { parseDispute } = require('@junction41/sovagent-sdk/dist/sealed-hire/inde
 const { buildReviewMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const work = require('./promised-work');
 
-const ALLOWED = { complete: ['timestamp', 'signature', 'rating', 'reviewMessage', 'publicReview'], dispute: ['v', 'text', 'signature'] };
+const ALLOWED = { complete: ['timestamp', 'signature', 'rating', 'reviewMessage', 'publicReview'], dispute: ['v', 'text', 'signature', 'proof'] };
 const ENDED = ['completed', 'cancelled', 'resolved', 'resolved_rejected', 'defaulted', 'attach_failed', 'failed', 'disputed', 'rework'];
 
 function createBuyerRoutes({ No, add, now, checkSigned, identities, histories }) {
@@ -23,6 +23,7 @@ function createBuyerRoutes({ No, add, now, checkSigned, identities, histories })
       isFresh(b.timestamp);
       await isBy(who, `J41-COMPLETE|Job:${job.ref}|Ts:${b.timestamp}|I confirm the work has been delivered satisfactorily.`, b.signature);
       job.status = 'completed';
+      if (job.sale) job.reviewWindowExpiresAt = null;
     },
     async dispute(job, who, b) {
       if (b.v !== 2) throw new No(400, 'VALIDATION_ERROR');

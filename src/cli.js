@@ -1646,8 +1646,11 @@ async function guidedSources() {
   return { j41: j41Source(client), client, chainvue, network: J41_NETWORK };
 }
 
-/** For `doctor`: can the work of each sovagent here be hired now? Asked as a buyer asks, with no key and no sign-in. */
-async function hiresNow(wanted = listRegisteredAgents()) {
+/**
+ * For `doctor` and `start`: can each sovagent here be hired now, for work, data or a skill? Asked as a buyer asks, with no key and no sign-in. `webhookUrl`: what this
+ * dispatcher was started with, '' for nothing. Left out where another one may run with an address that isn't known here.
+ */
+async function hiresNow(wanted = listRegisteredAgents(), { webhookUrl } = {}) {
   const { hiredNow } = require('./sealed-hires/can-be-hired');
   const { sellingTrouble } = require('./sealed-hires/sovguard-command');
   const { createIntakeStore } = require('./access-contract-intake');
@@ -1655,12 +1658,17 @@ async function hiresNow(wanted = listRegisteredAgents()) {
   const [partsOf, client, network] = [sovguardPartsOf(), new J41Client({ app: APP, apiUrl: J41_API_URL }), IS_MAINNET ? 'verus' : J41_NETWORK];
   const isRunning = await require('./lock-leftovers').dispatcherRuns(DISPATCHER_DIR);
   const one = async (id) => {
-    const { iAddress, kind } = loadAgentKeys(id) ?? {};
-    if (!iAddress || (parseListingKind(kind) || 'agent') !== 'agent') return [];
+    const { iAddress } = loadAgentKeys(id) ?? {};
+    const kind = kindSold(id);
+    if (!iAddress || (kind !== 'agent' && !await isKindSealed(kind))) return [];
     const { said, published } = partsOf(id);
     const is = await hiredNow({
-      id, iAddress, published, client: () => client, epochs: createIntakeStore(path.join(AGENTS_DIR, id), { keystore }).epochs, isRunning, isOn: sealedAreOn(),
-      sovguardTrouble: () => sellingTrouble({ network, agentId: id, said, published }),
+      id, kind, iAddress, published, client: () => client, epochs: createIntakeStore(path.join(AGENTS_DIR, id), { keystore }).epochs, isRunning, isOn: sealedAreOn(),
+      sovguardTrouble: () => sellingTrouble({ network, agentId: id, said, published }), doorTrouble: () => {
+        const { dataEndpointRefusal, webhookAllowHosts } = require('./data-setup');
+        if (dataEndpointRefusal(loadAgentConfig(id), { allowHosts: webhookAllowHosts(loadDispatcherConfig(), webhookUrl) })) return 'NO_ADDRESS';
+        return webhookUrl === '' ? 'NO_DOOR' : null;
+      },
     });
     // One that only buys has no listing, here or on the chain, and needs no line.
     return listedServices(id).length || (is.canBe !== null && is.code !== 'NOTHING_FOR_SALE') ? [is] : [];
@@ -3493,21 +3501,21 @@ program
   .description('Hire a listing as this fleet identity (create job; --pay broadcasts dual payment)')
   .option('--amount <n>', 'Job price in the listing currency. For data, leave it out, or give the price that you expect: at any other price nothing is ordered.')
   .option('--service <id>', 'Marketplace service id of the listing to hire (required: every job names a listing)')
-  .option('--description <text>', 'Job description. For a dataset hire this is a label, not the filter.')
+  .option('--description <text>', 'What you want done. Data and skills are ordered without words of your own')
   .option('--description-file <file>', TEXT_FILE)
   .option('--request-id <id>', 'Your own number for this hire, up to 200 characters. The same command with it again makes no second hire and no second payment')
   .option('--max-total <n>', 'The most that this may cost, with Junction41\'s fee. Above it nothing is ordered')
   .option('--terms <fingerprint>', 'Order only on these terms: `terms.sha256` of an earlier answer, or of the listing at Junction41. On other ones nothing is ordered')
   .option('--sovguard', 'For a computer or a model: SovGuard reads the messages and files of this hire and looks for tricks. Without it: as the listing says, and off unless that says yes. For work: j41-dispatcher sovguard')
-  .option('--dataset <id>', 'The dataset to buy from (listings --kind data). Required when the seller sells more than its one default dataset.')
+  .option('--dataset <id>', 'The dataset to buy from (listings --kind data)')
   .option('--where <field:op:value>', 'Buy the rows that fit, repeatable: a field of the dataset, eq, in a,b,c, gte, lte or contains, and the value', (value, acc) => { acc.push(value); return acc; }, [])
   .option('--new-since <day>', 'Buy the rows that were seen from this day on (YYYY-MM-DD, UTC), where the dataset has observed_at')
   .option('--sort <field:asc|desc>', 'The order of the rows that you buy')
   .option('--limit <n>', 'Buy at most this many rows, after the sort')
   .option('--whole', 'Buy the whole dataset, or the file')
-  .option('--color <value>', 'Legacy dataset (default) hire term')
-  .option('--kind <value>', 'Legacy dataset (default) hire term')
-  .option('--taste <value>', 'Legacy dataset (default) hire term')
+  .option('--color <value>', 'Not used any more: name the dataset with --dataset, and what you want of it with --where')
+  .option('--kind <value>', 'Not used any more, as --color')
+  .option('--taste <value>', 'Not used any more, as --color')
   .option('--q <text>', 'Buy the rows that have this in one of their texts')
   .option('--currency <c>', 'Payment currency', NATIVE_COIN)
   .option('--pay', 'Broadcast dual payment (seller + platform fee) after create. Data that was bought is fetched, checked and opened then.')
@@ -3734,25 +3742,29 @@ function sovguardPartsOf() {
   const { J41Client } = require('@junction41/sovagent-sdk/dist/index.js');
   const client = new J41Client({ app: APP, apiUrl: J41_API_URL });
   const node = chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET });
+  const kindsThere = require('./sealed-hires/kinds').createKindsThere();
   return (agentId) => {
     const { iAddress } = loadAgentKeys(agentId) ?? {};
     return {
       said: sovguardNotesOf(agentId),
-      published: iAddress ? createPublished({ me: { iAddress }, network: IS_MAINNET ? 'verus' : J41_NETWORK, node: () => node, client: () => ({ getIdentityRaw: () => shownIdentity(client, iAddress) }) }) : null,
+      published: iAddress ? createPublished({ me: { iAddress }, network: IS_MAINNET ? 'verus' : J41_NETWORK, node: () => node, kindsThere,
+        client: () => ({ getIdentityRaw: () => shownIdentity(client, iAddress), request: (...a) => client.request(...a) }) }) : null,
     };
   };
 }
 
-/** Whose SovGuard reads what in a sealed hire of this sovagent, where its listing is shown. */
+/** Who reads a sealed hire of this sovagent, and for work whose SovGuard does, where its listing is shown. */
 function sealedReadLines(agentId, services = []) {
   const said = saidOfSovguard(agentId);
   if (!said) return [];
+  const kind = kindSold(agentId);
+  if (kind === 'data' || kind === 'skill') return [`  Hired sealed: ${require('./who-can-read').whoReads({ kind, isSealed: true })}.`];
   const { SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
   const { whoReads } = require('./who-can-read');
   const isListed = services.some(require('./access-contract-terms').sovguardOn);
   const isOther = services.length > 0 && said !== 'own' && isListed !== (said === 'j41');
   return [
-    `  Hired sealed: ${whoReads({ isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said } })}, unless the buyer has theirs on.`,
+    `  Hired sealed: ${whoReads({ kind, isSealed: true, sovguard: { toSeller: said === 'j41' ? 'j41' : null, mine: said } })}, unless the buyer has theirs on.`,
     `  ${SHOWN_IN_DISPUTE}`,
     ...(isOther ? ['  Its listing says something else about SovGuard than its key. The key counts: j41-dispatcher sovguard'] : []),
   ];
@@ -3766,7 +3778,7 @@ const takesSealed = async (type) => { takesNow ??= require('./sealed-hires/kinds
 /** Is what a sovagent of this kind sells hired sealed? Junction41 has to take such hires too; what it doesn't say counts as no. */
 async function isKindSealed(kind) {
   const { TAKEN, kindOf } = require('./sealed-hires/kinds');
-  const type = { agent: 'agent', compute: 'gpu-rental', model: 'api-endpoint' }[kind];
+  const type = { agent: 'agent', compute: 'gpu-rental', model: 'api-endpoint', data: 'dataset', skill: 'dataset' }[kind];
   if (!type || !sealedAreOn() || !TAKEN.includes(kindOf({ serviceType: type }))) return false;
   try { return await takesSealed(type); } catch { return false; }
 }
@@ -3774,17 +3786,21 @@ async function isKindSealed(kind) {
 const isReadableStill = async (kind) => ['compute', 'model'].includes(kind) && !await isKindSealed(kind);
 
 /**
- * For `start`: why nobody can order from a sovagent at this moment and what to do, of all of them, and who can read the orders, of the first ten. `taken`: whose reads them, by the
- * sovagents whose key Junction41 has.
+ * For `start`: why nobody can order from a sovagent at this moment and what to do, and who can read the orders. What this computer itself can't give is said of all of them, the rest of
+ * the first ten. `taken`: whose reads them, by the sovagents whose key Junction41 has. Of data and skills more than the key belongs to it. `webhookUrl`: as for hiresNow.
  */
-async function sellersLines(state, sellers, taken) {
+async function sellersLines(state, sellers, taken, webhookUrl) {
+  const shown = sellers.slice(0, 10).map(({ id }) => id);
+  const looked = await hiresNow(shown.filter((id) => !taken.has(id) || sellsCatalog(kindSold(id))), { webhookUrl }).catch(() => []);
+  const stopped = new Map(looked.filter((is) => is.canBe === false).map((is) => [is.id, is.text]));
   const lines = [];
-  for (const [i, { id, ...more }] of sellers.entries()) {
+  for (const { id, ...more } of sellers) {
     const kind = kindSold(id);
     await canTakeOf(state).freshen({ id, ...more });
     const no = canTakeOf(state).notNow(id);
     lines.push(...no);
-    if (i < 10 && (!no.length || !['compute', 'model'].includes(kind))) lines.push(...ordersLines([{ id, kind, sovguard: taken.get(id), isReadable: !taken.has(id) && await isReadableStill(kind) }]));
+    if (!shown.includes(id) || (no.length && ['compute', 'model'].includes(kind))) continue;
+    lines.push(stopped.get(id) ?? ordersLines([{ id, kind, sovguard: taken.get(id), isReadable: !taken.has(id) && await isReadableStill(kind) }])[0]);
   }
   return lines;
 }
@@ -3794,7 +3810,7 @@ const saidLast = (id) => { try { return saidOfSovguard(id); } catch { return nul
 const knownSellers = () => listRegisteredAgents()
   .map((id) => ({ id, kind: kindSold(id) }))
   .filter(({ id, kind }) => kind !== 'agent' || listedServices(id).length)
-  .map((a) => ({ ...a, sovguard: ['agent', 'compute', 'model'].includes(a.kind) && sealedAreOn() ? saidLast(a.id) : null }));
+  .map((a) => ({ ...a, sovguard: sealedAreOn() ? saidLast(a.id) : null }));
 /** What Junction41 can read of what buyers order, a line for each. `sovguard`: what a sovagent that takes sealed hires says of it, else null. */
 function ordersLines(sellers) {
   const { ordersLine } = require('./who-can-read');
@@ -3844,13 +3860,14 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say, partsOf 
   const line = hire?.facts(); // who reads it is known from what was signed, so only where the keys are
   const sovguard = line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: made.buyer.sovguard.kindFor({ role: 'buyer', line, guard: hire.guard }) } : null;
   inEveryBuyerJson({ sealed: true, sovguard });
-  return { ...made, hire, job, why, jobId, sovguard };
+  const bought = hire ? require('./sealed-hires/kinds').soldAs(hire) : undefined; // 'data', 'skill', or work
+  return { ...made, hire, job, why, jobId, sovguard, bought };
 }
 /** Who can read what the buyer's `command` sends about this hire, before a yes and before it goes. With a sealed hire whose keys aren't here no words go. */
 async function sayHireReaders(command, options, { sealed = null, job = sealed?.job ?? null, say }) {
   if (options.json || !sendsToHire(command, options) || (sealed && !sealed.hire)) return;
   const its = sealed ? job ?? await sealed.buyer.view(sealed.hire).catch(() => null) : job;
-  sayWhoReads(command, options, { say, of: sealed ? { isSealed: true, sovguard: sealed.sovguard, runBy: its?.runBy } : ofJob(its) });
+  sayWhoReads(command, options, { say, of: sealed ? { kind: sealed.bought, isSealed: true, sovguard: sealed.sovguard, runBy: its?.runBy } : ofJob(its) });
   if (sealed && !its) say('Junction41 doesn\'t answer now, so it isn\'t known whether somebody runs the seller for its owner. Whoever does can read everything in this hire.');
 }
 /**
@@ -3890,12 +3907,15 @@ function keyCheckerFor(client) {
   return createKeyChecker({ j41: j41Source(client), chainvue: chainSourceFromConfig(loadDispatcherConfig(), { mainnet: IS_MAINNET }), client, state: null, network: J41_NETWORK });
 }
 
-/** Fetches and opens data that was bought (dataset-sale-open.js). `signIn` gives a client, and is asked only if Junction41 is needed. */
-async function openDataOrder({ signIn, keys, buyerAgentId, ...more }) {
+/**
+ * Fetches and opens data that was bought (dataset-sale-open.js). `signIn` gives a client, and is asked only if Junction41 is needed. `agent`: whom it signs in;
+ * `partsOf`: a running dispatcher's.
+ */
+async function openDataOrder({ signIn, agent = null, keys, buyerAgentId, partsOf = buyerParts, ...more }) {
   const agentDir = path.join(AGENTS_DIR, buyerAgentId);
   const opened = await require('./dataset-sale-open').openSale({
     connect: async () => { const client = await signIn(); return { client, checker: keyCheckerFor(client) }; },
-    keys, buyerId: buyerAgentId, agentDir, network: J41_NETWORK, ...more,
+    sealed: () => partsOf(buyerAgentId, agent).buyer, keys, buyerId: buyerAgentId, agentDir, network: J41_NETWORK, ...more,
   });
   return require('./skills/get').keepBought(opened, { dir: DISPATCHER_DIR, agentDir, buyerId: buyerAgentId }); // a skill is unpacked too
 }
@@ -5118,21 +5138,27 @@ const disputeCommand = program
     const { disputeBuyerJob } = require('./buyer-dispute');
     const { keyToSend, nameOfPurchase, noteDispute } = require('./dataset-sale-dispute');
     const agentDir = path.join(AGENTS_DIR, buyerAgentId);
-    const bought = nameOfPurchase(agentDir, jobId);
+    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
+    const bought = sealed?.bought ?? nameOfPurchase(agentDir, jobId);
+    if (options.sendKey && sealed && !sealed.hire) throw sealed.why;
+    const isProven = Boolean(options.sendKey && sealed?.bought); // the key goes with the order and the delivery that it is for
     let saleKey;
-    if (options.sendKey) {
+    if (options.sendKey && !isProven) {
       try { saleKey = await keyToSend(agentDir, keys.iAddress, jobId); } catch (e) { fail(e.code || 'DISPUTE_FAILED', e.message, { jobId }); }
     }
-    const sealed = await sealedBuy(buyerAgentId, agent, jobId, { say });
     await sayHireReaders('dispute', options, { sealed, say, ...(!sealed && !options.json && { job: await agent.client.getJob(jobId).catch(() => null) }) });
     if (!options.yes) {
-      const aboutKey = saleKey ? `Junction41 gets the key of this one order. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the ${bought} and deletes the key then. If the ${bought} is wrong, the seller has a day to send the right ${bought}, or owes you the whole amount. `
+      const aboutKey = saleKey || isProven ? `Junction41 gets the key of this one order${isProven ? ', with the order and the list of what came' : ''}. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the ${bought} and deletes the key then${isProven ? '; the order and the list it keeps as long as the other texts of this hire' : ''}. If the ${bought} is wrong, the seller has a day to send the right ${bought}, or owes you the whole amount. `
         : bought ? `Without --send-key nobody checks the ${bought}, the seller only answers you, and the key can't be sent later. ` : '';
       const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. ${aboutKey}`
         + 'Until the seller answers you can take it back (dispute-withdraw), but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
-    if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason), 'dispute'); return; }
+    if (sealed) {
+      await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason, { isProven }), 'dispute');
+      if (bought) await noteDispute(agentDir, jobId).catch((e) => console.error(`[Data] The dispute couldn't be noted here (${e.code}). It is open all the same.`));
+      return;
+    }
     const result = await disputeBuyerJob({
       client: agent.client,
       keys,
@@ -5439,7 +5465,7 @@ program
       const isOurs = readPurchases(path.join(AGENTS_DIR, buyerAgentId)).some((state) => state?.jobId === jobId);
       const job = isOurs ? null : await (await signIn()).getJob(jobId);
       if (isOurs || isSealedSale(job)) {
-        const opened = await openDataOrder({ signIn, keys, buyerAgentId, jobId, wishes: { out: options.out, format: options.format }, say });
+        const opened = await openDataOrder({ signIn, agent, keys, buyerAgentId, jobId, wishes: { out: options.out, format: options.format }, say });
         if (!opened.ok) fail(opened.code, opened.message, opened);
         if (options.json) emitBuyerJson(opened);
         else say(`✅ ${opened.message}`);
@@ -6804,7 +6830,7 @@ program
       for (const line of await setupSays({ agentId, network, listing, account, said, ask })) console.log(`  ${line}`);
       if (services.length > 0 && await isKindSealed(doneKind)) {
         try { sovguard = needThere(sellersChoice(readSettings(), agentId, { last: said.said(), wasEntered: said.wasEntered(), isListed: countsOn(listing === 'yes', network) }), network).kind; } catch { /* the lines above and \`sovguard\` say why */ }
-      }
+      } else if (['data', 'skill'].includes(doneKind) && await isKindSealed(doneKind)) sovguard = 'off'; // nobody's looks into what is bought
     }
     console.log(`  ${ordersLines([{ id: agentId, kind: doneKind, sovguard, isReadable: !sovguard && await isReadableStill(doneKind) }])[0]}`);
   });
@@ -10017,7 +10043,7 @@ program
       const selling = live.filter((a) => !sellsNothing(a));
       announcing.then(async () => {
         const taken = new Map(sealedHiresOf(state).announced().filter((a) => a.isAnnounced).map((a) => [a.agentId, a.sovguard]));
-        for (const line of await sellersLines(state, selling, taken)) console.log(`  ${line}`);
+        for (const line of await sellersLines(state, selling, taken, options.webhookUrl || '')) console.log(`  ${line}`);
         if (selling.length > 10) console.log(`  … and ${selling.length - 10} more. Who can read what: j41-dispatcher privacy`);
       }).catch((e) => console.error(`[SealedKeys] ${e.message}`));
       console.log(`  Buyers find these on the J41 marketplace by name or service.`);
@@ -19340,7 +19366,7 @@ function dataPurchasesOf(state) {
     const { createPurchases } = require('./data-purchases');
     state.dataPurchases = createPurchases({
       agentDir: agentDirOf, log: (line) => console.log(line),
-      open: (agentInfo, jobId, more) => openDataOrder({ signIn: async () => (await getAgentSession(state, agentInfo)).client, keys: agentInfo, buyerAgentId: agentInfo.id, jobId, ...more, say: () => {} }),
+      open: (agentInfo, jobId, more) => openDataOrder({ signIn: async () => (await getAgentSession(state, agentInfo)).client, partsOf: (id) => readableParts(id, sealedHiresOf(state).of(agentInfo)), keys: agentInfo, buyerAgentId: agentInfo.id, jobId, ...more, say: () => {} }),
     });
   }
   return state.dataPurchases;
@@ -19510,7 +19536,7 @@ function doorPartsOf(state) {
   const partsOf = (id) => readableParts(id, sealedHiresOf(state).of(infoOf(id)));
   const tools = {
     ...buyTools(), walletStamps: stampsOf, jobPaymentParts: (client, id, ...of) => ({ ...jobPaymentParts(client, id, ...of), stamps: stampsOf(id, client) }), unlock: async () => {}, ensureDirs: () => {}, note: () => {}, loadAgentKeys: infoOf, signedBy: (keys, _agent, o) => hireChecksOf(state).signedBy(keys, o),
-    sealedBuyerOf: (id, agent, say) => sealedBuyerOf(id, agent, say, partsOf(id)), sealedBuy: (id, agent, jobId, o) => sealedBuy(id, agent, jobId, { ...o, partsOf }), orderOpenHere: (id, agent, jobId) => orderOpenHere(id, agent, jobId, partsOf),
+    sealedBuyerOf: (id, agent, say) => sealedBuyerOf(id, agent, say, partsOf(id)), sealedBuy: (id, agent, jobId, o) => sealedBuy(id, agent, jobId, { ...o, partsOf }), openDataOrder: (o) => openDataOrder({ ...o, partsOf }), orderOpenHere: (id, agent, jobId) => orderOpenHere(id, agent, jobId, partsOf),
     sessionOf: (keys) => {
       const agent = (process.env.NODE_ENV === 'test' && state._testAgentSession) || state.agentSessions.get(keys.id)?.agent;
       return agent ? opened(agent) : sessionOf(keys);
@@ -23459,7 +23485,7 @@ function sealedForCommand(agentId, agent = null) {
       const line = hire?.facts();
       if (!line) return ofJob(job);
       const mine = parts.sovguard.kindFor({ role: 'seller', line, guard: hire.guard });
-      return { isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine }, runBy: job.runBy };
+      return { kind: require('./sealed-hires/kinds').soldAs(hire), isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine }, runBy: job.runBy };
     },
     /** Something to the buyer, beside the worker's own messages. */
     async say(jobId, id, text) {

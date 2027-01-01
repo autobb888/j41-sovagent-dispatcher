@@ -74,8 +74,10 @@ function termsAsWritten(listing, { isData = false, facts = null }) {
 
 /** Whose SovGuard reads a purchase, as the dispatcher's own parts say it: what was offered, and what the hire says by now. */
 const sovguardIn = ({ offer, sovguard }) => ({ ...offer.sovguard, ...sovguard });
+/** Can no server of Junction41 read it? Of data and skills only what is ordered as a sealed hire; those from before say `sealed` for their data alone. */
+const isSealed = ({ kind, offer }) => (isLikeData(kind) ? offer.isHire === true : offer.sealed);
 /** Who can read a purchase, as lines, by what it would be ordered as and by how its hire stands. Null where nothing is known of it. */
-const readersOfPurchase = (p) => (p.offer ? readersOf({ kind: p.kind, isSealed: p.offer.sealed, sovguard: sovguardIn(p), runBy: p.offer.runBy }) : null);
+const readersOfPurchase = (p) => (p.offer ? readersOf({ kind: p.kind, isSealed: isSealed(p), sovguard: sovguardIn(p), runBy: p.offer.runBy }) : null);
 /** The same for a program: whose SovGuard reads what comes in to each side: `junction41`, `own` (that side's), or null for none. */
 function sovguardOf(p) {
   if (!p.offer) return null;

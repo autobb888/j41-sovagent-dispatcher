@@ -1,7 +1,7 @@
 'use strict';
 /**
- * Sealed sales of data and skills at the stand-in for Junction41 (sealed-j41.js): the backend's sealed-parts.ts, seal-sale.ts, sale-redelivery.ts and what
- * a job's view says of a sale (saleView in dataset-sale.ts), with the same checks in the same order. It can't read what was ordered, so it counts the parts
+ * Sealed sales of data and skills at the stand-in for Junction41 (sealed-j41.js): the parts, the seal, a second delivery and what a job says of its sale,
+ * with Junction41's checks in the same order; sealed-sale-real-answers.test.js holds the form of the answers against real ones. It can't read what was ordered, so it counts the parts
  * and nothing more. `job.stored` has them, by the number of the delivery.
  */
 const crypto = require('node:crypto');
@@ -16,9 +16,12 @@ const ACCEPT_PARTS = ['text', 'swrap', 'sellerSigKey', 'confirm'];
 
 function createSales({ No, now, checkSigned, takeFrame }) {
   const iso = (ms = 0) => new Date(now() + ms).toISOString();
+  /** A listing that promises nothing of its own: the shared rules' words. */
+  const ifBad = { sendAgainHours: 24, refundPercent: 100, text: 'The seller has 24 hours to send the right data or skill, once. If it doesn\'t come, or is wrong again, the seller owes the buyer the whole price back.' };
+  /** `kind`: it isn't known before a complaint with its proof. `deliveryNumber`: 0 until something is sealed. */
   const news = () => ({
     kind: null, stage: 'hired', sale: null, sealTo: null, edition: null, editionSha256: null, buy: null, rows: null, bytes: null, price: null, hire: null, manifestHash: null, answerBy: iso(DAY), sealedAt: null, payBy: null, payUntil: null,
-    releasedAt: null, partsExpireAt: null, partsDeletedAt: null, declineReason: null, declineNote: null, ifBad: null, deliveryNumber: 1, check: null, deliverAgainBy: null, disputeAnswer: null,
+    releasedAt: null, partsExpireAt: null, partsDeletedAt: null, declineReason: null, declineNote: null, ifBad, deliveryNumber: 0, check: null, deliverAgainBy: null, disputeAnswer: null,
   });
   const partsIn = (job, no) => (job.stored[no] ??= new Map());
 
@@ -88,10 +91,11 @@ function createSales({ No, now, checkSigned, takeFrame }) {
     Object.assign(sale, { manifestHash: hash, deliveryNumber: deliveryNo });
     if (deliveryNo === 2) {
       Object.assign(sale, { deliverAgainBy: null, check: null, partsExpireAt: iso(7 * DAY) });
+      Object.assign(job, { reworkCost: null, reviewWindowExpiresAt: iso(7 * DAY) });
       job.status = 'delivered';
     } else {
       Object.assign(job, { accept: { ...Object.fromEntries(ACCEPT_PARTS.map((k) => [k, accept[k]])), signature: accept.signature, form: 'signmessage' }, accepted: true, status: 'accepted' });
-      Object.assign(sale, { stage: 'sealed', answerBy: null, sealedAt: iso(), payBy: iso(HOUR), payUntil: iso(HOUR) });
+      Object.assign(sale, { stage: 'sealed', answerBy: null, sealedAt: iso(), payBy: iso(HOUR), payUntil: iso(DAY + 45 * 60_000) });
     }
     return [200, { data: view(job, true) }];
   }
@@ -147,12 +151,12 @@ function createSales({ No, now, checkSigned, takeFrame }) {
     },
     /** The buyer's payment is confirmed: the data is theirs. */
     release(job) {
-      Object.assign(job, { paid: true, status: 'delivered', deliveredAt: iso() });
+      Object.assign(job, { paid: true, status: 'delivered', deliveredAt: iso(), reviewWindowExpiresAt: iso(7 * DAY) });
       Object.assign(job.sale, { stage: 'released', releasedAt: iso(), payUntil: null, partsExpireAt: iso(7 * DAY) });
     },
-    /** A check has found the data wrong: the seller has a day to send it again (askAgain in sale-redelivery.ts). */
+    /** A check has found the data wrong: the seller has a day to send it again. */
     askAgain(job, codes = ['ORDER']) {
-      job.status = 'rework';
+      Object.assign(job, { status: 'rework', reworkCost: 0, reviewWindowExpiresAt: null });
       Object.assign(job.sale, { deliverAgainBy: iso(DAY), check: { status: 'failed', codes, details: ['The rows are in another order than you asked for.'], checkedAt: iso() } });
     },
   };

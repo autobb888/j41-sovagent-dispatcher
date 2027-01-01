@@ -17,6 +17,8 @@ const { jobPaymentReady } = require('../job-payment');
 const { isLate, promisedLine } = require('../promised-work');
 
 const NOTE_MAX = 500;
+const DAY_MS = 24 * 3600 * 1000;
+const minute = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const tsOf = (text) => Number(/\|Ts:(\d+)(?:\||$)/.exec(text)[1]);
 
 /** The signed words of each step, with the whole number of the hire: so each side can prove later for which hire it was. */
@@ -55,16 +57,23 @@ const isTheirsStill = ({ action, by }, seller) => ['pending', 'rework'].includes
 const buyerDo = (client) => ({ signed, stepOf, viewOf, disputeOf }) => {
   const post = (hire, step, body) => client().request('POST', `/v1/jobs/${hire.jobId}/${step}`, body);
   const once = (what, send, result = () => ({})) => async (hire, id) => {
-    try { await send(hire, id); } catch (e) {
+    let sent;
+    try { sent = await send(hire, id); } catch (e) {
       if (fateOf(e) === 'later' || !PLACES[what].then.includes((await viewOf(hire)).status)) throw e;
       if (what === 'dispute' && isTheirsStill(await disputeOf(hire.jobId), hire.facts().to)) throw e;
     }
-    return result(hire, id);
+    return result(hire, id, sent);
   };
   const signedStep = (what, send) => once(what, async (hire, id) => {
     const { text, signature } = await signed(hire, id, TEXT[what](hire.ref));
     await send(hire, { timestamp: tsOf(text), signature });
   });
+  /** Of the delivery that counts now: the one before it was looked at already. */
+  async function proofOf(hire) {
+    const { delivery } = partsOf(await viewOf(hire));
+    if (!delivery) throw new HireError('DELIVERY_NONE');
+    return hire.proveSale(delivery.text);
+  }
   return {
     async send_back(hire, id) {
       const { delivery } = stepOf(hire, id).words.about;
@@ -79,8 +88,8 @@ const buyerDo = (client) => ({ signed, stepOf, viewOf, disputeOf }) => {
     dispute: once('dispute', async (hire, id) => {
       const { commit = null } = stepOf(hire, id).isWordless ? {} : await hire.said(id) ?? {};
       const line = await signed(hire, id, (ts) => buildDispute({ ref: hire.ref, reason: commit, ts }), (text) => parseDispute(text).reason === commit);
-      await client().disputeSealedHire(hire.jobId, line);
-    }, (hire, id) => ({ signature: stepOf(hire, id).line?.signature ?? null })), // which one it was: a job can have another one later
+      return client().disputeSealedHire(hire.jobId, { ...line, ...(stepOf(hire, id).isProven && { proof: await proofOf(hire) }) });
+    }, (hire, id, sent) => ({ signature: stepOf(hire, id).line?.signature ?? null, ...(sent?.saleCheck && { saleCheck: sent.saleCheck }) })), // which one it was: a job can have another one later
     withdraw: signedStep('withdraw', (hire, body) => post(hire, 'dispute/withdraw', body)),
     /** To a signed offer a signed yes, which names it and its price. To one of before, or one that was given by phone, the yes of before. */
     async rework_accept(hire, id) {
@@ -112,7 +121,10 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     const is = await steps.disputeOf(id);
     return status === 'disputed' ? isTheirsStill(is, seller) : isLate(is.until, now());
   }
-  async function notNow(what, { id, status }) {
+  async function notNow(what, { id, status, sale }) {
+    if (what === 'cancel' && status === 'accepted' && sale?.payBy) {
+      return new HireError('HIRE_NOT_NOW', { sentence: `The seller has it ready, so this order can't be taken back any more. You don't have to pay for it: without a payment it ends by itself on ${minute(Date.parse(sale.payBy) + DAY_MS)}. Nothing was sent` });
+    }
     if (what !== 'dispute' || status !== 'rework') return new HireError('HIRE_NOT_NOW', { why: codeOf({ code: String(status).toUpperCase() }) });
     return new HireError('HIRE_NOT_NOW', { sentence: `${promisedLine((await steps.disputeOf(id)).until, { now: now() })} Nothing was sent` });
   }
@@ -121,10 +133,10 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
    * The number of this step: the one that waits still, if it says the same, else a new one. One that waits and says something else goes
    * first. It may have counted long ago, with only the answer lost; then this one can follow. `isAfter`: there was such a one.
    */
-  async function idFor(hire, what, { words }) {
+  async function idFor(hire, what, { words, isProven }) {
     const all = Object.entries(hire.kept().steps ?? {}).filter(([, s]) => s.what === what);
     const [open, was] = all.filter(([, s]) => !s.isDone).at(-1) ?? [];
-    if (open && JSON.stringify(was.words) === JSON.stringify(words)) return { id: open };
+    if (open && JSON.stringify([was.words, was.isProven]) === JSON.stringify([words, isProven])) return { id: open };
     if (open && !(await steps.take(hire, open, was)).isDone) throw new HireError('HIRE_STEP_BEFORE');
     return { id: `${what}-${all.length + 1}`, isAfter: Boolean(open) };
   }
@@ -135,7 +147,7 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
     const isOpen = Object.hasOwn(hire.kept().steps ?? {}, id);
     if (!isOpen) {
       const job = await orders.view(hire);
-      if (!await isAt(what, { id: hire.jobId, status: job.status, kind: hire.kind }, hire.facts().to)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : await notNow(what, { id: hire.jobId, status: job.status });
+      if (!await isAt(what, { id: hire.jobId, status: job.status, kind: hire.kind }, hire.facts().to)) throw isAfter ? new HireError('HIRE_STEP_BEFORE') : await notNow(what, job);
       if (what !== 'cancel' && !await orders.look(hire, job)) throw new HireError('HIRE_NOT_ACCEPTED');
       await check(job);
     }
@@ -201,7 +213,8 @@ function createBuyerSteps({ me, orders, reading, steps, client, sign, now }) {
       },
     }),
     end: (hire, text) => take(hire, 'end', { words: words('end_reason', text) }),
-    dispute: (hire, text) => take(hire, 'dispute', { words: words('dispute_reason', text) }, {
+    /** `isProven`, for data or a skill: with it goes the proof of what was ordered and what came, by which Junction41 can check that, and read this one order and its data. */
+    dispute: (hire, text, { isProven = false } = {}) => take(hire, 'dispute', { words: words('dispute_reason', text), ...(isProven && { isProven }) }, {
       async check(job) { if (!jobPaymentReady(job)) throw new HireError('HIRE_NOT_NOW', { why: 'NOT_PAID' }); },
     }),
     /** The dispute is taken back. After that this hire can't be disputed again. */

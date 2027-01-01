@@ -13,7 +13,7 @@ const { fromHex, openDelivery, saleAmount, toHex } = require('@junction41/sovage
 const { satsOf } = require('@junction41/sovagent-sdk/dist/hires/view.js');
 const { sharedVerusLib } = require('@junction41/sovagent-sdk/dist/crypto/seal-v2/verus-lib.js');
 const { J41Client } = require('@junction41/sovagent-sdk');
-const { APP } = require('../../src/app-id');
+const { APP, READS } = require('../../src/app-id');
 const keystore = require('../../src/keystore');
 const { createScanGate } = require('../../src/dataset-door');
 const { readEdition, recordsOnSale } = require('../../src/dataset-editions');
@@ -28,6 +28,7 @@ const { sideOf, unlock, signedBy, BUYER, SELLER } = require('./sealed-scene');
 const { identityOf } = require('./sealed-seller-scene');
 const { publish, rowsTo } = require('./sale-world');
 const { keyOf } = require('./key-of');
+const { contentNow } = require('./offer-chain');
 const { testKey } = require('./real-identity');
 const { clearFolder } = require('./clear-folder');
 
@@ -36,7 +37,7 @@ const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100
 const LISTING = { name: 'orchard', description: 'Datasets by the row.', price: '0', currency: 'VRSCTEST', status: 'active', paymentTerms: 'prepay', serviceType: 'dataset' };
 const RED = { buy: 'rows', where: [{ field: 'color', op: 'eq', value: 'red' }] };
 /** Enough for one session of the test: nobody signs in anew. */
-const clientAs = (url, who) => new J41Client({ app: APP, apiUrl: url, sessionToken: who, maxRetries: 1 });
+const clientAs = (url, who) => new J41Client({ app: APP, reads: READS, apiUrl: url, sessionToken: who, maxRetries: 1 });
 
 /** The seller's program over its folder: made again, it is a restart. `o` goes to the service; `events` and `lines` get what it tells. */
 function sellerProgram({ root, url, agent, identity, events = [], lines = [], sales: more = {}, complained = () => {}, ...o }) {
@@ -54,7 +55,7 @@ function sellerProgram({ root, url, agent, identity, events = [], lines = [], sa
   });
   p.service = createSealedService({
     sovagents: () => [sovagent], agentDir: (id) => path.join(root, id), keystore, network: NETWORK, clientOf: () => client,
-    chain: () => ({ describe: () => ({ state: 'configured' }), getIdentityNow: async (who) => ({ iAddress: who, identity }) }),
+    chain: () => ({ describe: () => ({ state: 'configured' }), getIdentityNow: async (who) => ({ iAddress: who, identity: structuredClone(identity) }), getContentNow: async () => contentNow(identity) ?? null }), // as a node: what it said once stays as it was
     checks: () => ({ ofBuyer: async () => ({ ok: true }), signedBy: async () => true }),
     rules: async () => null, hasRoom: () => true, mayExtend: () => 'yes', startWork: async () => { throw new Error('nobody works on a sale'); }, log, isOn: true, announcedIn: { dir: root }, emit,
     keepPayer: (_, is) => { p.payers.push(is); }, takes: ['work', 'data'], ways: { data: createDataWay({ sales: () => p.sales, complained: (a, job) => { complained(a, job); p.sales.disputed(a, job.id, job.sale.deliverAgainBy); } }) }, ...o,
@@ -62,7 +63,7 @@ function sellerProgram({ root, url, agent, identity, events = [], lines = [], sa
   /** What a poll does, and all that follows from it. */
   p.poll = async () => {
     p.sales.tend();
-    const { data } = await client.request('GET', '/v1/me/jobs?limit=100');
+    const { data } = await client.request('GET', '/v1/me/jobs?role=seller&limit=100');
     p.service.poll(sovagent, data);
     for (let i = 0; i < 3; i++) { await new Promise((go) => { setTimeout(go, 20); }); await p.settled(); }
   };
@@ -74,14 +75,14 @@ function sellerProgram({ root, url, agent, identity, events = [], lines = [], sa
  * @param {object} t
  * @param {{datasets?: object[], sales?: object, listing?: object}} [o] - `datasets`: as `publish` in sale-world.js takes them; `sales`: options of createSales; the rest: of the service
  */
-async function createSaleScene(t, { datasets = [{ id: 'apples', content: rowsTo(40), price: '0.001', wholePrice: '0.03' }], listing = LISTING, ...o } = {}) {
+async function createSaleScene(t, { datasets = [{ id: 'apples', content: rowsTo(40), price: '0.001', wholePrice: '0.03' }], listing = LISTING, checkSigned, ...o } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sealed-sale-'));
   unlock(root);
-  const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6 });
+  const j41 = await createSealedJ41({ perHire: 1e6, inAll: 1e6, reads: 1e6, ...(checkSigned && { checkSigned }) });
   j41.sealedKinds = ['agent', 'dataset'];
-  j41.salesOf.add(listing.name);
+  j41.salesOf.add(listing.id ?? listing.name); // an offer is ordered by its id
   const agent = { id: 'shop', identity: 'shop@', iAddress: SELLER, ...testKey() };
-  const identity = identityOf([listing]);
+  const identity = { ...identityOf([listing]), primaryaddresses: [agent.address] };
   j41.identities.set(SELLER, identity);
   const agentDir = path.join(root, agent.id);
   fs.mkdirSync(agentDir, { recursive: true });
@@ -90,7 +91,7 @@ async function createSaleScene(t, { datasets = [{ id: 'apples', content: rowsTo(
   s.make = (more = {}) => sellerProgram({ root, url: j41.url, agent, identity, lines: s.lines, events: s.events, ...o, ...more });
   s.program = s.make();
   await s.program.service.announce();
-  assert.equal(s.program.service.announced()[0].isAnnounced, true);
+  assert.equal(s.program.service.announced()[0].isAnnounced, true, s.lines.join('\n'));
   s.restart = async (more) => { await s.program.service.stop(); s.program = s.make(more); };
   const client = clientAs(j41.url, BUYER);
   const makeBuyer = () => sideOf({ root, name: 'buyer', iAddress: BUYER, url: j41.url, now: Date.now, lines: s.lines });

@@ -327,7 +327,7 @@ function createDoor({
   async function price(harnessId, body) {
     const { idempotencyKey: _, ...rest } = body && typeof body === 'object' ? body : {};
     const { offer, state, reason, cause } = await judge(harnessId, readRequest(rest, { isPrice: true }));
-    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, ...offer, listing: undefined, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
+    return { price: null, fee: null, total: null, currency: null, rows: null, bytes: null, edition: null, sealed: null, terms: null, ...offer, listing: undefined, isHire: undefined, sovguard: sovguardOf({ kind: body?.kind, offer }), readers: readersOfPurchase({ kind: body?.kind, offer }), state, needsYes: state === 'pending_approval', reason, ...(cause ? { cause } : {}) };
   }
 
   // ── the steps ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -585,7 +585,7 @@ function createDoor({
       if (isLikeData(p.kind)) throw callError('wrong_state', `${p.kind === 'skill' ? 'A skill' : 'Data'} can't be sent back: it is one fixed edition. If it isn't what you ordered, dispute it`);
       return hire.sendBack(text);
     }),
-    dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p) }) : complain(hire, text, p))),
+    dispute: step((p) => isTheirs(p) || (!isOwners(p) && at('working', 'needs_answer', 'delivered', 'needs_owner')(p)), 'disputed', (hire, text, body, p) => (isLikeData(p.kind) ? data.dispute(p, text, { ...body, note: noteComplaint(p), hire }) : complain(hire, text, p))),
     /** The seller stops now, and delivers what there is. */
     end: step((p) => !isLikeData(p.kind) && at('working', 'needs_answer')(p), 'ended', (hire, why) => hire.end(why)),
     withdraw: (p) => runner.inTurn(p.id, async () => {

@@ -587,6 +587,7 @@ function createSaleSeller({
       const is = await checkSaleOrder({ line: hire.line, order: text, records: sale.state.records ?? [], count });
       if (!is.ok) throw decline(is.reason, undefined, is.field);
       const { terms, hash: termsHash, record, rows, bytes } = is;
+      if (record.kind === 'package') await hire.change((kept) => { kept.soldAs = 'skill'; });
       return { step: 'checked', dataset: terms.dataset, edition: terms.edition, order: { jobHash: hire.ref, termsHash, terms, rows, bytes }, record };
     });
   }

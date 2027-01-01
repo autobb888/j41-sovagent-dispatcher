@@ -25,7 +25,7 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
   const about = tools.warnings.aboutSeller(isTold ? () => {} : say); // who ordered just now has read it
   const autonomous = isUnwatched(options);
   const { ok, code, message, ...more } = await paySale({
-    client, keys, buyerId: buyerAgentId, agentDir: path.join(tools.agentsDir, buyerAgentId), network: tools.network, jobId, say, isOnce,
+    client, sealed: tools.sealedBuyerOf(buyerAgentId, agent).buyer, keys, buyerId: buyerAgentId, agentDir: path.join(tools.agentsDir, buyerAgentId), network: tools.network, jobId, say, isOnce,
     send: (outputs, onBuilt, how) => agent.sendMultiPayment(outputs, { onBuilt, ...how }), permit: (p) => permitFor(agent, p),
     checker: tools.keyCheckerFor(client),
     parts: (job, amount) => tools.jobPaymentParts(client, buyerAgentId, job, amount, { ledger: autonomous, say }),
@@ -42,7 +42,7 @@ async function payDataOrder({ tools, agent, keys, buyerAgentId, jobId, options, 
     const { record } = readPurchases(path.join(tools.agentsDir, buyerAgentId)).find((s) => s?.jobId === jobId) ?? {};
     const paid = [`It is paid for, and the ${nameOf(record)} is yours.`, ...(more.notes || [])].join(' ');
     say(`✅ ${paid}`);
-    const opened = await tools.openDataOrder({ signIn: async () => client, keys, buyerAgentId, jobId, wishes: { out: options.out }, say });
+    const opened = await tools.openDataOrder({ signIn: async () => client, agent, keys, buyerAgentId, jobId, wishes: { out: options.out }, say });
     // `retryable` means the same command, and the same `hire` could order a newer edition by now. `next` goes on with this one.
     const all = { ...opened, retryable: undefined, txid: more.txid, notes: more.notes, ...about.fields() };
     if (options.json && !opened.ok) all.message = `${paid} ${opened.message}`;

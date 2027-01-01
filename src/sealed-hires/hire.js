@@ -10,7 +10,7 @@
  */
 const crypto = require('node:crypto');
 const {
-  HireFrames, hireFrameHash, jobKeys, openAccept, openPacketWithKey, packetKey, parseHireFrame, parseHireLine, showOrder,
+  HireFrames, hireFrameHash, jobKeys, openAccept, openPacketWithKey, packetKey, parseDeliver, parseHireFrame, parseHireLine, proveSale, showOrder,
 } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { awayLine, isAway } = require('./away');
 const { HireError, codeOf } = require('./errors');
@@ -230,6 +230,15 @@ function createHire({ folder, junction41, lookAt, checkSigned, log, now }) {
     show: (frame) => framesOf().show(frame),
     /** The same for the text of the order: { text, kd }. */
     showOrder: () => { const { order, kHire } = folder.facts(); return showOrder({ line: lineText, packet: order.packet }, bytes(kHire)); },
+    /** Buyer of data or a skill: the proof of what was ordered and what the seller's signed line `deliver` stands for. With it Junction41 can read this order and open its data, and no other. */
+    async proveSale(deliver) {
+      const { order, kHire, more } = folder.facts();
+      const hash = parseDeliver(deliver).delivery;
+      const no = await junction41().placeOf(h.jobId(), hash);
+      const e = no === null ? null : await junction41().entry(h.jobId(), no);
+      if (!e?.frame || hireFrameHash(e.frame) !== hash) throw new HireError('DELIVERY_MISSING', { field: 'its message' });
+      return proveSale({ line: lineText, packet: order.packet, kHire: bytes(kHire), ivk: new Uint8Array(Buffer.from(more.saleKey, 'hex')), deliver, delivery: framesOf().show(e.frame) }, this.sigKeys());
+    },
 
     /** A person lets through what SovGuard holds back or hasn't checked: the hash of a message, or `stored` of a file. */
     async allow(hash) {

@@ -2,6 +2,8 @@
 /** A purchase of the version before that Junction41 can read, ordered with the whole line: it goes on to its end. And a no to a rework. */
 process.env.NODE_ENV = 'test';
 process.env.J41_ALLOW_INSECURE = '1';
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readDisputeAnswerV1, readHireV1, readReworkYesV1, stepHash } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
@@ -141,13 +143,12 @@ test('an order in a form that isn\'t taken: refused with what Junction41 said, s
 
 test('data: the order names the listing, and another listing asks the owner first', async (t) => {
   const x = await createDataScene(t);
-  x.j41.reads = ['hire-1', 'steps-1'];
   await x.open();
   const done = await x.goesTo((await x.does(POST, x.wish('a'))).id, 'delivered');
-  const line = readHireV1(x.jobs()[0].view.sale.hire.text);
-  assert.deepEqual([line.saleTermsHash, line.termsHash, x.sent()], [x.jobs()[0].view.datasetTerms.hash, listingTermsHash(x.j41.listing), 1], JSON.stringify(done));
+  assert.deepEqual([x.jobs()[0].line.termsHash, x.sent()], [listingTermsHash(x.listing), 1], JSON.stringify(done));
   let isDone = false;
-  x.j41.before = async (what) => { if (what === 'number' && !isDone) { isDone = true; x.j41.listing = { ...x.j41.listing, description: 'Fresh every day.' }; } };
+  const offered = () => fs.readdirSync(path.join(x.dir, 'purchases')).filter((f) => f.endsWith('.json')).length;
+  x.front = async () => { if (!isDone && offered() === 2) { isDone = true; x.relist({ description: 'Fresh every day.' }); } }; // the second one is offered, and not ordered yet
   const { id } = await x.does(POST, x.wish('b'));
   const p = await x.goesTo(id, 'pending_approval');
   assert.deepEqual([p.reason, p.changes, x.jobs().length, x.sent()], ['offer_changed', [{ what: 'description', before: 'Datasets by the row.', now: 'Fresh every day.' }], 1, 1]);

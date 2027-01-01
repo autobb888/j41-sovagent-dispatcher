@@ -75,31 +75,34 @@ const sendsToHire = (command, options) => kindsOf(command, options).includes(JOB
 const TAKES_NONE = 'is sealed and it takes none yet. What to do says j41-dispatcher doctor';
 const NO_SALE = `nobody can order from it now, because every order ${TAKES_NONE}`;
 const ORDERS = {
-  hire: `it can't be hired now, because every hire ${TAKES_NONE}`, computer: NO_SALE, model: NO_SALE, data: 'Junction41 can read them, but not the data', skill: 'Junction41 can read them, but not the skill',
+  hire: `it can't be hired now, because every hire ${TAKES_NONE}`, computer: NO_SALE, model: NO_SALE, data: NO_SALE, skill: NO_SALE,
 };
 /** Of a computer and of a model where Junction41 doesn't take their orders sealed yet: they come in the form of before then. */
 const READABLE_ORDERS = {
   computer: 'Junction41 can read them, and has the login to the computer',
   model: 'Junction41 can read them, but not the calls to your own address',
 };
-/** The same where they come sealed. */
+/** The same where they come sealed. Of a sale the price and the size say much, and nobody hides those. */
 const SEALED_ORDERS = {
   computer: 'no server of Junction41 can read them, nor the way into the computer',
   model: 'no server of Junction41 can read them, nor the calls',
+  data: 'no server of Junction41 can read them. It sees what was paid and how large each delivery is, and from that often which data it was',
+  skill: 'no server of Junction41 can read them. It sees what was paid and how large each delivery is, and from that nearly always which skill it was',
 };
 /**
- * What Junction41 can read of the orders that a sovagent gets. Work is only hired sealed: `isSealed` says whether it takes such hires, and `sovguard` is
- * whose reads what comes in to it: 'j41', 'own' or 'off'. `isReadable`: Junction41 doesn't take what it sells sealed yet.
+ * What Junction41 can read of the orders that a sovagent gets. All of it is only hired sealed: `isSealed` says whether it takes such hires, and `sovguard` is
+ * whose reads what comes in to it: 'j41', 'own' or 'off'. Into data and skills none looks. `isReadable`: Junction41 doesn't take what it sells sealed yet.
  */
 function ordersLine(agentId, type, { isSealed = false, sovguard = null, isReadable = false } = {}) {
   const kind = kindOf(type);
+  const isSale = kind === 'data' || kind === 'skill';
   const what = !isSealed ? (isReadable && READABLE_ORDERS[kind]) || ORDERS[kind]
-    : sovguard === 'j41' ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : SEALED_ORDERS[kind] ?? 'no server of Junction41 can read them';
+    : sovguard === 'j41' && !isSale ? 'Junction41\'s SovGuard reads them, and no other server of Junction41 can' : SEALED_ORDERS[kind] ?? 'no server of Junction41 can read them';
   return `Buyers' orders to ${untrusted(agentId, 60)}: ${what}.`;
 }
 
 /** What `privacy` shows, in this order. */
-const HERE = ['sealed-hire', 'hire', 'bounty', 'bounty-award', 'application', 'wanted', 'data', 'skill', 'sealed-computer', 'computer', 'sealed-model', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
+const HERE = ['sealed-hire', 'hire', 'bounty', 'bounty-award', 'application', 'wanted', 'sealed-data', 'data', 'sealed-skill', 'skill', 'sealed-computer', 'computer', 'sealed-model', 'model', 'site-chat', 'review', 'private-note', 'public-words', 'report'];
 
 /** The whole table, each with everything that is known of it. */
 function readersTable() {

@@ -7,7 +7,8 @@
  * order stands, this computer can open its data, what the seller stored is what was ordered and the seller signed for it,
  * and Junction41 asks for no more than what was agreed to. The seller is paid, whichever address it names: who that is, says the
  * Verus node that this computer asks. What was ordered and agreed to is in the purchase's own file (dataset-sale-buyer.js). Neither is
- * ever taken from an answer of Junction41. The payment is payJobOnce's (hire-payment.js): both parts in one transaction.
+ * ever taken from an answer of Junction41. In a sealed hire Junction41 can read neither the order nor what the seller signed for, so nobody but this program can
+ * see before the payment that they fit (sealed-hires/buyer-read.js, `saleDelivery`). The payment is payJobOnce's (hire-payment.js): both parts in one transaction.
  * The purchase's file gets these steps:
  *
  *   paying     a payment may have gone out. `signedFor` is the hash of the list that the seller had signed for by then
@@ -18,16 +19,17 @@ const { checkManifest, manifestHash } = require('@junction41/sovagent-sdk/sovdat
 const { buildDeliverMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
 const { verifyIdentitySig } = require('./access-contract-keycheck');
 const { lookAt } = require('./chain-rpc');
-const { nameOf, purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
+const { isSealedPurchase, nameOf, purchasesDir, purchaseFile, readPurchase, readPurchases, damagedPurchases } = require('./data-purchase-files');
 const {
-  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, paymentDied, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
+  FIRST_NAP_MS, LAST_NAP_MS, SLOWER, DAY_MS, paymentDied, canOpen, costOf, exact, factsOf, isNo, jobById, locked, minute, refuse, save, totalOf,
 } = require('./dataset-sale-buyer');
 const { sameCurrency } = require('./dataset-price');
 const { printableText } = require('./hire');
 const { whyNotPayable } = require('./hire-pay');
 const { payJobOnce, resumeJobPayment, adoptPayment, settlePayment, attemptsOf, othersOf } = require('./hire-payment');
 const { isOwnFault, saidOf } = require('./own-fault');
-const { mustOpen } = require('./sale-key');
+const { partsOf } = require('./sealed-hires/junction41');
+const { hireOf, namedBy } = require('./sealed-hires/purchase');
 const { isFeeTooHigh, feeAddressProblem } = require('./platform-fee');
 const { isIAddress } = require('./job-parties');
 const { payableAddresses } = require('./seller-address');
@@ -51,6 +53,11 @@ const reasonOf = (e) => (e.why ?? (e.passes && !isNo(e) && !e.isFault ? `Junctio
 async function ask(call) {
   try { return await call(); } catch (e) {
     if (isOwnFault(e)) throw e;
+    if (['HireError', 'SealedHireError'].includes(e.name)) { // what a sealed hire refuses says all of it, and whether it passes
+      if (e.laterMs === undefined) e.why = e.message;
+      else e.passes = true;
+      throw e;
+    }
     if (!isNo(e) || [401, 429].includes(e.statusCode) || e.code === 'LEG_SEEN') e.passes = true;
     throw e;
   }
@@ -61,28 +68,54 @@ async function ask(call) {
 /** How many changes of an identity are looked at for an older key. What a seller offers is in there too, so each change of that counts. */
 const EARLIER_STATES = 10;
 
-/** What the seller stored is what was ordered here, by its manifest, and the seller signed for that one. Gives the seller's identity as it is now. */
+/** What the seller stored is what was ordered here, by its manifest, and the seller signed for that one: { text, signature, hash }, their line and what it names. */
+async function deliveryOf(o, { wrong }) {
+  const { state: { jobId, jobHash, terms, termsHash, price }, client } = o;
+  const { manifest, signature, signedAt, parts } = await ask(() => client.getSealedDelivery(jobId));
+  const checked = checkManifest(manifest, { jobHash, termsHash, terms, rows: price.rows, bytes: price.bytes });
+  if (!checked.ok) throw wrong(checked.message.replace(/\.$/, ''));
+  const promised = checked.manifest.parts;
+  if (parts.length !== promised.length || parts.some((p, i) => p.bytes !== promised[i].bytes || p.sha256 !== promised[i].sha256)) throw wrong(OTHER_PARTS);
+  const hash = manifestHash(checked.manifest, hashes);
+  return { text: buildDeliverMessage({ jobHash, deliveryHash: hash, timestamp: signedAt }), signature, hash };
+}
+/** The same in a sealed hire, with the seller's answer to the order, by the keys that are here. */
+async function sealedDeliveryOf(o, { wrong, notChecked }) {
+  const { sealed, client, state } = o;
+  const hire = hireOf(sealed, state);
+  const job = await ask(() => sealed.payable(hire));
+  const { parts } = await ask(() => client.getSealedDelivery(state.jobId));
+  try {
+    const { hash } = await ask(() => sealed.saleDelivery(hire, job, parts));
+    return { ...partsOf(job).delivery, hash };
+  } catch (e) {
+    if (e.code === 'HIRE_SALE_PARTS') throw wrong(OTHER_PARTS);
+    if (e.code === 'DELIVERY_UNPROVEN') throw wrong(NOT_SIGNED);
+    if (e.code === 'DELIVERY_UNCHECKED') throw notChecked('who signed it');
+    if (e.name === 'SealedHireError') throw wrong('what they signed for doesn\'t fit your order');
+    throw e;
+  }
+}
+const OTHER_PARTS = 'the parts that Junction41 has aren\'t those that the seller signed for';
+const NOT_SIGNED = 'it isn\'t signed by the seller';
+
+/** Everything about what the seller stored, before it is paid. Gives the seller's identity as it is now. */
 async function checkDelivery(o) {
-  const { state: { jobId, seller, jobHash, terms, termsHash, price }, client, checker, network } = o;
+  const { state: { seller }, checker, network } = o;
   const endsOn = minute(Date.parse(o.payBy) + DAY_MS);
   const wrong = (what) => no('PAY_MANIFEST_WRONG', `What the seller stored isn't what you ordered: ${what}.`,
     `Nothing was paid. Don't pay for this order in another way either: it ends by itself on ${endsOn}. Tell support, and order from another seller.`);
   const notChecked = (reason) => Object.assign(no('PAY_NOT_CHECKED', `Whether the seller signed for what is stored couldn't be checked, because the Verus node that this computer asks didn't give a usable answer (${reason}).`,
     `Nothing was paid. Run this again in a few minutes: ${payAgainWith(o)}. If it stays like this, ${checker.lookAt ?? lookAt()}.`), { passes: true });
-  const { manifest, signature, signedAt, parts } = await ask(() => client.getSealedDelivery(jobId));
-  const checked = checkManifest(manifest, { jobHash, termsHash, terms, rows: price.rows, bytes: price.bytes });
-  if (!checked.ok) throw wrong(checked.message.replace(/\.$/, ''));
-  const promised = checked.manifest.parts;
-  if (parts.length !== promised.length || parts.some((p, i) => p.bytes !== promised[i].bytes || p.sha256 !== promised[i].sha256)) throw wrong('the parts that Junction41 has aren\'t those that the seller signed for');
+  const { text, signature, hash } = await (isSealedPurchase(o.state) ? sealedDeliveryOf : deliveryOf)(o, { wrong, notChecked });
   const who = await ask(() => checker.checkIdentity(seller));
   if (!who.ok && who.reason !== 'revoked') throw notChecked(who.reason);
-  const text = buildDeliverMessage({ jobHash, deliveryHash: manifestHash(checked.manifest, hashes), timestamp: signedAt });
   const isSignedBy = (state) => verifyIdentitySig(state, text, signature, 'signmessage', { signerIAddress: seller, network });
   let was = who.state;
   for (let i = 0; was && !isSignedBy(was); i++) {
     try { was = i < EARLIER_STATES ? await checker.stateBefore(seller, was.height) : null; } catch (e) { throw notChecked(e.code); }
   }
-  if (!was) throw wrong('it isn\'t signed by the seller');
+  if (!was) throw wrong(NOT_SIGNED);
   // When they signed is only their own word, so a key that they don't have any more could be anybody's by now.
   if (!who.ok) throw no('PAY_SELLER_CHANGED', `The seller has revoked their identity since they signed for your ${nameOf(o.state.record)}.`, `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
   if (was !== who.state) throw no('PAY_SELLER_CHANGED', `The seller's identity has changed since they signed for your ${nameOf(o.state.record)}.`, `Nothing was paid. This order ends by itself on ${endsOn}, and you can order again after that.`);
@@ -90,7 +123,7 @@ async function checkDelivery(o) {
   const own = await ask(() => checker.checkOwnPay(seller));
   if (!own.ok && own.reason !== 'hosted') throw notChecked(own.reason);
   if (!own.ok) throw no('HOSTED_NOT_HERE', `Somebody runs this seller for its owner by now, and this program buys no ${nameOf(o.state.record)} from such a seller.`, `Nothing was paid. This order ends by itself on ${endsOn}. Order from another seller.`);
-  o.signedFor = manifestHash(checked.manifest, hashes); // whose doing the data is, can be told by it later, whatever the chain says then
+  o.signedFor = hash; // whose doing the data is, can be told by it later, whatever the chain says then
   return who.state;
 }
 
@@ -138,7 +171,7 @@ async function openJob(o) {
 async function check(o) {
   const job = await openJob(o);
   if (job.payment.txid) return { txid: job.payment.txid };
-  await mustOpen(o.agentDir, o.keys.iAddress, o.state);
+  await canOpen(o);
   return checkInvoice(o, job, await checkDelivery(o));
 }
 
@@ -308,15 +341,16 @@ async function purchaseOf(o) {
   const state = all.find((s) => s?.jobId === o.jobId);
   if (state) return state;
   const job = await jobById(o, o.jobId);
-  const { sellerVerusId, sale } = job;
-  if (all.some((s) => s?.step === 'keyed' && s.seller === sellerVerusId && s.sale === sale.sale)) {
+  const { sellerVerusId } = job;
+  const its = await namedBy(o.sealed, job);
+  if (its && all.some((s) => s?.step === 'keyed' && s.seller === sellerVerusId && s.sale === its.sale && s.request === its.request)) {
     throw no('PAY_ORDER_UNFINISHED', 'This order was made here, but this computer doesn\'t know yet that it arrived.', 'Nothing was paid now. Run the same `hire` command again: it finds the order, and names the command to pay.');
   }
-  const file = purchaseFile(o.agentDir, { seller: sellerVerusId, sale: sale.sale });
+  const file = its && purchaseFile(o.agentDir, its);
   const isDamaged = damagedPurchases(o.agentDir, sellerVerusId).includes(file);
   const wasPaidHere = attemptsOf(o.parts(job, 0).dir, job.id) > 0;
   if (isDamaged || wasPaidHere) {
-    const why = `${file} ${isDamaged ? 'can\'t be read' : 'is gone'}, so this computer doesn't know any more what you ordered.`;
+    const why = `${file ?? `The file of this order in ${purchasesDir(o.agentDir)}`} ${isDamaged ? 'can\'t be read' : 'is gone'}, so this computer doesn't know any more what you ordered.`;
     if (wasPaidHere) await findPayment(o, job, why);
     throw no('PURCHASE_FILE_DAMAGED', why, wasPaidHere || isOnRecord(job)
       ? 'A payment for this order may be on its way, so don\'t pay in another way, and don\'t order the same again. Put the file back from a backup, and run this again: it finds out what became of the payment. Without a backup, tell support.'
@@ -332,6 +366,7 @@ const waitsUntil = ({ state, payBy, start }) => Date.parse(payBy) + (start < Dat
 /**
  * @param {object} o
  * @param {object} o.client - signed in as the buyer
+ * @param {object} o.sealed - its sealed hires (createBuyer in sealed-hires/buyer.js)
  * @param {{iAddress: string}} o.keys
  * @param {string} o.buyerId - the buyer's name on this computer, for the commands to go on with
  * @param {string} o.jobId

@@ -4,7 +4,7 @@
  * asked, and what is printed, comes from outside.
  */
 const path = require('node:path');
-const { accountWord, assertKept } = require('../account-word');
+const { accountWord } = require('../account-word');
 const { planHirePayment, jobAlreadyPaid, whyNotPayable } = require('../hire-pay');
 const { sellerPicks, takenByNow } = require('../seller-picks');
 const { payJobOnce, resumeJobPayment } = require('../hire-payment');
@@ -122,9 +122,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     }
     const sellerKind = listing.kind || listing.listingKind || null;
     let serviceType = service && (service.serviceType || service.service_type);
-    const {
-      normalizeDatasetTerms, hasDatasetFilter, descriptionCarriesFilter,
-    } = require('../dataset-terms');
+    const { normalizeDatasetTerms, hasDatasetFilter } = require('../dataset-terms');
     const legacyTerms = normalizeDatasetTerms({
       color: options.color, kind: options.kind, taste: options.taste, q: options.q,
     });
@@ -138,17 +136,13 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       const other = await tools.whyNotThisKind({ seller: typed.who ?? listed, name, serviceType });
       if (other) fail(other.code, other.message, { retryable: Boolean(other.retryable) });
     };
-    // Stage 2A Task 8: a dataset hire names its dataset (no auto-pick when the seller sells several) and builds its
-    // terms from that dataset's declared fields; the dataset's own listing is the service the hire names.
+    // Data names its dataset (nothing is picked when the seller sells several), and what is asked of it in that dataset's own fields. Its listing is the service that the order names.
     let datasetPlan = null;
-    if (datasetHire && options.sovguard) fail('SOVGUARD_NOT_HERE', 'Data has SovGuard on only where its listing says so, so --sovguard isn\'t for it. Nothing was ordered.');
+    if (datasetHire && options.sovguard) fail('SOVGUARD_NOT_HERE', 'Junction41\'s SovGuard can\'t look into data, so --sovguard isn\'t for it. Nothing was ordered.');
     if (datasetHire) {
       if (!typed.ok) notSettled(); // it is ordered for this seller's key, whether it is paid now or not
       flags.seller = typed.who;
-      // Without a filter for a `default` dataset it is about one of a catalog, also where the list of them doesn't come.
-      datasetPlan = await planDatasetHire(flags).catch(async (e) => ({
-        ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...((isSale || !hasDatasetFilter(legacyTerms)) && await inWords(e)),
-      }));
+      datasetPlan = await planDatasetHire(flags).catch(async (e) => ({ ok: false, code: e.code || 'HIRE_FAILED', message: e.message, ...await inWords(e) }));
       if (!datasetPlan.ok) fail(datasetPlan.code, datasetPlan.message, datasetPlan.more);
       const sold = datasetPlan.record.serviceId || null;
       if (options.service && sold && options.service !== sold) {
@@ -194,21 +188,22 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         'Set J41_HEADLESS_MAINNET_PAY=1 to authorise headless mainnet payment.');
     }
 
-    const opensHere = options.pay && datasetPlan && datasetPlan.version === 2;
+    const opensHere = options.pay && datasetPlan;
     if (options.out != null && !opensHere) fail('OUT_NOT_USED', '--out is for data that is bought and paid for with one command: pass --pay too. This run ordered nothing.');
     if (options.out != null) {
       const trouble = require('../dataset-sale-open').whyNotSaved(agentDir, options.out);
       if (trouble) fail(trouble.code, trouble.message);
     }
-    if (datasetPlan && datasetPlan.version === 2) {
+    if (datasetPlan) {
       delete at.ordered;
       let agreed = false;
       const { buyData } = require('../dataset-sale-buyer');
       const { record, question, notes } = datasetPlan;
-      say(`  ${readersLine({ kind: record.kind === 'package' ? 'skill' : 'data' })}`);
+      say(`  ${readersLine({ kind: record.kind === 'package' ? 'skill' : 'data', isSealed: true })}`);
+      if (options.description) notes.push('An order for data has no words of its own, so --description isn\'t sent. Write to the seller with: j41-dispatcher job-chat');
       const { ok, code, message, ...more } = await buyData({
-        client: agent.client, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
-        amount: options.amount, currency: options.currency, description: options.description, maxTotal: options.maxTotal, terms: options.terms, say,
+        client: agent.client, sealed: tools.sealedBuyerOf(buyerAgentId, agent).buyer, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
+        amount: options.amount, currency: options.currency, maxTotal: options.maxTotal, terms: options.terms, say,
         confirm: options.yes ? null : async (amountText) => { agreed = await confirmed({ amountText, pay: !!options.pay }); return agreed; },
       });
       if (!ok) fail(code, message, more);
@@ -224,14 +219,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail('BAD_AMOUNT', '--amount must be a positive number');
     }
 
-    if (datasetHire && descriptionCarriesFilter(options.description)) {
-      const { TERMS_USE_FLAGS } = require('../dataset-hire');
-      fail('DATASET_TERMS_USE_FLAGS', TERMS_USE_FLAGS);
-    }
-    if (datasetHire && amount < 0.0001) {
-      fail('BAD_AMOUNT', 'A dataset hire needs a positive amount of at least 0.0001. The price-0 placeholder is not a free job.');
-    }
-    if (service && !datasetHire && !wasOrdered) {
+    if (service && !wasOrdered) {
       const { assertPaysListing, serviceAmountCeiling, listingMarkup } = require('../listing-price');
       const listed = assertPaysListing({
         serviceType: serviceType || service.serviceType || service.service_type,
@@ -251,37 +239,13 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
         }
       }
     }
-    let datasetQuote = null;
-    if (datasetHire) {
-      const { datasetDoorOrigin, fetchDatasetQuote } = require('../dataset-quote');
-      const { assertDatasetHireAmount } = require('../dataset-price');
-      const origin = datasetDoorOrigin(listing);
-      if (!origin) fail('DATA_URL_MISSING', 'The listing doesn\'t say where the seller\'s program answers, so nobody can say what the question costs.');
-      const fetched = await fetchDatasetQuote({ origin, seller: datasetPlan.record.seller, terms: datasetPlan.terms });
-      if (!fetched.ok) fail(fetched.code, fetched.message, fetched.retryAfter != null ? { retryAfter: fetched.retryAfter } : {});
-      const priced = assertDatasetHireAmount({ amount: String(options.amount), quote: fetched.quote });
-      if (!priced.ok) {
-        fail(priced.code, priced.message, {
-          units: fetched.quote.units,
-          unitPrice: fetched.quote.unitPrice,
-          amount: fetched.quote.amount,
-        });
-      }
-      datasetQuote = fetched.quote;
-    }
     const over = whyOver(withFee(amount), options.maxTotal, options.currency);
     if (over) fail(over.code, `${over.message} This run ordered nothing.`, { total: over.total });
-    const description = options.description || (datasetHire ? 'Dataset hire' : ((service && service.description) || `Hire via dispatcher (${buyerAgentId})`));
+    const description = options.description || (service && service.description) || `Hire via dispatcher (${buyerAgentId})`;
     say(`\n  Buyer:  ${keys.identity} (${buyerAgentId})`);
     say(`  Seller: ${typed.ok ? shownIdentity(typed) : `${untrusted(listing.qualifiedName || listing.name || seller, 80)} (${untrusted(listed, 60)})`}  kind=${sellerKind || 'agent'}`);
     if (!typed.ok) say('  Who that is couldn\'t be checked with a Verus node now. That is done before the job is paid.');
     if (service) say(`  Service: ${untrusted(service.id, 60)}  type=${untrusted(serviceType || 'agent', 40)}  listed=${untrusted(price, 40)} ${untrusted(asked ? options.currency : service.currency, 60)}`);
-    if (datasetPlan) {
-      const { printableText } = require('../hire.js');
-      const title = datasetPlan.record.title ? `  ${printableText(datasetPlan.record.title, 80)}` : '';
-      say(`  ${datasetPlan.note}${title}`);
-    }
-    if (datasetQuote) say(`  Question: ${datasetQuote.units} row(s) at ${datasetQuote.unitPrice} each`);
     const sellerVerusId = typed.ok ? typed.who : listed || seller;
     // An order that Junction41 can read: of a computer or a model, or work from before every hire was sealed. Who is paid for one that somebody runs, the
     // buyer's own node said, and the order names them.
@@ -291,14 +255,14 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       mine: async () => (await agent.client.request('GET', '/v1/me/jobs?role=buyer&limit=100'))?.data ?? [],
     });
     // The work of a sovagent is hired sealed, or not at all. Only what was ordered readable before goes on to its end.
-    const isWork = !datasetHire && (sellerKind || 'agent') === 'agent' && (serviceType || 'agent') === 'agent';
+    const isWork = (sellerKind || 'agent') === 'agent' && (serviceType || 'agent') === 'agent';
     const begun = options.requestId === undefined ? null : requests.read(options.requestId);
     let isReadableAgain = Boolean(begun?.jobId); // it was ordered already
     if (isWork && begun?.order && !begun.jobId) {
       isReadableAgain = Boolean(await orderReadable(null));
       if (!isReadableAgain) otherOrder(at); // it never got there, so nothing is ordered now
     }
-    if (!isWork && !datasetHire && !isReadableAgain) await isThisKind(nameOnChain(service));
+    if (!isWork && !isReadableAgain) await isThisKind(nameOnChain(service));
     let sealedBuyer = null;
     let sealedPlan = null;
     const planSealed = (id) => sealedBuyer.buyer.plan({
@@ -317,15 +281,11 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       if (!sealedPlan.isSealed) throw new HireError('NOT_SEALED');
     }
     // What isn't work keeps to the word of the account too, and that is known before anybody agrees and before money moves. A computer is ordered with
-    // Junction41's SovGuard where the account asks for it (the SDK's createJob); into data it never looks.
+    // Junction41's SovGuard where the account asks for it (the SDK's createJob).
     if (!isWork && !isReadableAgain && !options.sovguard) {
-      const at = { iAddress: keys.iAddress, network: keys.key.network, client: agent.client, node: ownChain() };
-      if (datasetHire && service?.sovguard !== true) await assertKept(at, 'data');
-      else {
-        const word = await accountWord(at);
-        if (word === 'unreadable') throw new HireError('ACCOUNT_SOVGUARD_UNREADABLE');
-        if (word === 'junction41') wish.sovguardEnabled = true; // the SDK asks Junction41 alone, which can be a block behind the node
-      }
+      const word = await accountWord({ iAddress: keys.iAddress, network: keys.key.network, client: agent.client, node: ownChain() });
+      if (word === 'unreadable') throw new HireError('ACCOUNT_SOVGUARD_UNREADABLE');
+      if (word === 'junction41') wish.sovguardEnabled = true; // the SDK asks Junction41 alone, which can be a block behind the node
     }
     const isSealed = Boolean(sealedPlan);
     const waits = sealedPlan?.isListedOnly ? { sovguardWaiting: true } : {}; // their listing says yes for what they sell, and nobody checks what they buy: a person reads it below
@@ -339,7 +299,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     const readListing = async () => {
       if (isSealed) return sealedPlan.listing ?? null;
       if (isReadableAgain || !options.service) return null;
-      return factsFor(agent.client, datasetHire ? await agent.client.getService(options.service) : service, sellerVerusId);
+      return factsFor(agent.client, service, sellerVerusId);
     };
     let named = await readListing();
     if (named && options.listing && named.termsHash !== options.listing.termsHash) throw offerChanged(changesOf(options.listing.value, named.value));
@@ -356,19 +316,19 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     };
     const about = tools.warnings.aboutSeller(wasNamed ? say : () => {}); // the terms have it in their first lines
     const other = wasNamed ? null : whyOtherTerms(options.terms, named);
-    if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, seller: listing, facts: named, warning: await noted(), isData: datasetHire }).terms } : {});
+    if (other) fail(other.code, other.message, named ? { terms: readBefore({ service, seller: listing, facts: named, warning: await noted() }).terms } : {});
     let shown = null;
     const sayTerms = async () => {
       const warning = await noted();
       await about.tell(sellerVerusId, warning);
-      shown = readBefore({ service, seller: listing, facts: named, warning, isData: datasetHire });
+      shown = readBefore({ service, seller: listing, facts: named, warning });
       for (const line of shown.lines) say(line);
     };
     if (wasNamed) await about.tell(sellerVerusId, await noted());
     else await sayTerms();
     say(`  Amount: ${amount} ${options.currency}`);
     // With this --request-id there is a hire already: it isn't ordered again, and what is left is its payment. That is asked about once it is looked at.
-    const orderedBefore = (isReadableAgain ? !datasetHire && requests.read(options.requestId).jobId : sealedPlan?.isAgain && sealedPlan.jobId) || null;
+    const orderedBefore = (isReadableAgain ? requests.read(options.requestId).jobId : sealedPlan?.isAgain && sealedPlan.jobId) || null;
     if (orderedBefore) say(`  Order:  ${orderedBefore}, made with this --request-id before. Nothing is ordered again.`);
     else say(`  Pay:    ${options.pay ? 'yes — dual output after create' : 'no — create only (seller waits for payment)'}`);
     say('');
@@ -429,20 +389,6 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     const order = async () => {
       if (isSealed) {
         ({ hire: sealedHire, job, isAgain = false } = await sealedPlan.order());
-      } else if (datasetHire) {
-        const { createDatasetHire } = require('../dataset-hire');
-        job = await createDatasetHire({
-          agent,
-          key: keys.key,
-          sellerVerusId,
-          description,
-          amount,
-          currency: options.currency,
-          serviceId: options.service,
-          terms: datasetPlan.terms,
-          buyer: keys.iAddress,
-          facts: named,
-        });
       } else {
         const create = () => agent.createJob({ ...wish, ...(named ? { termsHash: named.termsHash } : {}) });
         if (options.requestId === undefined) job = await create();
@@ -465,7 +411,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       for (const line of changeLines(changes)) say(`    ${line}`);
       await sayTerms();
       if (isSealed) for (const line of sealedBuyer.commands.orderLines(sealedPlan, { runBy })) say(line);
-      else if (!datasetHire) { // a sealed order is held against the price of the chain by itself
+      else { // a sealed order is held against the price of the chain by itself
         const its = listingPriceIn(service, options.currency);
         const fits = its.ok ? require('../listing-price').assertPaysListing({ serviceType, amount: options.amount, listedPrice: its.price }) : { code: 'CURRENCY_NOT_ACCEPTED', message: `${noPriceText(its.why, options.currency)}.` };
         if (!fits.ok) fail(fits.code, `${fits.message} Nothing was ordered.`);
@@ -625,7 +571,6 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       },
       ...(by ? { runBy: by } : {}),
       serviceId: options.service || null,
-      ...(datasetPlan ? { datasetId: datasetPlan.datasetId, termsHash: datasetPlan.built.hash } : {}),
       amount,
       currency: options.currency,
       ...(isSealed ? { sealed: true, sovguard: sealedPlan.sovguard, ...waits } : {}),

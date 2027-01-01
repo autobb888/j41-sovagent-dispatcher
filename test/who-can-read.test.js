@@ -14,11 +14,9 @@ const { HERE, ofJob, ordersLine, readersOf, readersTable, writingLine } = requir
 
 /** What nobody writes with this program: an order for a pack, words about a review for the seller alone, a hire on the website, and the hire out of a bounty of before. */
 const NOT_HERE = ['pack', 'private-review', 'browser-hire', 'browser-data', 'browser-skill', 'browser-computer', 'bounty-hire'];
-/** What it doesn't take sealed yet, so that nobody reads of it in `privacy`. */
-const NOT_YET = ['sealed-data', 'sealed-skill'];
 
 test('the words are the SDK\'s, and each kind that it knows is in the table or is known not to be done here', () => {
-  assert.deepEqual([...HERE, ...NOT_HERE, ...NOT_YET].sort(), [...READERS_KINDS].sort());
+  assert.deepEqual([...HERE, ...NOT_HERE].sort(), [...READERS_KINDS].sort());
   const table = readersTable().join('\n');
   for (const kind of HERE) for (const said of [whoCanRead(kind).short, whoCanRead(kind).can, ...whoCanRead(kind).others]) assert.ok(table.includes(said), said);
   assert.match(table, /^A hire of a sovagent from before all of them were sealed: Junction41 can read this hire\.$/m);
@@ -35,7 +33,14 @@ test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of 
   assert.deepEqual(readersOf({ kind: 'constructor' }), [short('hire')]);
   assert.deepEqual(readersOf({ kind: 'dataset' }), readersOf({ kind: 'data', isSealed: false }));
   assert.match(readersOf({ kind: 'data' }).join('. '), /^Junction41 can read this order, but not its data\. Junction41 reads the question .* key$/);
-  for (const kind of ['data', 'skill']) assert.deepEqual(readersOf({ kind, isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), readersOf({ kind, isSealed: true }), 'Junction41\'s never looks into what is bought');
+  for (const [kind, name] of [['data', 'sealed-data'], ['dataset', 'sealed-data'], ['skill', 'sealed-skill']]) {
+    const { short: said, aside } = whoCanRead(name);
+    assert.deepEqual(readersOf({ kind, isSealed: true }), [said, aside.replace(/\.$/, '')], kind);
+    assert.match(aside, /sees what was paid and how large/, 'and what it can still tell from that stands beside it');
+    // Junction41's SovGuard looks into none of it, whatever somebody says; one's own reads the messages.
+    assert.deepEqual(readersOf({ kind, isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), readersOf({ kind, isSealed: true }));
+    assert.deepEqual(readersOf({ kind, isSealed: true, sovguard: { mine: 'own' } }), [...readersOf({ kind, isSealed: true }), 'Your own SovGuard reads the messages to you']);
+  }
   for (const [kind, name] of [['gpu-rental', 'sealed-computer'], ['compute', 'sealed-computer'], ['api-endpoint', 'sealed-model'], ['model', 'sealed-model']]) {
     const sealed = (sovguard) => readersOf({ kind, isSealed: true, sovguard });
     assert.deepEqual(sealed(), [whoCanRead(name).short, whoCanRead(name).aside.replace(/\.$/, '')], kind);
@@ -56,9 +61,9 @@ test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of 
 test('the orders of a sovagent: never "can\'t" where Junction41 can', () => {
   for (const type of ['agent', undefined]) assert.equal(ordersLine('x', type), 'Buyers\' orders to x: it can\'t be hired now, because every hire is sealed and it takes none yet. What to do says j41-dispatcher doctor.');
   for (const type of LISTING_KINDS) assert.doesNotMatch(ordersLine('x', type), /undefined/, type);
-  for (const [type, kind] of [['data', 'data'], ['skill', 'skill']]) {
-    assert.equal(whoCanRead(kind).junction41, 'yes');
-    assert.match(ordersLine('x', type), /^Buyers' orders to x: Junction41 can read them/, kind);
+  for (const type of ['data', 'skill']) {
+    assert.match(ordersLine('x', type), /nobody can order from it now, because every order is sealed and it takes none yet\. What to do says j41-dispatcher doctor\.$/);
+    assert.match(ordersLine('x', type, { isSealed: true, sovguard: 'off' }), /: no server of Junction41 can read them\. It sees what was paid and how large each delivery is, and from that (often|nearly always) which /);
   }
   for (const [type, kind, also] of [['compute', 'computer', 'nor the way into the computer'], ['model', 'model', 'nor the calls']]) {
     assert.deepEqual([whoCanRead(kind).junction41, whoCanRead(`sealed-${kind}`).junction41], ['yes', 'no']);
@@ -88,6 +93,7 @@ test('privacy: a line for each sovagent that sells, by what it sells and what it
   has('seals', 'agent', listed);
   has('buys', 'agent');
   has('rows', 'data');
+  has('sold', 'data', { 'sovguard-said.json': { said: 'off' } });
   has('gpu', 'compute');
   has('box', 'compute', { 'sovguard-said.json': { said: 'off' } });
   has('calls', 'model');
@@ -105,7 +111,7 @@ test('privacy: a line for each sovagent that sells, by what it sells and what it
   };
   fs.writeFileSync(path.join(base, 'agents', 'seals', 'sovguard-said.json'), JSON.stringify({ said: 'off' }));
   const said = await run();
-  for (const line of ['Buyers\' orders to seals: no server of Junction41 can read them.\n', 'Buyers\' orders to reads: it can\'t be hired now, ', 'Buyers\' orders to rows: Junction41 can read them, but not the data.', 'Buyers\' orders to folder: Junction41 can read them, but not the skill.', 'Buyers\' orders to calls: nobody can order from it now, ', 'Buyers\' orders to gpu: nobody can order from it now, ', 'Buyers\' orders to box: no server of Junction41 can read them, nor the way into the computer.']) assert.ok(said.includes(line), said);
+  for (const line of ['Buyers\' orders to seals: no server of Junction41 can read them.\n', 'Buyers\' orders to reads: it can\'t be hired now, ', 'Buyers\' orders to rows: nobody can order from it now, ', 'Buyers\' orders to folder: nobody can order from it now, ', 'Buyers\' orders to sold: no server of Junction41 can read them. It sees what was paid', 'Buyers\' orders to calls: nobody can order from it now, ', 'Buyers\' orders to gpu: nobody can order from it now, ', 'Buyers\' orders to box: no server of Junction41 can read them, nor the way into the computer.']) assert.ok(said.includes(line), said);
   assert.doesNotMatch(said, /orders to buys/);
   assert.ok(said.includes(whoCanRead('sealed-hire').short) && said.includes('Payments are on the public chain'), said);
   // A Junction41 that doesn't take these kinds sealed yet: whoever orders one orders it readably.

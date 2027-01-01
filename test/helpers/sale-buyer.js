@@ -1,5 +1,8 @@
 'use strict';
-/** A buyer of data for the tests: their home, the order, and the program itself, against helpers/sale-world.js. */
+/**
+ * A buyer of data from before every hire was sealed, for the tests: their home, the order as the program of then made it (before/), and against helpers/sale-world.js
+ * the program of now, which goes on with it. New orders are in sealed-purchase-scene.js.
+ */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -10,10 +13,12 @@ const utxolib = require('@bitgo/utxo-lib');
 const { J41Client } = require('@junction41/sovagent-sdk/dist/client/index.js');
 const { createKeyChecker, j41Source, rpcChainSource } = require('../../src/access-contract-keycheck');
 const { ownNode } = require('../../src/seller-address');
-const { buyData } = require('../../src/dataset-sale-buyer');
+const { buyData } = require('./before/dataset-sale-buyer');
+const { buyData: buyDataNow } = require('../../src/dataset-sale-buyer');
 const { openSale } = require('../../src/dataset-sale-open');
 const { paySale } = require('../../src/dataset-sale-pay');
-const { planDatasetHire } = require('../../src/dataset-hire');
+const { planDatasetHire } = require('./before/dataset-hire');
+const { HireError } = require('../../src/sealed-hires/errors');
 const { saleKey } = require('../../src/sale-key');
 const { newAgent } = require('../../src/signer/session');
 const { permitFor } = require('../../src/signer/permits');
@@ -62,19 +67,35 @@ const filesOf = ({ buyerDir }) => {
 const stateOf = (world, sale = 1) => JSON.parse(fs.readFileSync(path.join(world.buyerDir, 'data-purchases', `${world.agent.iAddress}-${sale}.json`), 'utf8'));
 const addressOf = async (world, sale) => (await saleKey(world.buyerDir, { buyer: world.buyer.iAddress, seller: world.agent.iAddress, sale })).addressHex;
 
+/** The SDK's client as it was then: the one of now makes none of these requests any more. */
+function clientOfThen(o) {
+  const client = new J41Client(o);
+  const post = async (at, body) => (await client.request('POST', at, body)).data;
+  return Object.assign(client, {
+    getDatasetPrice: (seller, datasetId, { edition, question }) => post(`/v1/datasets/${seller}/${datasetId}/price`, { ...question, edition }),
+    createJob: (order) => post('/v1/jobs', order), createHireV1: (order) => post('/v1/jobs', order),
+  });
+}
+
 /**
- * The buyer's program, with a clock that only its naps move (`onNap` runs in each). {result, text, asked, naps}: what came
+ * The buyer's program of then, with a clock that only its naps move (`onNap` runs in each). {result, text, asked, naps}: what came
  * out, what it said, the totals it asked about, and how long it wanted to wait. `reads`: what this program tells Junction41 that it reads.
  */
-async function buy(world, flags = RED, { onNap = () => {}, start = Date.parse(READY_BY) - HOUR, reads, ...over } = {}) {
-  const client = new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1, ...(reads ? { reads } : {}) });
+const buy = (world, flags, { reads, ...o } = {}) => ordersWith(buyData, world, flags, { client: clientOfThen({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1, ...(reads ? { reads } : {}) }), ...o });
+
+/** The sealed hires of a buyer who has none, at a Junction41 that takes none for data: whatever would be ordered anew ends with that. */
+const NO_HIRES = { me: {}, madeAs: () => null, sellerOfData: async () => { throw new HireError('HIRE_KIND_NOT_YET'); } };
+/** The same with the program of now: it goes on with what the one of then ordered. */
+const goOn = (world, flags, o = {}) => ordersWith(buyDataNow, world, flags, { client: new J41Client({ apiUrl: world.j41.url, sessionToken: 'test-session', maxRetries: 1 }), sealed: NO_HIRES, ...o });
+
+async function ordersWith(buyIt, world, flags = RED, { onNap = () => {}, start = Date.parse(READY_BY) - HOUR, client, ...over }) {
   const plan = await planDatasetHire({ client, seller: world.agent.iAddress, dataset: 'apples', ...flags });
   assert.equal(plan.ok, true, plan.message);
   const lines = [];
   const [asked, naps] = [[], []];
   let clock = start;
   world.j41.now = () => clock;
-  const result = await buyData({
+  const result = await buyIt({
     client, node: rpcChainSource({ url: world.chain.url, network: NETWORK, timeoutMs: 2000 }), keys: world.buyer, key: keyOf(world.buyer), buyerId: 'buyer-1', agentDir: world.buyerDir, ...plan, currency: 'VRSCTEST',
     say: (line) => lines.push(line), confirm: async (total) => { asked.push(total); return true; }, now: () => clock,
     sleep: async (ms) => {
@@ -251,4 +272,4 @@ function run(world, args, { killAt = '', stdin = '', isTerminal = true, env = {}
   return once(child, 'close').then(([code, signal]) => ({ code, signal, ...out }));
 }
 
-module.exports = { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, addressOf, buy, pay, bought, sendAgain, boughtBytes, open, paysOf, paymentsOf, run };
+module.exports = { HOUR, RED, READY_BY, setUp, answer, shelfOf, jobsOf, hitsOf, filesOf, stateOf, addressOf, buy, goOn, pay, bought, sendAgain, boughtBytes, open, paysOf, paymentsOf, run };

@@ -13,6 +13,7 @@ const { createFolders } = require('./folder');
 const { createHire, text64 } = require('./hire');
 const { createJunction41, partsOf } = require('./junction41');
 const { createKeysLost } = require('./keys-lost');
+const { readPurchases } = require('../data-purchase-files');
 const { heldError, lookedAt } = require('./look-at');
 
 /** As long as Junction41 keeps the texts of a hire after its end. */
@@ -158,10 +159,12 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
       return isGone;
     },
 
-    /** Takes away what is over: hires that ended 90 days ago, orders that never went out, and what killed programs left. */
+    /** Takes away what is over: hires that ended 90 days ago, orders that never went out, and what killed programs left. The key of data or a skill that was bought stays as long as the purchase does. */
     async clean() {
       folders.sweep();
       const old = now() - KEPT_MS;
+      const purchases = readPurchases(agentDir);
+      const isBought = (ref) => purchases.some((is) => !is || is.jobHash === ref); // one that can't be read may be of any
       for (const ref of folders.refs()) {
         let isOver = false;
         try {
@@ -171,7 +174,7 @@ function createSealedHires({ agentDir, me, keystore, client, sign, checkSigned, 
         } catch (e) {
           if (e.code !== 'HIRE_FOLDER_DAMAGED' && e.code !== 'HIRE_NOTES_DAMAGED') throw e; // a damaged one stays until its loss is old
         }
-        if (isOver) await this.drop(ref);
+        if (isOver && !isBought(ref)) await this.drop(ref);
       }
       for (const ref of lost.refs()) {
         if ((lost.read(ref).at ?? 0) >= old) continue;

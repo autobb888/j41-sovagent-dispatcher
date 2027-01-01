@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { baseOf, doorOf } = require('../src/seller-door');
-const { datasetDoorOrigin, datasetQuoteUrl } = require('../src/dataset-quote');
+const { datasetDoorOrigin } = require('../src/dataset-quote');
 const { livePublicUrlFields } = require('../src/model-public-url');
 
 test('an address is taken with its path, without a slash at its end, and without the way to a model\'s calls', () => {
@@ -19,10 +19,6 @@ test('the address that is named for programs counts before the website, and an o
   for (const listing of [{}, { door: null }, { door: 'nonsense' }, { door: 7 }, null, undefined]) assert.equal(doorOf(listing), null);
   assert.equal(datasetDoorOrigin({ door: 'https://prog.example/shop', website: 'https://people.example' }), 'https://prog.example/shop');
   assert.equal(datasetDoorOrigin({ website: 'https://people.example' }), 'https://people.example');
-});
-
-test('a question goes to the seller\'s own path', () => {
-  assert.match(String(datasetQuoteUrl('https://prog.example/shop', 'iSeller')), /^https:\/\/prog\.example\/shop\/j41\/datasets\//);
 });
 
 test('a model\'s address goes to where its form has it', () => {
