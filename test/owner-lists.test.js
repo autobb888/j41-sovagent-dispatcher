@@ -365,17 +365,18 @@ test('a buyer\'s complaint that the seller doesn\'t answer: it stays open, and t
   const f = folder(t);
   const [OLD, SOON] = ['2026-12-24T10:00:00.000Z', '2026-12-28T10:00:00.000Z'];
   const job = (no, more) => ({ id: jobNo(no), status: 'disputed', amount: '2', currency: 'VRSCTEST', buyerVerusId: 'iBuyer', sellerVerusId: 'iSeller', delivery: { hash: 'h' }, payment: { verified: true }, ...more });
-  const jobs = [job(1), job(2), job(3), job(4, { delivery: null }), job(5), job(6, { amount: '0' }), job(7)];
+  const jobs = [job(1), job(2), job(3), job(4, { delivery: null }), job(5), job(6, { amount: '0' }), job(7), job(8, { serviceType: 'gpu-rental' })];
   const open = (more) => ({ action: 'pending', raised_by: 'iBuyer', created_at: '2026-12-20T10:00:00.000Z', deadline_owner: 'seller', deadline_at: OLD, deadline_passed: true, ...more });
   // Still in time, answered, complained about by the seller, and those that end by themselves: nothing is said of them here.
-  const answers = { 1: open(), 2: open({ deadline_at: SOON, deadline_passed: false }), 3: open({ action: 'refund' }), 4: open(), 5: open({ raised_by: 'iSeller' }), 6: open(), 7: open({ deadline_owner: 'buyer' }) };
+  const answers = { 1: open(), 2: open({ deadline_at: SOON, deadline_passed: false }), 3: open({ action: 'refund' }), 4: open(), 5: open({ raised_by: 'iSeller' }), 6: open(), 7: open({ deadline_owner: 'buyer' }), 8: open() };
   const running = createRunning({
     state: { agents: [{ id: 'agent-1' }] }, now: () => NOW,
     sessionOf: async () => ({ client: { getMyJobs: async ({ role }) => ({ data: role === 'buyer' ? jobs : [] }), getDispute: async (of) => answers[Number(of.slice(-12))] } }),
   });
   const whom = [];
   const { items, notAsked } = await createLists({ dir: f.dir, running, warnings: { add: async (rows, whoOf) => { whom.push(...rows.map(whoOf)); return rows; } }, now: () => NOW }).attention();
-  assert.deepEqual([items.map((i) => i.id), notAsked, whom], [[jobNo(1)], [], ['iSeller']]);
+  assert.deepEqual([items.map((i) => i.id), notAsked, whom], [[jobNo(1), jobNo(8)], [], ['iSeller', 'iSeller']]);
+  assert.equal(items[1].text, `${items[0].text} Taking the complaint back ends the hire: the way in to the computer doesn't open again, and what is left of the time isn't paid back.`);
   assert.deepEqual([items[0].since, items[0].until, items[0].do], [OLD, null, `j41-dispatcher dispute-withdraw agent-1 ${jobNo(1)}`]);
   assert.equal(items[0].text, 'The seller hasn\'t answered your complaint, and their time for it ended at 2026-12-24 10:00 UTC. It stays open until they answer it or you take it back, and as long as it does buyers can see a warning beside their name. If you take it back, this job can\'t be disputed again.');
   assert.doesNotMatch(attentionLines({ items, notAsked }).join('\n'), /wait for your answer/);

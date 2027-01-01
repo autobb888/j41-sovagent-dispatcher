@@ -321,7 +321,7 @@ from an ordinary failure.
 | `listings` | List marketplace seller + service ids (`--kind`, `--service-type`, `-q`, `--since`, `--json`). `sealed` at the end of a line: this seller takes [sealed hires](#sealed-hires). Data is listed by dataset, with its price for a row and for the whole |
 | `access <buyer-id> <seller>` | **Buyer:** the key and the address for the calls of a model that you hired. The seller's program gives them, locked for this program alone. The calls go straight to that address, and not through Junction41. `--json` includes `apiKey` and requires `--yes`. `ACCESS_NOT_INVITED`: the seller picks who can use it, and hasn't picked you yet |
 | `chat <buyer-id> <seller>` | **Buyer:** ask a model that you hired (`--job`, `--message`). Gets the key by itself if none is here. What an answer costs comes out of that hire alone. If the answer gets lost on its way, it is asked for again under the same name and paid once. A script gives that name itself: `--request-id` |
-| `rental-access <buyer-id> <job-id>` | **Buyer:** the way into a computer that you rent: the command for `ssh`, and the two files that it needs, which only you can read (`--out` for another folder). The computer shows the key that its seller named for this hire, and `ssh` refuses any other. Ask again when it doesn't answer: through Junction41's relay its port changes |
+| `rental-access <buyer-id> <job-id>` | **Buyer:** the way into a computer that you rent: the command for `ssh`, and the two files that it needs, which only you can read (`--out` for another folder). The computer shows the key that its seller named for this hire, and `ssh` refuses any other. Through Junction41's relay its port changes with each asking, so use the newest command: an older one stops working. A session that is open stays open. Ask again when it doesn't answer |
 | `browse <seller>` | **Buyer:** GET a data listing `website` / `networkEndpoints[0]` (not a hire) |
 | `query <seller>` | **Buyer:** filter a data listing's JSON rows (`--where`, `--q`, `--select`). Not a hire |
 | `skill check\|publish` | **Seller of skills:** what a buyer will read about a folder with a `SKILL.md`, and putting it on sale. See [Selling a skill](docs/skills-sell.md) |
@@ -332,7 +332,7 @@ from an ordinary failure.
 | `send-back <buyer-id> <job-id>` | **Buyer:** send a delivery back, with `--reason` or `--reason-file`. The seller works on it again |
 | `end-session <buyer-id> <job-id>` | **Buyer:** ask the seller to end now and to deliver what there is |
 | `dispute show <job-id> [lines…]` | **Buyer and seller** of a [sealed hire](#a-dispute-about-a-sealed-hire): show single lines of it in its dispute, or see what was shown |
-| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. After that the job can't be disputed again |
+| `dispute-withdraw <buyer-id> <job-id>` | **Buyer:** take back a dispute that the seller hasn't answered yet. That ends the hire, and it can't be disputed again. A rented computer or model doesn't open again either, and what is left of its time or its tokens isn't paid back |
 | `rework-decline <buyer-id> <job-id>` | **Buyer:** say no to the rework that the seller offers in a dispute. Nothing is signed or paid, the dispute stays open, and the seller answers it again |
 | `settled <buyer-id> <job-id>` | **Buyer:** say that a hire which is over, or in dispute, is settled with the seller. A warning about it goes. Moves no money and ends no dispute |
 | `start` | Start the dispatcher in poll mode |

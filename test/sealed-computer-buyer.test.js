@@ -60,6 +60,8 @@ test('through Junction41\'s relay the port is the one of now, and a computer tha
   assert.deepEqual([first.host, first.port, first.relay, first.changed], ['edge.example.com', 40100, true, false], JSON.stringify(first));
   port = 40101;
   assert.deepEqual((({ port: p, changed }) => [p, changed])((await x.run(['rental-access', 'one', hired.job.id])).out), [40101, false], 'another port is the same computer');
+  const words = async () => (await x.run(['rental-access', 'one', hired.job.id], { typed: '' })).stdout.includes('Use the newest command: an older one stops working when you ask again. A session that is open stays open.');
+  assert.equal(await words(), true);
   port = null;
   const away = (await x.run(['rental-access', 'one', hired.job.id])).out;
   assert.deepEqual([away.code, away.retryable], ['WAY_IN_AWAY', true]);
@@ -69,6 +71,7 @@ test('through Junction41\'s relay the port is the one of now, and a computer tha
   const now = (await x.run(['rental-access', 'one', hired.job.id])).out;
   assert.deepEqual([now.relay, now.changed, now.host === 'edge.example.com'], [false, true, false]);
   assert.equal((await x.run(['rental-access', 'one', hired.job.id])).out.changed, false, 'said once');
+  assert.equal(await words(), false, 'a computer that is reached directly has one way in');
 });
 
 test('more time is asked for and paid while the computer runs, which Junction41 calls delivered: its end moves', async (t) => {

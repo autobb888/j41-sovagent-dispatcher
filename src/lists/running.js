@@ -95,7 +95,7 @@ function createRunning({ state, sessionOf, book = () => null, now = Date.now }) 
     if (selling.hasMore || buying.hasMore) notAsked.push({ what: `older disputes of ${id}`, why: `only the newest ${selling.hasMore ? selling.jobs.length : buying.jobs.length} are read` });
     const { answerOf, why } = await answersOf(id, client, [...selling.jobs, ...bought]);
     if (why) notAsked.push({ what: `the disputes of ${id}`, why });
-    const add = (is, job, more) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, amount: job.amount, currency: job.currency, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, isSealed: Boolean(job.sealed), ...more });
+    const add = (is, job, more) => found.push({ is, jobId: job.id, agentId: id, until: null, since: null, amount: job.amount, currency: job.currency, serviceType: job.serviceType ?? null, buyer: job.buyerVerusId ?? null, seller: job.sellerVerusId ?? null, isSealed: Boolean(job.sealed), ...more });
     const lateSince = (job, d) => {
       const { disputeFrom = null } = promisedIn(job, d);
       return isLate(disputeFrom, now()) ? disputeFrom : null;

@@ -18,6 +18,7 @@ const { idOf: reviewIdOf } = require('../door/reviews');
 const { createRuleSpend } = require('../harness-buylist');
 const { guestIn } = require('../hosting/guest');
 const { doorTime, junction41Number } = require('../junction41-rules');
+const { sayNoToAgain, whatCloses } = require('../hire-terms');
 const { createPacksStore } = require('../orders/packs-store');
 const { choiceOf, NOT_INVITED } = require('../not-invited');
 const { NOT_REDONE, adviceFor } = require('../send-back');
@@ -79,6 +80,7 @@ function aboutPurchase(p, now) {
     const cost = p.asks.find((a) => a.id === 'rework')?.amount;
     const isFree = !(Number(cost) > 0);
     const hire = `${p.buyerAgent} ${p.jobId}`;
+    if (isRented(p.kind)) return { amount: null, isMoney: true, text: `You complained about ${what}, and the seller offers to do it again. ${sayNoToAgain(p.buyerAgent, p.jobId)}`, do: `j41-dispatcher rework-decline ${hire}` };
     return { amount: isFree ? null : feeOn(cost), isMoney: true, text: `You complained about ${what}, and the seller offers to do it again, ${isFree ? 'for nothing' : 'for that price'}. Your program can't answer that. No: j41-dispatcher rework-decline ${hire}`, do: `j41-dispatcher rework-accept ${hire}` };
   }
   // Junction41 has the work as delivered, and it couldn't be had here: the time to complain runs all the same.
@@ -214,7 +216,7 @@ function heldHires(list) {
 }
 
 /** What a dispute asks of whoever runs this sovagent: see running.js for `is`. `isGuest`: they run it for somebody else, who alone can give money back (hosting/commands.js). */
-function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen, endedAt, since }, isGuest) {
+function ofDispute({ is, jobId, agentId, serviceType, isSealed, isOverdue = false, staysOpen, endedAt, since }, isGuest) {
   if (is === 'late') {
     return {
       text: `The work that you promised after the complaint is late. The buyer can complain anew, and Junction41 warns of you: somebody paid and didn't get the work. That stands until you deliver it or ${isGuest ? 'its owner pays it back' : 'pay it back'}.`,
@@ -223,8 +225,9 @@ function ofDispute({ is, jobId, agentId, isSealed, isOverdue = false, staysOpen,
   }
   if (is === 'missing') return { isMoney: true, text: 'The seller promised to do this work again after the complaint, and it isn\'t there in time. You can complain anew.', do: complainWith(agentId, jobId) };
   if (is === 'unanswered') {
+    const closes = whatCloses({ serviceType });
     return {
-      text: `The seller hasn't answered your complaint, and their time for it ended at ${dayOf(new Date(since).toISOString())}. It stays open until they answer it or you take it back, and as long as it does buyers can see a warning beside their name. If you take it back, this job can't be disputed again.`,
+      text: `The seller hasn't answered your complaint, and their time for it ended at ${dayOf(new Date(since).toISOString())}. It stays open until they answer it or you take it back, and as long as it does buyers can see a warning beside their name. If you take it back, this job can't be disputed again.${closes ? ` ${closes.withdraw}` : ''}`,
       do: `j41-dispatcher dispute-withdraw ${agentId} ${jobId}`,
     };
   }

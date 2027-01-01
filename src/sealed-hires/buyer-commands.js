@@ -6,6 +6,7 @@
  * Each gives { code, jobId, sealed: true, … } once it is done, and throws a HireError where it isn't.
  */
 const path = require('node:path');
+const { whatCloses } = require('../hire-terms');
 const { complainWith, promisedLine } = require('../promised-work');
 const { reviewLine } = require('../review-window');
 const { HireError, sentenceOf, SENTENCES } = require('./errors');
@@ -163,7 +164,8 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
       const into = saveWayIn(folder, { keyFile, hostFile });
       if (isOther) say('The computer is reached in another way than when you asked before.');
       say(`   Get in:  cd '${into.replaceAll('\'', '\'\\\'\'')}' && ${command}`);
-      say(`   The computer shows the key ${fingerprint}, and ssh refuses any other one.${isRelayed ? ' The way goes through Junction41\'s relay, which can\'t read it. Its port changes: ask here again when it doesn\'t answer.' : ''}`);
+      say(`   The computer shows the key ${fingerprint}, and ssh refuses any other one.`);
+      if (isRelayed) say('   The way goes through Junction41\'s relay, which can\'t read it. Use the newest command: an older one stops working when you ask again. A session that is open stays open.');
       say(`   Its two files are in ${into}. ${keyFile.name} is the key to this computer: nobody else should have it.`);
       return result(hire, 'RENTAL_ACCESS', { how: 'ssh', command, host, port, user, fingerprint, folder: into, files: [keyFile.name, hostFile.name], relay: isRelayed, changed: isOther, wrote: true });
     },
@@ -189,6 +191,8 @@ function createBuyerCommands({ buyer, agentId, say, warnings = null, now = Date.
       }
       say(`✅ Dispute opened on ${hire.jobId}. Junction41 knows that there is one, and can't read why. To show it and the seller single lines, with the proof of who wrote them: j41-dispatcher dispute show ${hire.jobId}`);
       say(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${agentId} ${hire.jobId}`);
+      const closes = whatCloses(null, hire.kind)?.complaint;
+      if (closes) say(`   ${closes}`);
       return result(hire, 'DISPUTED', { status: 'disputed' });
     },
     async withdraw(hire) {

@@ -252,7 +252,7 @@ A purchase with `"kind": "compute"` rents a computer for the time of its listing
 - `amount` is only for a model: how much is paid in advance, without the fee. Without it that is the least that its listing takes. A computer costs what its listing says.
 - Both are `delivered` as soon as they can be used, and have no files. `next` has `access` then, and never `send-back`.
 
-`GET purchases/:id/access` gives the way in. Ask for it whenever you need it, and don't keep it: a computer can be reached in another way after a while, and a key for a model can run out (`expiresAt`, where it does).
+`GET purchases/:id/access` gives the way in. Ask for it whenever you need it, and don't keep it. Use the newest answer: a computer behind Junction41's relay has another port each time, and the command from before stops working then (a session that is open stays open). A computer can also be reached in another way after a while, and a key for a model can run out (`expiresAt`, where it does).
 
 ```json
 {"data": {"how": "ssh", "command": "ssh -F none …", "host": "203.0.113.7", "port": 4022, "user": "renter", "fingerprint": "SHA256:…",

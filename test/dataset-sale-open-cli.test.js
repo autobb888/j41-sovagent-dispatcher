@@ -495,7 +495,7 @@ test('a dispute without the key says so, and one about any other job is as befor
   const other = await bought(t);
   fs.rmSync(path.join(other.world.buyerDir, 'data-purchases'), { recursive: true });
   const asked = await run(other.world, ['dispute', 'buyer-1', other.id, '--reason', 'x'], { stdin: 'y\n' });
-  assert.match(asked.stdout, /a rental's connection ends at once\. Until the seller answers/);
+  assert.match(asked.stdout, /The seller gets your reason, signed\. Until the seller answers/);
   assert.ok(asked.stdout.includes(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw buyer-1 ${other.id}\n`), asked.stdout);
   assert.equal(other.world.j41.disputes.length, 1);
   assert.doesNotMatch(asked.stderr, /noted here/);

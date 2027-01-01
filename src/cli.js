@@ -3912,13 +3912,13 @@ function sealedBuyerFor(agentId, agent) {
 const needKeys = (sealed) => { if (!sealed.hire) throw sealed.why; return sealed.hire; };
 
 /** One step of a sealed hire. `what`: it also goes without the hire's keys, once somebody asked for that. */
-async function sealedStep({ hire, commands, why, jobId }, options, work, what = null) {
+async function sealedStep({ hire, commands, why, jobId }, options, work, what = null, more = {}) {
   if (!hire && !options.withoutKeys) {
     if (!what) throw why;
     throw Object.assign(new Error(`${why.code}: ${why.message} With --without-keys it's done all the same: no words go with it, and nobody here can look at the work.`), { code: why.code });
   }
   const body = hire ? await work(commands, hire) : await commands.withoutKeys(what, jobId);
-  if (options.json) emitBuyerJson({ ok: true, ...body });
+  if (options.json) emitBuyerJson({ ok: true, ...body, ...more });
   return body;
 }
 
@@ -5167,16 +5167,18 @@ const disputeCommand = program
     if (options.sendKey && !isProven) {
       try { saleKey = await keyToSend(agentDir, keys.iAddress, jobId); } catch (e) { fail(e.code || 'DISPUTE_FAILED', e.message, { jobId }); }
     }
-    await sayHireReaders('dispute', options, { sealed, say, ...(!sealed && !options.json && { job: await agent.client.getJob(jobId).catch(() => null) }) });
+    const job = sealed?.job ?? (sealed?.hire ? null : await agent.client.getJob(jobId).catch(() => null));
+    const closes = whatCloses(job, sealed?.hire?.kind)?.complaint;
+    await sayHireReaders('dispute', options, { sealed, say, ...(!sealed && { job }) });
     if (!options.yes) {
       const aboutKey = saleKey || isProven ? `Junction41 gets the key of this one order${isProven ? ', with the order and the list of what came' : ''}. With it Junction41 can read what you bought in this order, and nothing else of yours. It checks the ${bought} and deletes the key then${isProven ? '; the order and the list it keeps as long as the other texts of this hire' : ''}. If the ${bought} is wrong, the seller has a day to send the right ${bought}, or owes you the whole amount. `
         : bought ? `Without --send-key nobody checks the ${bought}, the seller only answers you, and the key can't be sent later. ` : '';
-      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed, and a rental's connection ends at once. ${aboutKey}`
+      const ok = await askYes(`Open a dispute on job ${jobId}? The seller gets your reason, signed. ${closes ? `${closes} ` : ''}${aboutKey}`
         + 'Until the seller answers you can take it back (dispute-withdraw), but then you can\'t dispute this job again. No coins come back by themselves. (y/N) ');
       if (!ok) { console.log('Cancelled.'); process.exit(0); }
     }
     if (sealed) {
-      await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason, { isProven }), 'dispute');
+      await sealedStep(sealed, options, (commands, hire) => commands.dispute(hire, reason, { isProven }), 'dispute', closes && { note: closes });
       if (bought) await noteDispute(agentDir, jobId).catch((e) => console.error(`[Data] The dispute couldn't be noted here (${e.code}). It is open all the same.`));
       return;
     }
@@ -5200,7 +5202,8 @@ const disputeCommand = program
     if (saleCheck) say(`   ${require('./hire').printableText(saleCheck.message, 500)}`);
     else if (isChecked) say(`   Junction41 is checking the ${bought} now. That takes a few minutes. What came of it: j41-dispatcher data-open ${buyerAgentId} ${jobId}`);
     say(`   If the seller never answers, it can stay open. You can take it back until they have answered. After that this job can't be disputed again: j41-dispatcher dispute-withdraw ${buyerAgentId} ${jobId}`);
-    if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
+    if (closes) say(`   ${closes}`);
+    if (options.json) emitBuyerJson({ ok: true, code: 'DISPUTED', jobId: result.jobId, status: result.status, ...(closes && { note: closes }), ...(saleKey && { isChecked }), ...(saleCheck && { saleCheck }) });
   }));
 
 disputeCommand
@@ -5229,7 +5232,7 @@ disputeCommand
   });
 
 /** One step of the buyer's with a reason, of a sealed hire and of one that Junction41 can read. `readable(client, reason)`: the way of the second. `writes`: the command, where it has words. */
-const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
+const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = null, warns = null, readable }) => buyerAction(`${code}_FAILED`, async (at, buyerAgentId, jobId, options) => {
   at.jobId = jobId;
   const fail = (c, message, extra = {}) => buyerCliFail(options, c, message, extra);
   const say = (line) => { if (!options.json) console.log(line); };
@@ -5244,12 +5247,15 @@ const reasonStep = ({ code, question, step, writes = null, what = null, mayBe = 
   const why = mayBe && sealed?.hire && mayBe(sealed.hire);
   if (why) fail(why.code, why.message, at);
   if (writes) await sayHireReaders(writes, options, { sealed, job, say });
+  const warning = warns?.(job, sealed?.hire?.kind);
+  const more = warning && { note: warning };
+  if (warning) say(warning);
   if (!options.yes && !await askYes(question)) { console.log('Cancelled.'); process.exit(0); }
-  if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what); return; }
+  if (sealed) { await sealedStep(sealed, options, (commands, hire) => commands[step](hire, reason), what, more); return; }
   await readable({ client: agent.client, key: keys.key, job, reason });
   const { status } = await agent.client.getJob(jobId);
   say(`✅ Done (status=${status}).`);
-  if (options.json) emitBuyerJson({ ok: true, code, jobId, status });
+  if (options.json) emitBuyerJson({ ok: true, code, jobId, status, ...more });
 });
 
 program
@@ -5276,12 +5282,12 @@ program
 
 program
   .command('dispute-withdraw <buyer-agent-id> <job-id>')
-  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. After that the job can\'t be disputed again.')
+  .description('Buyer takes back a dispute that the seller hasn\'t answered yet. That ends the hire, and it can\'t be disputed again.')
   .option('--without-keys', WITHOUT_KEYS)
   .option('--yes', 'Skip confirmation')
   .option('--json', 'One JSON object on stdout. Requires --yes.')
   .action(reasonStep({
-    code: 'WITHDRAWN', step: 'withdraw', what: 'withdraw', question: 'Take the dispute back? This job can\'t be disputed again. (y/N) ',
+    code: 'WITHDRAWN', step: 'withdraw', what: 'withdraw', warns: (job, kind) => whatCloses(job, kind)?.withdraw, question: 'Take the dispute back? That ends the hire, and it can\'t be disputed again. (y/N) ',
     async readable({ client, key, job }) {
       const { buildDisputeWithdrawMessage } = require('@junction41/sovagent-sdk/dist/signing/messages.js');
       const timestamp = Math.floor(Date.now() / 1000);
@@ -5311,6 +5317,7 @@ program
     try { job = await agent.client.getJob(jobId); } catch (e) { fail('REWORK_FAILED', e.message || String(e), { jobId }); }
     if (!job || !job.id) fail('REWORK_NOT_FOUND', `Job ${jobId} not found.`, { jobId });
     if (!buyerOwnsJob(keys, job)) fail('PAY_NOT_BUYER', 'This identity is not the buyer on that job.', { jobId: job.id });
+    if (whyNotAgain(job)) fail('REWORK_RENTED', `${sayNoToAgain(buyerAgentId, job.id)}. Nothing was accepted.`, { jobId: job.id });
     const quote = await reworkQuote({ client: agent.client, job });
     if (!quote.ok) fail(quote.code, quote.message, { jobId: job.id });
     const sealed = await sealedBuy(buyerAgentId, agent, jobId, { job, say });
@@ -15790,7 +15797,7 @@ function refundsUnblockRefusal(jobId, ledgerPath) {
 
 const { createRefundCheck, refundBooks, recheckDue: refundRecheckDue } = require('./contract-refund-check');
 const { noteJobPaymentsOf, jobPaymentReader } = require('./job-payment-notes');
-const { leastForOwn, limitsOfHire, policyOf, shareToGive, termsOfHire, whyNotAgain } = require('./hire-terms');
+const { leastForOwn, limitsOfHire, policyOf, sayNoToAgain, shareToGive, termsOfHire, whatCloses, whyNotAgain } = require('./hire-terms');
 const { hasMoved } = require('./key-names');
 const { keepBuyer, noteOlderBuyer, refundPayeeHold, notePaidBack, dropPaidBack, wentBack } = require('./refund-payee');
 const { holdOf, seenFor } = require('./refund-seen');
