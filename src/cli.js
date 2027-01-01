@@ -392,6 +392,9 @@ function returnAgentToPool(state, agentInfo) {
 //  - paidExtensionsOf(lease): the job's PAID extensions as lease time, [{ extensionId, ms }],
 //    priced as at hire (the period and its price travel on the lease). It THROWS when the
 //    platform cannot be asked (no agent, no session, no list): the controller then waits.
+//    Also { extensionId, isOpen } for time that was agreed to and that Junction41 still calls approved: paid
+//    before the end it counts, also where that is confirmed later. Once it can't any more it has another status.
+//  - isMoreAgreed(lease): did this dispatcher itself agree to more time here that it never heard was paid?
 //  - onExpiredLeaseKept: a lease that was expired at boot was not adopted then; adopt it now.
 function rentalLeaseHooks(state) {
   return {
@@ -404,12 +407,18 @@ function rentalLeaseHooks(state) {
       const { rentalExtensionGrant } = require('./rental-job');
       const out = [];
       for (const ext of list) {
-        if (!ext || !ext.id || ext.status !== 'paid' || isReworkExtension(ext)) continue;
+        if (!ext || !ext.id || !['paid', 'approved'].includes(ext.status) || isReworkExtension(ext)) continue;
         const grant = rentalExtensionGrant({ amount: ext.amount, periodAmount: lease.rentalPeriodAmount, periodMin: lease.rentalPeriodMin });
+        if (ext.status === 'approved') { if (grant) out.push({ extensionId: ext.id, isOpen: true }); continue; }
         if (grant && !lease.appliedExtensions?.includes(String(ext.id)) && !(await extraTimeMayBegin(state, agentInfo, session.client, lease.jobId, ext))) throw new Error('the payment for more time can\'t be seen yet');
         if (grant) out.push({ extensionId: ext.id, ms: grant.ms });
       }
       return out;
+    },
+    isMoreAgreed: (lease) => {
+      const agentInfo = (state.agents || []).find((a) => a && a.id === lease.boundAgentId);
+      const hire = agentInfo && state.sealedHires?.of(agentInfo)?.sealed.byJob(lease.jobId);
+      return Boolean(hire) && require('./sealed-hires/asks').isTimeAgreed(hire.kept());
     },
     onExpiredLeaseKept: () => readoptLiveRentals(state),
   };
@@ -18240,7 +18249,7 @@ function sealedHiresOf(state) {
       mayExtend: (agentInfo, hire, { amount }) => {
         const cfg = loadConfig();
         if (cfg.extensionAutoApprove === false) return 'no';
-        if (hire.kind === 'computer') return rentals.mayExtend(hire.jobId, amount); // how busy this computer is says nothing of one that runs already
+        if (hire.kind === 'computer') return rentals.mayExtend(hire.jobId, amount, Boolean(hire.kept().computer?.isDone)); // how busy this computer is says nothing of one that runs already
         if (hire.kind === 'model') return modelsOf(state).known(agentInfo.id) ? 'later' : 'yes'; // nor of a model
         const { queueEmpty, slotsOpen, cpuOk, memOk } = roomForMore(state, cfg);
         return queueEmpty && slotsOpen && cpuOk && memOk ? 'yes' : 'later';
@@ -19084,7 +19093,7 @@ async function pollForJobs(state) {
         // WS5 fix round 1 (I6): a rework invoice is never a token or lease grant.
         if (isReworkExtension(ext)) continue;
         if (ext.status !== 'paid' && state.heldHires?.get(jobId)?.part?.id === ext.id) clearHeldHire(state, jobId); // Junction41 took it back
-        if (ext.status === 'unpaid' || ext.status === 'closed') {
+        if (['unpaid', 'closed', 'expired', 'stranded'].includes(ext.status)) { // takes back only what it brought here
           await reverseExtensionGrant(state, jobId, ext.id);
         } else if (activeInfo.isSealed) { continue; } else if (activeInfo.kind !== 'gpu-rental') {
           if (ext.status === 'paid' && isPaidDue(activeInfo, String(ext.id)) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
@@ -19095,7 +19104,7 @@ async function pollForJobs(state) {
       if (activeInfo.kind === 'gpu-rental' && !activeInfo.isSealed) {
         for (const ext of (extensions || []).filter((e) => e && e.status === 'paid' && !isReworkExtension(e))) {
           if (!isRentalExtensionApplied({ state, jobId, extensionId: ext.id }) && !(await extraTimeMayBegin(state, activeInfo.agentInfo, agentSession.client, jobId, ext))) continue;
-          const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount });
+          const r = applyRentalExtension({ state, jobId, extensionId: ext.id, amount: ext.amount, isPaid: true });
           if (r.extended && r.changed) {
             console.log(`[Extension] Rental lease extended by ${r.minutes} min (poll) — job ${jobId.substring(0, 8)}, expires ${new Date(r.expiresAt).toISOString()}`);
             await announceRentalExtension(state, jobId, activeInfo.agentInfo, r);
@@ -20601,7 +20610,7 @@ async function handleWebhookEvent(state, agentId, payload) {
         console.log(`[Webhook] Extension paid — granted ${brings.amount ? `what ${brings.amount} buys` : `${brings} tokens`} to job ${jobId?.substring(0, 8)}`);
       }
       if (paidJob && paidJob.kind === 'gpu-rental' && data?.extensionId) {
-        const r = applyRentalExtension({ state, jobId, extensionId: data.extensionId, amount: data.amount });
+        const r = applyRentalExtension({ state, jobId, extensionId: data.extensionId, amount: data.amount, isPaid: true });
         if (r.extended && r.changed) {
           console.log(`[Webhook] Rental lease extended by ${r.minutes} min — job ${jobId?.substring(0, 8)}, expires ${new Date(r.expiresAt).toISOString()}`);
           await announceRentalExtension(state, jobId, paidJob.agentInfo, r);

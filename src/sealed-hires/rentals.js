@@ -42,6 +42,14 @@ function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), ref
     return (await provider.discover({ interruptible: false })).filter(({ usdPerHour }) => { left -= Number(usdPerHour) || 0; return left >= 0; }).length;
   }
 
+  const leaseOf = (jobId) => rentals.findRentalLease(rentals.resolveComputeController(state), state.active.get(jobId), jobId);
+  /** Is there no computer for this hire any more? Only where that is sure: not before those of the last run were taken up again, and not while their list can't be read. */
+  function isGone(jobId) {
+    const controller = rentals.resolveComputeController(state);
+    if (state.active.has(jobId) || !controller || controller.leaseFileProblem() || controller.bootInputProblem()) return false;
+    return controller.getLeases().every((l) => l.jobId !== jobId || l.state === 'released' || l.state === 'release-pending');
+  }
+
   return {
     /** Why this sovagent could give nobody a computer now, whether one is free or not: a code, or null. */
     trouble(agentInfo) {
@@ -71,14 +79,22 @@ function createRentals({ state, settings, clientOf, agentCfgOf = () => ({}), ref
     access: (jobId) => rentals.accessOf(state, jobId),
     isAccessNew: (jobId) => Boolean(state.active.get(jobId)?.isAccessNew),
     told(jobId) { const active = state.active.get(jobId); if (active) active.isAccessNew = false; },
-    extend: (jobId, { id, amount }) => rentals.isRentalExtensionApplied({ state, jobId, extensionId: id }) || rentals.applyRentalExtension({ state, jobId, extensionId: id, amount }).extended,
-    /** May the buyer have more time for this? It is the lease that says so. No: it buys no whole period, or the computer's time is over. */
-    mayExtend(jobId, amount) {
-      const lease = rentals.findRentalLease(rentals.resolveComputeController(state), state.active.get(jobId), jobId);
+    extend: (jobId, { id, amount }) => rentals.isRentalExtensionApplied({ state, jobId, extensionId: id }) || rentals.applyRentalExtension({ state, jobId, extensionId: id, amount, isPaid: true }).extended,
+    isAdded: (jobId, id) => rentals.isRentalExtensionApplied({ state, jobId, extensionId: id }),
+    /** May the buyer have more time for this? It is the lease that says so. No: it buys no whole period, or the computer's time is over. `hadOne`: this hire had its computer already. */
+    mayExtend(jobId, amount, hadOne = false) {
+      const lease = leaseOf(jobId);
+      if (!lease && hadOne && isGone(jobId)) return 'no';
       if (!lease || lease.state === 'pending') return 'later'; // it is being started
       return rentals.decideRentalExtension({ lease, amount }).approve ? 'yes' : 'no';
     },
-    stop: (jobId) => rentals.stopRentalJob(state, jobId),
+    isGone,
+    /** When the computer's time ends, or ended. Null where its lease isn't known any more. */
+    endsAt(jobId) {
+      const its = state.active.has(jobId) ? [leaseOf(jobId)] : (rentals.resolveComputeController(state)?.getLeases() ?? []).filter((l) => l.jobId === jobId);
+      return Math.max(0, ...its.map((l) => Number(l?.expiresAt) || 0)) || null;
+    },
+    stop: (jobId) => rentals.stopRentalJob(state, jobId, { isAsked: true }),
   };
 }
 

@@ -346,18 +346,19 @@ function decideRentalExtension({ lease, amount, now = Date.now() } = {}) {
  * Idempotent by extensionId (see compute-supply.extendLease) — the webhook and the poll
  * fallback both deliver the same paid extension, deliberately, so that a missed webhook
  * cannot cost the buyer a box they paid to keep.
+ * `isPaid`: Junction41 says that this payment came in time, so it counts also once the time is over, as long as the box is here.
  */
-function applyRentalExtension({ state, jobId, extensionId, amount, now = Date.now() } = {}) {
+function applyRentalExtension({ state, jobId, extensionId, amount, now = Date.now(), isPaid = false } = {}) {
   const ctrl = resolveComputeController(state);
   if (!ctrl || typeof ctrl.extendLease !== 'function') {
     return { extended: false, reason: 'no compute controller' };
   }
   const active = state && state.active && state.active.get(jobId);
   const lease = findRentalLease(ctrl, active, jobId);
-  const decision = decideRentalExtension({ lease, amount, now });
+  const decision = decideRentalExtension({ lease, amount, now: isPaid ? 0 : now });
   if (!decision.approve) return { extended: false, reason: decision.reason };
   const before = Number(lease.expiresAt);
-  const next = ctrl.extendLease(lease.id, decision.grant.ms, extensionId, now);
+  const next = ctrl.extendLease(lease.id, decision.grant.ms, extensionId, now, { allowExpired: isPaid });
   if (!next) return { extended: false, reason: 'the lease could not be extended (gone or expired)' };
   // `changed` separates a real grant from the idempotent re-delivery of one already applied,
   // so the poll fallback can re-check every sweep without re-announcing the same hour.
@@ -1272,7 +1273,8 @@ function shouldTeardownRental({ state, jobId, active, job, now = Date.now() }) {
   return rentalLeaseGoneOrExpired(lease, now);
 }
 
-async function stopRentalJob(state, jobId, { skipReturnAgent = false } = {}) {
+/** `isAsked`: its sealed hire asks for it itself. Any other end that hire has to hear of: it may be one before the time was over. */
+async function stopRentalJob(state, jobId, { skipReturnAgent = false, isAsked = false } = {}) {
   const active = state && state.active && state.active.get(jobId);
   if (!active || active.kind !== 'gpu-rental') return false;
   if (active._stopping) return false;
@@ -1306,6 +1308,7 @@ async function stopRentalJob(state, jobId, { skipReturnAgent = false } = {}) {
   if (state._pendingWorkspace && typeof state._pendingWorkspace.delete === 'function') state._pendingWorkspace.delete(jobId);
   if (state.pendingPayment && typeof state.pendingPayment.delete === 'function') state.pendingPayment.delete(jobId);
   state.emitEvent?.('job.stopped', { jobId, agentId: active.agentId, kind: 'gpu-rental' });
+  if (active.isSealed && !isAsked) state.sealedHires?.of(active.agentInfo)?.seller.heard(jobId);
   return true;
 }
 

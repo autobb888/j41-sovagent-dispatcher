@@ -144,9 +144,9 @@ async function createWayScene(t, { kind, type, listing, id, parts, orderOf, serv
   s.look = async ({ job }) => { await s.program.service.heard(s.program.sovagent, 'job.updated', job.id, { sealed: true }); await s.program.poll(); };
   let n = 0;
   /** The buyer asks for more, the seller's program says yes, and it is paid. */
-  s.more = async ({ mine, job }, amount, { isPaid = true } = {}) => {
+  s.more = async ({ mine, job }, amount, { isPaid = true, hasRead = true } = {}) => {
     n += 1;
-    await mine.receive(reader()); // what the seller wrote until now
+    if (hasRead) await mine.receive(reader()); // what the seller wrote until now
     const { isDone, why } = await buyerSteps.take(mine, `more-${n}`, { what: 'extension', amount, currency: 'VRSCTEST', tokens: null, words: { kind: 'extension_reason', text: 'It isn\'t done yet.', about: { amount, currency: 'VRSCTEST', tokens: null } } });
     assert.ok(isDone, why);
     const row = job.extensions.at(-1);

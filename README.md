@@ -1955,6 +1955,13 @@ your dispatcher answers it, and the lease expiry moves out. The rules:
 - **Time is added, not reset** — an extension is appended to the time already held.
 - **A dead box cannot be extended.** Once the lease has expired or been released, the
   extension is refused rather than taking money for a box that is being torn down.
+- **More time that was paid for before the end counts, also where it is confirmed after it.** When you said yes near the end,
+  the computer stays until Junction41 says whether the payment came in time: some minutes where there is none, and where there
+  is one until it counts or can't any more. Then the time is added to the old end, or the computer is taken back. While Junction41
+  doesn't answer the computer stays too. What was paid and never counted stands in `refunds list`, like other money that you owe back.
+- **A computer that is gone before its time** (its machine stopped, or your program doesn't find it any more after a new start)
+  is told to both of you once, and no other one is started by itself. So is more time that was paid for and could be given on no
+  computer any more. The buyer can open a dispute while the hire is open, and there you can give money back.
 - **When the time is over the hire ends by itself.** A buyer who says `complete` before that ends it at once, with the
   time that is left. Their dispatcher tells them so before it asks.
 - Rental extensions are decided on the **lease**, not on host CPU/RAM. The capacity gate

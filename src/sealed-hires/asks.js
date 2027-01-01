@@ -28,6 +28,9 @@ function readLine(signed) {
   try { return readMoreV1(signed.text); } catch { return {}; }
 }
 
+/** Did this side agree to more time that it hasn't heard was paid? By the hire's own file, so also while Junction41 doesn't answer. */
+const isTimeAgreed = ({ asks }) => Object.values(asks ?? {}).some(({ what, said, isSettled }) => what === 'extension' && said === 'yes' && !isSettled);
+
 /** @param {{client: () => object, sign: (text: string) => Promise<string>, checkSigned: (o: object) => Promise<boolean|null>, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no'}} o */
 function createAsks({ client, sign, checkSigned, mayExtend, now }) {
   async function rowsOf(hire) {
@@ -121,8 +124,8 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
         }
         if (row.status !== 'pending') continue;
         if (code) { waits.push({ ...about, code }); continue; }
-        if (ask.unseen > 0 && ask.said !== 'yes') { waits.push({ ...about, code: 'HIRE_ASK_UNSEEN' }); continue; }
         const may = ask.said === 'yes' ? 'yes' : mayExtend(hire, about);
+        if (ask.unseen > 0 && ask.said !== 'yes' && may !== 'no') { waits.push({ ...about, code: 'HIRE_ASK_UNSEEN' }); continue; } // a no is right whatever they have read
         if (may === 'later') { isLater = true; waits.push({ ...about, code: 'HIRE_ASK_BUSY' }); continue; }
         try { await answer(hire, row, ask, may === 'yes'); } catch (e) {
           if (e instanceof HireError ? e.laterMs !== undefined : fateOf(e) === 'later') isLater = true;
@@ -204,4 +207,4 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
   };
 }
 
-module.exports = { createAsks };
+module.exports = { createAsks, isTimeAgreed };
