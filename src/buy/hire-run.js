@@ -557,7 +557,7 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       fail(code, message, more);
     }
     if (e.code === 'REQUEST_ID_USED') otherOrder(at);
-    if (['OFFER_CHANGED', 'ORDER_FACTS_WRONG'].includes(e.code)) fail(e.code, e.message, { ...at, ...e.more });
+    if (e.code === 'OFFER_CHANGED') fail(e.code, e.message, { ...at, ...e.more });
     // hire.js throws `CODE: message` for its own refusals; keep the code rather than flattening
     // every failure to HIRE_FAILED.
     if (e.name === 'HireError' || e.name === 'SealedHireError') {

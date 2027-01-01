@@ -57,7 +57,6 @@ Where the seller's program reads it, an order names the listing by the hash of i
 |---|---|
 | `OFFER_CHANGED` | the listing has changed since this run read it. Nothing was ordered. `changes` has each field: `[{ what, before, now }]`, with `null` where nothing stood. The same command again orders it as it is then. Without `--yes` a person sees the changes and is asked again |
 | `BAD_TERMS`, `TERMS_NOT_NAMED` | `--terms` isn't a fingerprint, or an order for this seller can't name its terms. Nothing was ordered |
-| `ORDER_FACTS_WRONG` | what Junction41 says about the listing doesn't fit together. Nothing was signed or ordered: tell support if it stays |
 
 `hire` says what holds before it asks: first what other buyers of this seller had to go through, if there is something, then the terms, with "No money back, even if nothing is delivered." at the top where the seller wrote that. With `--json` it is `terms`:
 
