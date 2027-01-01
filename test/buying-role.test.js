@@ -102,10 +102,10 @@ test('its key builds nothing that leaves the rest at the key\'s own address, or 
 });
 
 test('too little to pay with is said with the address where it lies, and in words that every caller knows', async () => {
-  for (const coins of [[[g.GOLDEN_ADDRESS, '88', 5]], [[ID, '77', 1]]]) {
+  for (const [coins, what] of [[[[g.GOLDEN_ADDRESS, '88', 5]], ' Nothing was sent.'], [[[ID, '77', 1]], '']]) {
     const { pay, sent } = world('shop', { role: 'buyer' }, { coins });
     await assert.rejects(pay(2), (e) => {
-      assert.equal(e.message, `Insufficient funds: too little lies at ${ID}, where it pays from. What was sent to this name a moment ago counts once a block has it.`);
+      assert.equal(e.message, `Insufficient funds: too little lies at ${ID}, where it pays from. What was sent to this name a moment ago counts once a block has it.${what}`);
       return isFundingFailure(e) && reasonOf({ message: e.message }) === 'not_enough_money';
     });
     assert.deepEqual(sent, []);
