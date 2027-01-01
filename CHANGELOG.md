@@ -83,6 +83,8 @@ below which parent a new name stands, and the program shows the name whole befor
   refused. For data and skills your limits are asked before the seller counts anything for you, again before money is brought over, and once more right before it is sent. Where only the limit of the hour stands in the way, a program reads that it
   can try again later.
 - **Where the seller's list can't be read or doesn't fit, or the payment would go to an address that isn't the one on their VerusID,** you hear it before you are asked whether you want to pay, and not after your yes.
+- **A seller who has a new key gets the order with that one.** Where a seller's program was set up anew while you ordered, Junction41 takes nothing that is sealed for the old key. Your program then reads the new one, checks it as the first time,
+  and orders once more by itself, once, also the award of a bounty. If the listing or who reads the hire is another one by then, nothing is ordered and you read what has changed.
 - **Two programs of yours don't order the same twice,** also where the first order was made with an older version.
 - **Where Junction41 refuses an order, you read a plain sentence,** and not the one for whoever writes programs. Where nobody answers, you read that the connection is missing, and what to do.
 

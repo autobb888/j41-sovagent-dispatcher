@@ -23,9 +23,24 @@ const { computerOrder } = require('./way-in');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
+/** A seller's program that changes its key twice in a row is just being set up. */
+const KEY_AGAIN_MS = 60_000;
 /** What no SovGuard of Junction41's looks into, by the kind of the hire. */
 const NEVER_READ = { computer: 'a rented computer', model: 'the calls of a model', data: 'data' };
 const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
+
+/** Junction41 doesn't have this order, because it is sealed for a key that the seller's program doesn't have any more. */
+const isForOldKey = (e) => e.code === 'HIRE_ORDER_NOT_TAKEN' && e.why === 'SELLER_KEY_CHANGED';
+const isTooOld = (e) => e.code === 'HIRE_ORDER_NOT_TAKEN' && e.why === 'INVALID_TIMESTAMP';
+/** What somebody agrees to beside the amount: the listing, and the SovGuards that read along, of which `theirs` stands in no order and may be unknown. */
+const agreedOf = ({ listing, sovguard: { toBuyer, toSeller, theirs } }) => ({ termsHash: listing.termsHash, toBuyer, toSeller, theirs });
+/** Throws where `is` isn't what was agreed to as `was`. */
+function checkAgreed(was, is) {
+  if (was.termsHash !== is.termsHash) throw new HireError('OFFER_CHANGED');
+  if (was.toBuyer !== is.toBuyer || was.toSeller !== is.toSeller || (was.theirs ?? is.theirs) !== is.theirs) {
+    throw new HireError('OFFER_CHANGED', { sentence: 'Who reads this hire has changed since it was read: the seller has another SovGuard now. Nothing was ordered. To order it as it is now, do the same again' });
+  }
+}
 
 /**
  * Is this what the buyer signed? Who, how much, the address, the terms. `isToPay`: money follows, so the amount and the fee have to be
@@ -111,7 +126,7 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
       } });
       let signature;
       try { signature = await sign(hire.line); } catch (e) { await sealed.drop(hire.ref); throw e; } // nobody has heard of it, and it can't be sent
-      await hire.keep({ signature, keysSince: says.keysSince, request: { id, wish } });
+      await hire.keep({ signature, keysSince: says.keysSince, theirs: says.guard, request: { id, wish } });
       requests.write(id, { ref: hire.ref });
       return hire;
     });
@@ -165,26 +180,34 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
    * What an order would be, before anybody agrees to it. { isSealed: false } when this seller takes no sealed hires; else also `sovguard`,
    * `listing`, its text on the chain with the hash that is signed, and `order()`, which orders on those terms and gives { hire, job, requestId }. The same `requestId` again is the same order. `service` is the listing's
    * name on the chain, or the `id` of an offer; `deadline` in seconds or null. `kind`: what is ordered (kinds.js), or `sale`, in place of `text`: data or a skill (wishOf). `isForHelper`: it is for one of the hires that this dispatcher works on (src/helpers).
+   * `isLast`: it is made once more already (onceMore).
    */
-  async function plan({ requestId = randomUUID(), isForHelper = false, kind = 'work', ...o }) {
+  async function plan({ requestId = randomUUID(), isForHelper = false, kind = 'work', isLast = false, ...o }) {
     if (!requests.isId(requestId)) throw new HireError('HIRE_VALUE', { field: 'request-id' });
     let wish;
     try { wish = wishOf({ deadline: null, kind, ...o }); } catch { throw new HireError('HIRE_VALUE', { field: 'amount' }); }
+    /**
+     * `send` gives the order to Junction41. Where that says that it never got there and can't be taken any more (`isOver`), it is made once more from what the seller says now, looked
+     * at like the first time, and only if that is what was agreed to, `was`.
+     */
+    async function onceMore(send_, isOver, was) {
+      try { return await send_(); } catch (e) {
+        if (isLast && isForOldKey(e)) throw new HireError('SELLER_KEY_CHANGED', { laterMs: KEY_AGAIN_MS });
+        if (isLast || !isOver(e)) throw e;
+      }
+      const anew = await plan({ requestId, isForHelper, kind, ...o, isLast: true });
+      if (!anew.isSealed) throw new HireError('NOT_SEALED');
+      if (anew.listing) checkAgreed(was, agreedOf(anew)); // without one another program was faster
+      return anew.order();
+    }
     const isReadable = Boolean(noted(requestId)?.order); // begun with this number, and `orderedBefore` goes on with it: but not for a seller who takes sealed ones by now
     const before = isReadable ? null : madeBefore(requestId, wish);
     if (before) {
-      const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = before.facts();
+      const { termsHash, sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = before.facts();
       if (!before.jobId) refuseOurs(toSeller, isForHelper);
       return {
         isSealed: true, isAgain: true, jobId: before.jobId ?? null, requestId, sovguard: { toBuyer, toSeller, mine: before.guard?.kind ?? null },
-        async order() {
-          try { return { ...await send(before, requestId), isAgain: true }; } catch (e) {
-            if (e.code !== 'HIRE_ORDER_NOT_TAKEN' || e.why !== 'INVALID_TIMESTAMP') throw e;
-            const anew = await plan({ requestId, isForHelper, kind, ...o }); // it never got there, and is too old by now
-            if (anew.listing && anew.listing.termsHash !== before.facts().termsHash) throw new HireError('OFFER_CHANGED');
-            return anew.order();
-          }
-        },
+        order: () => onceMore(async () => ({ ...await send(before, requestId), isAgain: true }), (e) => isTooOld(e) || isForOldKey(e), { termsHash, toBuyer, toSeller, theirs: before.kept().theirs }),
       };
     }
     const { sale } = o;
@@ -209,14 +232,14 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (!listing.payTo.length) throw new HireError('PAY_NOBODY');
     if (!paysPrice(its, listing, wish)) throw new HireError(its === 'computer' ? 'SELLER_PRICE_TIME' : 'SELLER_PRICE'); // a dataset's stands in the seller's catalog
     const makeIt = () => make(requestId, wish, says, { listing, guard, entered: entered?.kind ?? null, sale });
-    return {
+    const is = {
       isSealed: true, isAgain: false, listing: { form: listing.form, termsHash: listing.termsHash, value: listing.value }, requestId, isSovguardOther: says.isSovguardOther,
       sovguard: { toBuyer: guard.kind === 'j41' ? 'j41' : null, toSeller: says.sovguard, mine: guard.kind, theirs: says.guard },
       isListedOnly,
       isFirstByAccount: guard.kind === 'j41' && !entered && !sealed.list().some((h) => h.role === 'buyer'),
       make: makeIt, // signed and kept, and nobody has heard of it: an award sends all of them at once
-      order: async () => send(await makeIt(), requestId),
     };
+    return { ...is, order: () => onceMore(async () => send(await makeIt(), requestId), isForOldKey, agreedOf(is)) };
   }
 
   /**
@@ -287,4 +310,4 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
   return { plan, payable, find, look, view, madeAs, again, sellerOf, forget, number };
 }
 
-module.exports = { createOrders, checkShown, coinsOf };
+module.exports = { agreedOf, checkAgreed, createOrders, checkShown, coinsOf };

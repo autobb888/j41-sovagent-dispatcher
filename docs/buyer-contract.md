@@ -55,7 +55,7 @@ Where the seller's program reads it, an order names the listing by the hash of i
 
 | Code | When |
 |---|---|
-| `OFFER_CHANGED` | the listing has changed since this run read it. Nothing was ordered. `changes` has each field: `[{ what, before, now }]`, with `null` where nothing stood. The same command again orders it as it is then. Without `--yes` a person sees the changes and is asked again |
+| `OFFER_CHANGED` | the listing has changed since this run read it, or who reads the hire. Nothing was ordered. For the listing `changes` has each field: `[{ what, before, now }]`, with `null` where nothing stood. The same command again orders it as it is then. Without `--yes` a person sees the changes and is asked again |
 | `BAD_TERMS`, `TERMS_NOT_NAMED` | `--terms` isn't a fingerprint, or an order for this seller can't name its terms. Nothing was ordered |
 | `ORDER_FACTS_WRONG` | what Junction41 says about the listing doesn't fit together. Nothing was signed or ordered: tell support if it stays |
 
@@ -123,7 +123,7 @@ It asks for the price, orders at that price, and waits until the data is stored.
 | `NOT_SEALED`, `SELLER_PROGRAM_TOO_OLD` | the seller takes no sealed orders, or their program none for data yet; nothing was ordered |
 | `HIRE_KIND_NOT_YET` | Junction41 takes no sealed orders for data yet; nothing was ordered, and none is made that it can read |
 | `SALE_NOT_LISTED`, `SALE_NOT_SOLD_SO`, `SALE_FREE`, `SALE_TOO_LARGE` | it isn't sold now, not in this way, costs nothing, or is more than one hire holds |
-| `SELLER_KEY_CHANGED` | the seller has a new key since you asked; run the same command again |
+| `SELLER_KEY_CHANGED` | the seller has a new key since you asked, and it couldn't be ordered with that one either; run the same command again |
 | `DATASET_OLD_FORM` | the `default` dataset of before can't be ordered any more; name one with `--dataset` |
 | `ORDERED_ELSEWHERE` | it was ordered with a key that this computer doesn't have: on a phone, on another computer, or, for an order from before, with a `seal-seed.json` that is gone |
 | `ORDER_UNKNOWN` | Junction41 doesn't know the order any more; the message names its file |
@@ -447,6 +447,7 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 | `SOVGUARD_OTHER_SIDE` | the seller has Junction41's, and you set `other_side = "not-junction41"`. Nothing was ordered |
 | `SELLER_UNREAD`, `SELLER_UNSURE` | the chain or Junction41 doesn't say whether this seller takes sealed hires, or they don't agree. Nothing was ordered; try again |
 | `SELLER_KEY_HIDDEN`, `SELLER_KEY_WRONG`, `SELLER_KEY_OLD` | the seller takes them, and there is no key of theirs that checks. Nothing was ordered |
+| `SELLER_KEY_CHANGED` | the seller's key changed while it was ordered. It was ordered once more with the new one, and that one had changed too. Nothing was ordered. `retryable: true`: try again in a minute |
 | `CLOCK_WRONG` | the time of this computer and that of the seller's key are too far apart. Set the clock right, then hire again. Nothing was ordered |
 | `NOT_SEALED` | the seller takes no sealed hires yet, or there are none on this network, and there is no other kind of hire. Nothing was ordered |
 | `SOVGUARD_NOT_HERE` | `--sovguard` does nothing any more, for no kind. Whose SovGuard checks what comes in is said with `j41-dispatcher sovguard … --buying`, and into data none can look. Nothing was ordered |

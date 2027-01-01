@@ -87,6 +87,7 @@ const SENTENCES = {
   REQUEST_ID_USED: 'This --request-id was used for another order. Nothing was ordered. Take a new one for a new order',
   REQUESTS_DAMAGED: 'What was ordered with this --request-id can\'t be read, so nothing was ordered. Look at your hires first: j41-dispatcher sealed list',
   OFFER_CHANGED: 'This listing has changed since it was read, so nothing was ordered. To order it as it is now, do the same again',
+  SELLER_KEY_CHANGED: 'The seller\'s key changed while this was ordered, and it couldn\'t be ordered with the new one either. Nothing was ordered, and nothing is paid. Try again in a minute',
   HIRE_ORDER_NOT_TAKEN: 'Junction41 didn\'t take the order, so there is no hire, and nothing is paid',
   HIRE_ORDER_WAITS: 'Junction41 hasn\'t said yet that it has the order. It is kept here, and nothing is paid. Do the same again with the same --request-id: that makes no second hire',
   ACCEPT_PENDING: 'The seller hasn\'t taken this hire yet, so nothing is paid. Pay later with: j41-dispatcher pay',

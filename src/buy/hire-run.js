@@ -373,15 +373,15 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
     };
     try { await order(); } catch (e) {
       if (e.code !== 'OFFER_CHANGED' || !named) throw e;
-      // It was changed while it was read here: what is different is shown, and it is asked again, once.
+      // It was changed while it was read here: what is different is shown, and it is asked again, once. Where the listing is the same, `e` says what it was: who reads the hire.
       const before = named;
       const anew = await planSealed(sealedPlan.requestId); // it is held against the price of the chain by itself
       if (!anew.isSealed) throw e;
       sealedPlan = anew;
       named = anew.listing ?? null;
       const changes = changesOf(before.value, named?.value);
-      if (options.yes || options.terms !== undefined) throw offerChanged(changes);
-      say('  The listing has changed just now, and nothing was ordered. What is different:');
+      if (options.yes || options.terms !== undefined) throw changes.length ? offerChanged(changes) : e;
+      say(changes.length ? '  The listing has changed just now, and nothing was ordered. What is different:' : `  ${e.message.replace(/ To order it .*$/, '')} As it is now:`);
       for (const line of changeLines(changes)) say(`    ${line}`);
       await sayTerms();
       for (const line of sealedBuyer.commands.orderLines(sealedPlan, { kind: serviceType, runBy })) say(line);
