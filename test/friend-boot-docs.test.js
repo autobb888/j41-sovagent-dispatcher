@@ -22,11 +22,10 @@ test('README Cat-1 section: compute.outbound-ssh-v1, loopback jail, never 0.0.0.
   assert.match(README, /compute\.outbound-ssh-v1/);
   assert.match(README, /127\.0\.0\.1:\$ssh_tunnel_port|127\.0\.0\.1:\$\{?ssh_tunnel_port\}?/);
   assert.match(README, /never `?0\.0\.0\.0`?/);
-  assert.match(README, /renter@sovcompute\.junction41\.io/);
+  assert.match(README, /the buyer comes in there with the command that `rental-access` gives them/);
   assert.match(README, /not (the )?HTTP webhook/i);
   assert.match(README, /rental-setup <agent-id>|rental-setup <id>/);
-  assert.match(README, /RENTAL_SECRETS_KEY/);
-  assert.match(README, /not a dispatcher/i);
+  assert.doesNotMatch(README, /RENTAL_SECRETS_KEY/); // nothing of a rental is kept at Junction41 any more that it would be for
   assert.match(README, /LAN `ssh_hostname` is allowed at `rental-setup`/);
   assert.doesNotMatch(README, /LAN `ssh_hostname` still fails `rental-setup`/);
   assert.doesNotMatch(README, /Point a (Cloudflare )?named TCP tunnel/i);
