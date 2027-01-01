@@ -3785,9 +3785,12 @@ function sealedReadLines(agentId, services = []) {
   const said = saidOfSovguard(agentId);
   if (!said) return [];
   const kind = kindSold(agentId);
-  if (kind === 'data' || kind === 'skill') return [`  Hired sealed: ${require('./who-can-read').whoReads({ kind, isSealed: true, side: 'seller' })}.`];
   const { SHOWN_IN_DISPUTE } = require('./sealed-hires/show');
   const { whoReads } = require('./who-can-read');
+  if (kind !== 'agent') { // Junction41's reads nothing in such a hire, whoever has it on
+    const isSale = kind === 'data' || kind === 'skill';
+    return [`  Hired sealed: ${whoReads({ kind, isSealed: true, sovguard: { mine: said }, side: 'seller' })}.`, ...(isSale ? [] : [`  ${SHOWN_IN_DISPUTE}`])];
+  }
   const isListed = services.some(require('./access-contract-terms').sovguardOn);
   const isOther = services.length > 0 && said !== 'own' && isListed !== (said === 'j41');
   return [
@@ -3889,7 +3892,7 @@ async function sealedBuy(buyerAgentId, agent, jobId, { job = null, say, partsOf 
   }
   if (!hire && !why && !job?.sealed) return null;
   const line = hire?.facts(); // who reads it is known from what was signed, so only where the keys are
-  const sovguard = line ? { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine: made.buyer.sovguard.kindFor({ role: 'buyer', line, guard: hire.guard }) } : null;
+  const sovguard = line ? made.buyer.sovguard.readsIn({ role: 'buyer', line, guard: hire.guard, kind: hire.kind }) : null;
   inEveryBuyerJson({ sealed: true, sovguard });
   const bought = hire ? require('./sealed-hires/kinds').soldAs(hire) : undefined; // 'data', 'skill', or work
   return { ...made, hire, job, why, jobId, sovguard, bought };
@@ -23535,8 +23538,7 @@ function sealedForCommand(agentId, agent = null) {
       const hire = parts.sealed.byJob(job.id);
       const line = hire?.facts();
       if (!line) return ofJob(job);
-      const mine = parts.sovguard.kindFor({ role: 'seller', line, guard: hire.guard });
-      return { kind: require('./sealed-hires/kinds').soldAs(hire), isSealed: true, sovguard: { toBuyer: line.sovguardToBuyer, toSeller: line.sovguardToSeller, mine }, runBy: job.runBy };
+      return { kind: require('./sealed-hires/kinds').soldAs(hire), isSealed: true, sovguard: parts.sovguard.readsIn({ role: 'seller', line, guard: hire.guard, kind: hire.kind }), runBy: job.runBy };
     },
     /** Something to the buyer, beside the worker's own messages. */
     async say(jobId, id, text) {
@@ -23595,7 +23597,7 @@ program
 
 program
   .command('sovguard [choice]')
-  .description('Who checks what comes in, where work is hired: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: for what buyers send you your listing\'s yes (--service-sovguard) counts; its no, or no listing, is off. Not for data, computers and models: there the listing decides. For what sellers send you the word of your account counts: j41-dispatcher account sovguard <account>')
+  .description('Who checks what comes in: off | junction41 | <address of your own> | unset. Without one it shows what applies, and why. Nothing entered: for what buyers send you your listing\'s yes (--service-sovguard) counts; its no, or no listing, is off. Junction41\'s only reads where work is hired. One of your own also gets the messages about data, skills, computers and models. For what sellers send you the word of your account counts: j41-dispatcher account sovguard <account>')
   .option('--agent <id>', 'Only for this sovagent')
   .option('--buying', 'For what sellers send you. Without it: for what buyers send you')
   .option('--key <public key>', 'The public key of your own SovGuard: ./sovguard key shows it')

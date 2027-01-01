@@ -153,7 +153,7 @@ function createSovguardCommand({ network, agentIds, partsOf, out }) {
       out(JSON.stringify({ ok: true, code: 'SOVGUARD', isOursThere, onDown: settings.onDown, otherKinds: settings.otherKinds, otherSide: settings.otherSide, agents: shown }, null, 2));
       return;
     }
-    out('Who checks what comes in, where work is hired (data, computers, models and access contracts have settings of their own):\n');
+    out('Who checks what comes in. Junction41\'s only reads where work is hired; one of your own also gets the messages about data, skills, computers and models. An access contract says it itself.\n');
     agents.forEach(sayAgent);
     if (!agents.length) out('  No sovagent is registered here yet.');
     out(`\n  When it doesn't answer: ${{ hold: 'all waits (hold)', local: 'this computer looks, and that is said (local)', pass: 'it goes on, and is called not checked (pass)' }[settings.onDown]}`);

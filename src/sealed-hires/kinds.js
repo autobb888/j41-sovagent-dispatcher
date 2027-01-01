@@ -17,6 +17,8 @@ const ASK_AGAIN_MS = 60_000;
 
 /** What is hired from this entry of a seller's: 'work', 'computer', 'model' or 'data', which a skill is too. */
 const kindOf = (entry) => orderKindOf(serviceTypeOf(entry, null));
+/** The same of a job, as Junction41 shows it: for who reads it where no order was opened yet. */
+const kindOfJob = (job) => orderKindOf(job?.serviceType);
 const isOn = (entry) => (entry.status ?? 'active') === 'active';
 /** Is this one on, and of one of these kinds? */
 const isHiredSealed = (takes = TAKEN) => (entry) => isOn(entry) && takes.includes(kindOf(entry));
@@ -44,4 +46,4 @@ function createKindsThere({ now = Date.now } = {}) {
   };
 }
 
-module.exports = { TAKEN, TYPES, createKindsThere, isHiredSealed, kindOf, soldAs };
+module.exports = { TAKEN, TYPES, createKindsThere, isHiredSealed, kindOf, kindOfJob, soldAs };

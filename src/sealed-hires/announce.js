@@ -63,6 +63,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
   let told = null;
   let failed = null; // the code of the last try, where it didn't get to its end
   let isListed = null; // does the listing ask for Junction41's? Null: not read yet
+  let hasWork = false; // is work listed, where alone that is read?
   const tell = (what, line) => { if (told !== what) { told = what; log(`[Sealed hire] ${me.id} ${line.replaceAll('<sovagent>', me.id)}`); } };
   const seconds = () => Math.floor(now() / 1000);
   const { said } = saidBefore;
@@ -110,6 +111,7 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     if (trouble) return no(trouble.code);
     if (!await published.sells()) return no('NOTHING_FOR_SALE');
     isListed = await published.sovguard() === 'j41';
+    hasWork = await published.sellsWork();
     let mine = null;
     try { mine = choice({ last: said(), isListed }); } catch (e) {
       if (!(e instanceof HireError)) throw e;
@@ -193,8 +195,8 @@ function createAnnouncer({ me, store, client, signer, published, canKeep, choice
     sovguard: () => (said() === 'j41' ? 'j41' : null),
     /** Whose it says: 'off', 'own', 'j41', or null before the first. */
     said,
-    /** Does the listing say something else about SovGuard than the key? The key counts. False while the listing wasn't read, and for one's own: no listing says that. */
-    isListingOther: () => state.isAnnounced && isListed !== null && said() !== 'own' && isListed !== (said() === 'j41'),
+    /** Does the listing say something else about SovGuard than the key? The key counts. False while the listing wasn't read, where no work is listed, and for one's own: no listing says that. */
+    isListingOther: () => state.isAnnounced && isListed !== null && hasWork && said() !== 'own' && isListed !== (said() === 'j41'),
     /** Whose SovGuard this sovagent has now. Throws where it can't take a hire for that reason. */
     choice: () => choice({ last: said(), isListed: isListed ?? said() === 'j41' }),
     /** What is entered isn't what the key says, or not any more what kept this sovagent from taking hires. */

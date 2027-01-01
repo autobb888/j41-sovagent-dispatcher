@@ -168,14 +168,13 @@ function createReading({ me, orders, asks, steps, checkSigned, sovguard, log }) 
   async function state(hire, job) {
     const stopped = await orCode(() => catchUp(hire, job).then((code) => ({ code })));
     const { isLostThere, troubles, held, waits, missing } = await hire.status();
-    const { sovguardToBuyer: toBuyer, sovguardToSeller: toSeller } = hire.facts();
     const isAnswered = hire.isAccepted;
     const has = isAnswered && partsOf(job).delivery ? await orCode(() => delivery(hire, job)) : null;
     const isDelivered = job.status === 'delivered';
     const until = reviewUntil(job);
     const open = isAnswered && (job.status === 'disputed' || job.status === 'rework') ? await orCode(() => dispute(hire)) : null;
     return {
-      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(hire.kind !== 'work' && { kind: soldAs(hire) }), ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: { toBuyer, toSeller, mine: sovguard.kindFor({ role: 'buyer', line: hire.facts(), guard: hire.guard }) }, ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
+      jobId: hire.jobId, ref: hire.ref, status: job.status, ...(hire.kind !== 'work' && { kind: soldAs(hire) }), ...(until && { reviewUntil: until }), ...(job.status === 'rework' && open?.until !== undefined && { disputeFrom: open.until }), sealed: true, sovguard: sovguard.readsIn({ role: 'buyer', line: hire.facts(), guard: hire.guard, kind: hire.kind }), ...(job.runBy && { runBy: job.runBy }), accepted: isAnswered,
       delivery: has ? { hash: has.hash ?? null, no: has.no ?? null, files: has.files?.length ?? 0, code: has.code ?? null, sentence: has.sentence ?? (has.code ? heldSentence(has.code, has.why) : null), ...(has.code && laterOf(has)) } : isDelivered ? await orCode(() => delivery(hire, job)) : null,
       dispute: !isAnswered ? null
         : open ? open

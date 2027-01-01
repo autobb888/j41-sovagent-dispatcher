@@ -49,6 +49,7 @@ const { ownChain } = require('./seller-address');
 const { readOrder: readAnyOrder } = require('./signed-order');
 const { hashes } = require('./sovdata-hashes');
 const { readBefore, whyOtherTerms } = require('./terms-shown');
+const { readersLine } = require('./who-can-read');
 
 /** How long it asks a seller who is counting or busy, and how long it waits where Junction41 doesn't say. */
 const PRICE_WAIT_MS = 10 * 60_000;
@@ -196,10 +197,14 @@ async function askPrice(o) {
   return { record, bought: terms, sale: { terms, record: sale.record }, price: { price: terms.price, amount, fee, currency, rows, bytes, editionSha256: terms.editionSha256 }, notes: o.notes };
 }
 
-/** The price of now, for somebody who orders nothing yet, and `facts`: the listing that the order would name. Throws at once where there is none, or where nothing can be ordered. */
+/**
+ * The price of now, for somebody who orders nothing yet, with `facts`, the listing that the order would name, and `sovguard`: whose each side has (buyer-order.js). Throws at once
+ * where there is none, or where nothing can be ordered.
+ */
 async function priceNow(o) {
   const offer = await askPrice({ ...o, isOnce: true, say: () => {}, notes: [] });
-  return { ...offer.price, facts: (await planOf(o, offer)).facts };
+  const { facts, plan } = await planOf(o, offer);
+  return { ...offer.price, facts, sovguard: plan.sovguard };
 }
 
 /**
@@ -477,6 +482,7 @@ async function order(o) {
       }
       offer = next;
       await o.canPay?.(offer.price);
+      o.say(`  ${readersLine({ kind: nameOf(offer.record), isSealed: true, sovguard: offer.plan.sovguard })}`);
       for (const line of wordsFor(offer)) o.say(`  ${line}`);
       for (const line of offer.before.lines) o.say(line);
       if (o.confirm) {
@@ -638,6 +644,7 @@ async function buyData({ now = Date.now, sleep = (ms) => new Promise((r) => { se
         checkMost(o, costOf(found.state));
       }
       o.say(`  You have ordered this already (${minute(at)}). It goes on from there.`);
+      o.say(`  ${readersLine({ kind: nameOf(record), isSealed: isSealedPurchase(found.state) })}`);
       for (const line of wordsFor({ record, bought: terms, price: costOf(found.state), notes: [] })) o.say(`  ${line}`);
     } else if (o.isOnlyFound) return { ok: false, code: 'NOT_ORDERED', message: 'Nothing was ordered.', ...factsOf(null) };
     else found = await order(o);

@@ -163,7 +163,7 @@ function createSeller({
     if (kind !== 'work' && (line.bountyHash || line.helpers)) throw new HireError('HIRE_ORDER_FORM'); // nobody works in it, so it is no award, and nobody helps
     const guard = announcer.choice(); // throws where a person has to choose first, or where Junction41's can't be asked
     checkOrder(job, { me: me.iAddress, listing, kind, sovguard: announcer.sovguard(), isOursRefused: refusesOurs(), now: Math.floor(now() / 1000) });
-    if ((guard.kind === 'j41') !== (line.sovguardToSeller === 'j41')) throw new HireError('HIRE_ORDER_SOVGUARD'); // chosen anew, and the key doesn't say it yet
+    if (kind === 'work' && (guard.kind === 'j41') !== (line.sovguardToSeller === 'j41')) throw new HireError('HIRE_ORDER_SOVGUARD'); // chosen anew, and the key doesn't say it yet
     const entry = { ref: s.ref, ts: line.ts, jobId: s.jobId };
     const { isAllowed, held } = book.look(entry);
     if (held && !isAllowed) throw heldError(held);

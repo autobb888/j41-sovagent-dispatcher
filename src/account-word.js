@@ -33,11 +33,15 @@ function whyNotKept(word, isRead) {
   return word === 'unreadable' ? 'ACCOUNT_SOVGUARD_UNREADABLE' : 'ACCOUNT_ASKS_FOR_SOVGUARD';
 }
 
-/** Throws where a purchase that Junction41's SovGuard never looks into (`what`, as `data`) would leave out what the account asks for. */
-async function assertKept(o, what) {
-  const code = whyNotKept(await accountWord(o), false);
-  if (code === 'ACCOUNT_ASKS_FOR_SOVGUARD') throw new HireError(code, { sentence: `Your account says on its VerusID that Junction41's SovGuard reads all that comes in when it buys, and it can't look into ${what}. Nothing was ordered. Buy it with another account, or change what this one says: j41-dispatcher account sovguard <account> none` });
-  if (code) throw new HireError(code);
+/** The error for that code, of a purchase that Junction41's SovGuard never looks into: `what`, as `data`. */
+function notKept(code, what) {
+  return new HireError(code, code !== 'ACCOUNT_ASKS_FOR_SOVGUARD' ? {} : { sentence: `Your account says on its VerusID that Junction41's SovGuard reads all that comes in when it buys, and it can't look into ${what}. Nothing was ordered. Buy it with another account, or change what this one says: j41-dispatcher account sovguard <account> none` });
 }
 
-module.exports = { accountWord, assertKept, whyNotKept, wordIn };
+/** Throws where such a purchase would leave out what the account asks for. */
+async function assertKept(o, what) {
+  const code = whyNotKept(await accountWord(o), false);
+  if (code) throw notKept(code, what);
+}
+
+module.exports = { accountWord, assertKept, notKept, whyNotKept, wordIn };

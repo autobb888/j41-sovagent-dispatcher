@@ -61,8 +61,8 @@ test('a purchase, by what it is: only a sealed one is unread, and a SovGuard of 
     const { short: said, aside } = whoCanRead(name);
     assert.deepEqual(readersOf({ kind, isSealed: true }), [said, aside.replace(/\.$/, '')], kind);
     assert.match(aside, /sees what was paid and how large/, 'and what it can still tell from that stands beside it');
-    // Junction41's SovGuard looks into none of it, whatever somebody says; one's own reads the messages.
-    assert.deepEqual(readersOf({ kind, isSealed: true, sovguard: { toBuyer: 'j41', toSeller: 'j41' } }), readersOf({ kind, isSealed: true }));
+    // Where the other side's program has Junction41's read the messages, that is said; and one's own reads them too.
+    assert.equal(readersOf({ kind, isSealed: true, sovguard: { toBuyer: 'j41' }, side: 'seller' })[0], whoCanRead(name, { sovguard: 'buyer' }).short);
     assert.deepEqual(readersOf({ kind, isSealed: true, sovguard: { mine: 'own' } }), [...readersOf({ kind, isSealed: true }), 'Your own SovGuard reads the messages to you']);
   }
   for (const [kind, name] of [['gpu-rental', 'sealed-computer'], ['compute', 'sealed-computer'], ['api-endpoint', 'sealed-model'], ['model', 'sealed-model']]) {
@@ -94,7 +94,7 @@ test('the orders of a sovagent: never "can\'t" where Junction41 can', () => {
     assert.equal(ordersLine('x', type), 'Buyers\' orders to x: nobody can order from it now, because every order is sealed and it takes none yet. What to do says j41-dispatcher doctor.');
     assert.match(ordersLine('x', type, { isReadable: true }), /^Buyers' orders to x: Junction41 can read them/, 'where Junction41 takes none of them sealed');
     for (const sovguard of ['off', 'own']) assert.equal(ordersLine('x', type, { isSealed: true, sovguard, isReadable: true }), `Buyers' orders to x: no server of Junction41 can read them, ${also}.`);
-    assert.match(ordersLine('x', type, { isSealed: true, sovguard: 'j41' }), /: Junction41's SovGuard reads them, /);
+    assert.equal(ordersLine('x', type, { isSealed: true, sovguard: 'j41' }), ordersLine('x', type, { isSealed: true, sovguard: 'off' }), 'it only reads where work is hired');
   }
   assert.equal(whoCanRead('sealed-hire').junction41, 'no');
   assert.equal(ordersLine('x', 'agent', { isSealed: true, sovguard: 'off' }), 'Buyers\' orders to x: no server of Junction41 can read them.');

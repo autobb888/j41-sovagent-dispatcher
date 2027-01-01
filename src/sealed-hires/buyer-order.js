@@ -11,6 +11,7 @@ const { randomUUID } = require('node:crypto');
 const { hireAmount, saleKeyPair, saleOrder } = require('@junction41/sovagent-sdk/dist/sealed-hire/index.js');
 const { saleAmount, toHex } = require('@junction41/sovagent-sdk/sovdata');
 const { paymentDiffers, viewDiffers } = require('@junction41/sovagent-sdk/dist/hires/view.js');
+const { notKept } = require('../account-word');
 const { declinedLine, jobAlreadyPaid } = require('../hire-pay');
 const { feeOf } = require('../platform-fee');
 const { HireError, codeOf } = require('./errors');
@@ -22,6 +23,8 @@ const { computerOrder } = require('./way-in');
 
 /** Someone who waits for the answer sees it within seconds. */
 const ASK_EVERY_MS = 3000;
+/** What no SovGuard of Junction41's looks into, by the kind of the hire. */
+const NEVER_READ = { computer: 'a rented computer', model: 'the calls of a model', data: 'data' };
 const coinsOf = (sats) => hireAmount(`${sats / 100_000_000n}.${String(sats % 100_000_000n).padStart(8, '0')}`);
 
 /**
@@ -194,9 +197,10 @@ function createOrders({ sealed, sellerSays, requests, client, sign, checkSigned,
     if (trouble) throw new HireError(trouble.code);
     // It throws where what is entered or what the account says can't be read, or where they entered Junction41's and it isn't there. A helper of one of one's own hires is ordered
     // without Junction41's on either side: whoever hired the sovagent was told that Junction41 doesn't read what helpers get.
-    // Nor does Junction41's ever look into data, so whoever's account asks for it buys none.
-    const { guard, why, isListedOnly } = await sovguard.asBuyer({ isNeverRead: isForHelper || Boolean(sale) });
-    if (why) throw new HireError(why);
+    // Nor does Junction41's ever look into what isn't work, so whoever's account asks for it buys none of that.
+    const isNeverRead = its !== 'work';
+    const { guard, why, isListedOnly } = await sovguard.asBuyer({ isNeverRead: isForHelper || isNeverRead });
+    if (why) throw isNeverRead ? notKept(why, sale?.record.kind === 'package' ? 'a skill' : NEVER_READ[its]) : new HireError(why);
     const entered = sovguard.entered('buying');
     refuseOurs(says.sovguard, isForHelper);
     if (wish.bounty && !await says.readsAward()) throw new HireError('SELLER_NO_BOUNTY');

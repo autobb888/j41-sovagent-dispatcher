@@ -97,9 +97,10 @@ function createData({ tools, book, move, files, paymentOnFile, wake, now = Date.
     const runner = await runnerOf(tools, client, q.seller);
     if (runner.refuse) return runner;
     if (runner.runBy) return { refuse: 'kind_not_available', cause: 'HOSTED_NOT_HERE' };
-    const { facts } = price;
+    const { facts, sovguard } = price;
+    const hasOwn = sovguard.mine === 'own' || sovguard.theirs === 'own'; // else there is nothing to say of it: Junction41's reads in no such hire
     return {
-      listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, isHire: true, sovguard: null,
+      listingName: record.title ?? null, sellerName: record.sellerName ?? listing.qualifiedName ?? null, ...moneyOf(price.amount, price.currency, price.fee), sealed: true, isHire: true, sovguard: hasOwn ? sovguard : null,
       terms: termsOf(listing, { isData: true, isSkill: record.kind === 'package', facts }), warning: listing.warning, rows: price.rows, bytes: price.bytes, edition: record.edition.number, ...listingIn(facts),
     };
   }

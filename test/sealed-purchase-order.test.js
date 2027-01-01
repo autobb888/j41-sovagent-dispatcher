@@ -69,7 +69,11 @@ test('it asks the price, says what is bought, orders once the buyer agrees, and 
 
 test('before anything is signed it says what is bought, and for how much', async (t) => {
   const x = await createPurchaseScene(t);
-  const before = async (flags) => linesOf(await x.buy(flags, { confirm: no }));
+  const before = async (flags) => {
+    const [reads, ...is] = linesOf(await x.buy(flags, { confirm: no }));
+    assert.match(reads, /^Who reads it: Junction41 doesn't get your order or what you buy\. /);
+    return is;
+  };
   const head = [`Seller: shop.sovdata@ (${SELLER})`, 'Title: T', 'Dataset: apples', 'Edition: 1'];
   const sizes = (bytes, amount, fee, total) => [`Size: ${bytes} bytes`, `To the seller: ${amount} VRSCTEST`, `Junction41's fee: ${fee} VRSCTEST`, `Total: ${total} VRSCTEST`];
   /** What comes first; after the total stand the seller's terms (terms-shown.js). */

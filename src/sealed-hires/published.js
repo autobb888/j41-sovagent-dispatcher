@@ -32,10 +32,12 @@ const SHOWN_AGAIN_MS = 15_000;
 const AGAIN_MS = 5000;
 const MARK = 'hires-v2';
 
+/** Junction41's SovGuard only reads in hires of work, so only a listing of work can ask for it. */
+const isOfWork = isHiredSealed(['work']);
 /** What a list of services says of SovGuard: 'yes', 'no', or 'none' where nothing that is hired sealed is on. One that says yes is enough. */
 function says(services) {
   const its = services.filter(isHiredSealed());
-  return its.some(sovguardOn) ? 'yes' : its.length ? 'no' : 'none';
+  return its.some((s) => isOfWork(s) && sovguardOn(s)) ? 'yes' : its.length ? 'no' : 'none';
 }
 
 /**
@@ -173,10 +175,12 @@ function createPublished({ me, network, node, client, now = Date.now, takes = TA
     /** Does the chain have a listing with that name at all, on or off? By the newest that can be had: nothing is kept long for a no. */
     isNamed: async (name) => agreed(await read(AGAIN_MS), (i) => allOf(i).some((entry) => entry.name === name)),
     payTo: async () => payToOf(await read()),
-    /** Does a server of Junction41 read what comes to this sovagent? It is one answer for all its listings: one that asks for it is enough. */
+    /** Does a server of Junction41 read what comes to this sovagent where its work is hired? It is one answer for all its listings of work: one that asks for it is enough. */
     async sovguard() {
-      return agreed(await read(), (i) => servicesOf(i).some(sovguardOn)) ? 'j41' : null;
+      return agreed(await read(), (i) => servicesOf(i).some((s) => isOfWork(s) && sovguardOn(s))) ? 'j41' : null;
     },
+    /** Does it sell its work? */
+    sellsWork: async () => agreed(await read(), (i) => servicesOf(i).some(isOfWork)),
     /** What its account says of who checks what comes in when it buys (account-word.js), asked anew each time. */
     accountWord: () => accountWord({ iAddress: me.iAddress, network, node: node(), client: client() }),
     /** By the node alone: is nothing on that is hired sealed? False where the node doesn't answer. For what this sovagent buys: nobody who lists nothing waits for Junction41's word on it. */

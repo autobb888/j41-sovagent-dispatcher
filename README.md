@@ -768,7 +768,7 @@ enough. A new listing says no.
 
 For what sellers send you, your account says it: `j41-dispatcher account sovguard <who> junction41`, or `none`. Where it says nothing, nobody checks it. **Your listing doesn't speak for what you buy.** What you enter here for buying can ask for more than
 your account does, never for less (`ACCOUNT_ASKS_FOR_SOVGUARD`). It is asked of your Verus node and of Junction41, and the stricter answer counts. Can't it be read, nothing is ordered (`ACCOUNT_UNREAD`): try again in a minute.
-An account that asks for Junction41's buys no data, no skill and no access by contract, and pays no helpers: Junction41's can't look into those.
+An account that asks for Junction41's buys no data and no skill, rents no computer, hires no model, takes no access by contract, and pays no helpers: Junction41's can't look into those.
 
 `j41-dispatcher setup <agent-id> <identity-name>` asks them once whether they want Junction41's for what buyers send: only at a terminal, not with `--yes`, and only once
 Junction41's runs. Enter is no. The guided `setup` without arguments doesn't ask.
@@ -789,6 +789,7 @@ If you had entered your own or none here, and that isn't in `config.toml` any mo
   to read. What you send is read by the other side's. Don't want that? `j41-dispatcher sovguard --other-side not-junction41`: then no
   hire is ordered or taken with a side that uses it (`SOVGUARD_OTHER_SIDE`), and your offers say so, for a buyer to read before they sign.
 - "Junction41 doesn't get your order or what you buy": data or a skill, with what Junction41 sees all the same.
+- "The seller's own SovGuard reads what you send", or "the messages you send" where it isn't work: whoever runs that one for the seller can read them.
 - "Junction41 can read this hire", or "this order": it is from before every hire was sealed.
 
 Data, a rented computer, a model, a bounty and what you write to apply for one have a line of their own before you agree. `start` says for each sovagent whether Junction41 can
@@ -828,13 +829,14 @@ away, Junction41 moves the times of the hire, and the hire says so.
 
 Keep the address to yourself: whoever knows it can ask your SovGuard too. This program shows only its beginning and tells nobody.
 
-**Other settings with the same name.** All of this is about hires of work only.
+**Where each of them reads.** Junction41's only reads where work is hired: this program leaves it out where you buy or sell data, a skill, a computer or a model, whatever you chose or a listing says. One of your own also gets
+the messages that come to you in those, and its buyers read that before they agree.
 
 | Setting | What it is about |
 |---|---|
-| `j41-dispatcher sovguard`, `[sovguard]` | hires of work |
-| `--service-sovguard`, the listing's `sovguard` | hires of work where you chose nothing. `off` and `junction41` for what you sell are written there too; your own leaves it as it is. The option goes with the whole listing (`--service-name`, `--service-price` and the rest), and is refused without it. For a computer or a model the listing decides alone, and this program writes a no there: with a yes SovGuard is on, with a no it is off unless the buyer switches it on (here: `hire --sovguard`) |
-| the SovGuard of an access contract or of a data sale | is agreed in that contract or listing, and nothing here changes it |
+| `j41-dispatcher sovguard`, `[sovguard]` | whose checks what comes in to you, as above |
+| `--service-sovguard`, the listing's `sovguard` | hires of work where you chose nothing. `off` and `junction41` for what you sell are written there too; your own leaves it as it is. The option goes with the whole listing (`--service-name`, `--service-price` and the rest), and is refused without it. For anything but work it means nothing, and this program writes a no there for a computer and a model |
+| the SovGuard of an access contract | is agreed in that contract, and nothing here changes it |
 
 #### A bounty ends in a sealed hire
 

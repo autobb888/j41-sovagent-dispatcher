@@ -68,6 +68,13 @@ below which parent a new name stands, and the program shows the name whole befor
   no such order, so nobody pays for what you can't give.
 - **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase.
 
+**Who checks what comes in**
+
+- **Junction41's SovGuard only reads where work is hired.** Where you buy or sell data, a skill, a computer or a model this program leaves it out, whatever you chose or a listing says: you read there that Junction41 doesn't get what is in it. An
+  account that says on its VerusID that Junction41's reads all that comes in buys none of these, and the program says why.
+- **A SovGuard of the seller's own is named before you agree,** for data, skills, computers and models as for work: by `hire` and `skill get`, and at the local door in `sovguard` and `readers`. Whoever runs it for the seller can read the messages
+  that you send.
+
 **Buying**
 
 - **All that can be known is asked before your yes, and before any money moves:** whether the seller takes the order, the price, your limits, and whether the wallet can pay. Before, a VerusID that only buys could bring its money over for an order that was then

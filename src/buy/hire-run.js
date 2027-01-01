@@ -235,7 +235,6 @@ async function hire({ at, tools, buyerAgentId, seller, options, say, ask, warn =
       let agreed = false;
       const { buyData } = require('../dataset-sale-buyer');
       const { record, question, notes } = datasetPlan;
-      say(`  ${readersLine({ kind: record.kind === 'package' ? 'skill' : 'data', isSealed: true })}`);
       if (options.description) notes.push('An order for data has no words of its own, so --description isn\'t sent. Write to the seller with: j41-dispatcher job-chat');
       const { ok, code, message, ...more } = await buyData({
         client: agent.client, sealed: tools.sealedBuyerOf(buyerAgentId, agent).buyer, keys, key: keys.key, buyerId: buyerAgentId, agentDir, record, question, notes,
