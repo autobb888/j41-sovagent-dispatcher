@@ -108,6 +108,22 @@ test('where all of it isn\'t enough, nothing is ordered and nothing moves, and i
   assert.match(paying.out.message, /Nothing was sent: Insufficient funds: this payment takes 5\.2501/);
 });
 
+test('a seller who can\'t be hired is found out before the money comes over: nothing moves, and nobody is asked', async (t) => {
+  const hire = ['hire', 'agent-1', SELLER, '--service', 'svc-1', '--amount', '0.5', '--pay'];
+  for (const [what, set] of Object.entries({
+    'takes no sealed orders': (s) => { s.isSealed = false; },
+    'its listing costs another sum': (s) => { s.service = { ...s.service, price: 0.7 }; },
+  })) {
+    const x = await shopper(t);
+    set(x.s);
+    const { status, out } = await x.run(hire);
+    assert.deepEqual([status, out.ok, out.ordered, x.s.ordered, x.s.broadcasts], [1, false, false, [], []], `${what}: ${JSON.stringify(out)}`);
+    const { stdout } = await x.run(hire, { typed: 'y\n' });
+    assert.doesNotMatch(stdout, /\(y\/N\)/, what);
+    assert.deepEqual([x.s.ordered, x.s.broadcasts], [[], []], what);
+  }
+});
+
 test('typed right after `buyer add`: it waits for what Junction41 sends a new name, and then it is hired and paid', async (t) => {
   const x = await shopper(t, { coins: () => [], registeredAt: new Date().toISOString() });
   let looks = 0;

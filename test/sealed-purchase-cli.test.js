@@ -55,6 +55,30 @@ test('before the money for data leaves, the order with its key, the note and the
   assert.ok(flushed.some((f) => f.startsWith('agents/one/sealed-hires/')), `${flushed}`);
 });
 
+test('what keeps data from being ordered or paid is known before the yes: nobody is asked, nothing is ordered and no money moves', async (t) => {
+  const x = await createPurchaseScene(t);
+  const dir = path.join(x.home, '.j41', 'dispatcher');
+  const sends = path.join(dir, 'send-history.json');
+  /** As a person, who would be asked, and as a program. */
+  const refuses = async (code, { isProgramOnly = false, more = [] } = {}) => {
+    const is = await said(x, [...PAY, ...more]);
+    assert.deepEqual([is.status, is.code, x.j41.jobs.size, x.broadcasts.length], [1, code, 0, 0], JSON.stringify(is));
+    if (isProgramOnly) return;
+    const { stdout, stderr } = await x.run([...PAY, ...more], { typed: 'y\ny\n' });
+    assert.doesNotMatch(stdout, /\(y\/N\)/, `${code}: ${stdout}${stderr}`);
+    assert.deepEqual([x.j41.jobs.size, x.broadcasts.length], [0, 0], code);
+  };
+  x.front = ({ at }) => (at === 'GET /v1/tx/utxos' ? { data: { utxos: [{ txid: 'ab'.repeat(32), vout: 0, satoshis: 1000, height: 10, address: x.me.address }] } } : undefined);
+  await refuses('PAY_FAILED');
+  x.front = null;
+  fs.writeFileSync(sends, JSON.stringify({ perJob: {}, global: Array.from({ length: 10 }, () => ({ timestamp: Date.now() - 60_000, amount: 1 })) }));
+  await refuses('SPEND_DENIED', { isProgramOnly: true }); // a person's own yes has no such limit
+  fs.rmSync(sends);
+  await refuses('OVER_MAX_TOTAL', { more: ['--max-total', '0.001'] });
+  x.j41.sealedKinds = ['agent'];
+  await refuses('HIRE_KIND_NOT_YET');
+});
+
 test('hire --pay for a person: who can read it stands before the price, they are asked once, and the data is there', async (t) => {
   const x = await createPurchaseScene(t);
   const { status, stdout, stderr } = await x.run(PAY, { typed: 'y\ny\n' });
