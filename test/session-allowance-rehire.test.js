@@ -24,7 +24,7 @@ const {
   sessionLockPath,
 } = require('../src/session-allowance');
 const { satsOf } = require('../src/dataset-price');
-const { assertPaysListing, listingMarkup, serviceAmountCeiling } = require('../src/listing-price');
+const { assertPaysListing } = require('../src/listing-price');
 const { assertExtendOpen } = require('../src/buyer-extend');
 const { acquireFileLockSync, releaseFileLock } = require('../src/file-lock');
 
@@ -213,10 +213,7 @@ test('a zero token rate does not reserve and a bad job id does not join a path',
   assert.equal(assertPaysListing({ serviceType: 'api-endpoint', amount: '0.001', listedPrice: 0 }).code, 'MODEL_PRICE_UNSET');
   assert.equal(assertPaysListing({ serviceType: 'api-endpoint', amount: '0.0005', listedPrice: '0.001' }).code, 'LISTING_PRICE');
   assert.equal(assertPaysListing({ serviceType: 'api-endpoint', listedPrice: '0.001' }).code, 'BAD_AMOUNT');
-  assert.equal(serviceAmountCeiling(0.001, 0).ceiling, 0.01);
-  assert.deepEqual([{ says: { extensionPercent: 20 }, markup: 5 }, { says: { extensionPercent: null }, markup: 5 }, { says: null, markup: 5 }, {}].map(listingMarkup), [20, 0, 5, null], 'an offer says its percent itself');
   const cli = require('./helpers/cli-source').cliSource();
-  assert.match(cli, /AMOUNT_EXCEEDS_SERVICE_PRICE/);
   assert.match(cli, /closeOwnedModelSession\(state, agentInfo, jobId, \['resolved', 'resolved_rejected'\]\)/);
   assert.match(cli, /job\.status !== 'resolved' && job\.status !== 'resolved_rejected'/);
 });

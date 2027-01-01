@@ -49,32 +49,6 @@ function agreedPriceOf(job) {
 }
 
 /**
- * Same cap the API uses on hire and on each extension.
- * ceiling = +(adjustedPrice * 10).toFixed(4), adjustedPrice = price * (1 + markup/100).
- * A missing markup is null so the caller still posts and the API 400 is the authority.
- */
-function serviceAmountCeiling(servicePrice, markupPct) {
-  const price = Number(servicePrice);
-  if (!(price > 0) || !Number.isFinite(price)) return null;
-  if (markupPct == null || markupPct === '') return null;
-  const markup = Number(markupPct);
-  if (!Number.isFinite(markup)) return null;
-  const adjustedPrice = price * (1 + markup / 100);
-  const ceiling = +(adjustedPrice * 10).toFixed(4);
-  return { ceiling, adjustedPrice };
-}
-
-/** The seller's percent for more time: an offer says it itself, and one that names none asks for none. */
-function listingMarkup(service) {
-  if (!service || typeof service !== 'object') return null;
-  if (service.says) return service.says.extensionPercent ?? 0;
-  for (const key of ['markupPct', 'markup_pct', 'sellerMarkupPct', 'markup']) {
-    if (service[key] != null && service[key] !== '') return service[key];
-  }
-  return null;
-}
-
-/**
  * A GPU period is one listed price for the whole window. Paying a different
  * amount would either underpay that window or make every later extension use
  * the wrong rate. A labour listing is a floor: a larger task can pay more.
@@ -212,5 +186,5 @@ function acceptPriceGate({ job, services } = {}) {
 }
 
 module.exports = {
-  assertPaysListing, acceptPriceGate, serviceAmountCeiling, listingMarkup, leastOf, listingPriceIn, sameCurrency, chainPriceIn, agreedPriceOf, noPriceText,
+  assertPaysListing, acceptPriceGate, leastOf, listingPriceIn, sameCurrency, chainPriceIn, agreedPriceOf, noPriceText,
 };

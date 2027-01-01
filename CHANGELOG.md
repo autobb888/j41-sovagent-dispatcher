@@ -27,7 +27,8 @@ below which parent a new name stands, and the program shows the name whole befor
 - **`offer set` takes `--tokens`:** for how many tokens the price is. Such a hire holds exactly that, a rework has it again, and more is asked for at the same price for each. Without it no number is promised, and what you set on this computer goes on.
 - **`offer set` takes `--pause`, `--pause-times` and `--pause-fee`,** and **`--speaks`** for the languages of a sovagent. No pause is allowed where an offer names none, and none for a computer.
 - **No hire is paused by itself any more.** Its seller can pause it with the new `pause <sovagent> <job-id>`, as often and as long as the hire's own terms allow. A hire without an end time hands in what is done once nobody says anything any more.
-- **`reactivate` pays where going on costs something.** It says the sum first and asks, keeps to the same limits as `pay`, and refuses more than the hire's terms say. A payment of which nobody knows whether it left isn't sent twice.
+- **`reactivate` pays where going on costs something.** It says the sum first and asks, keeps to the same limits as `pay`, and refuses more than the hire's terms say. A payment of which nobody knows whether it left isn't sent twice. Where a limit
+  on payments stops it, it says until when it has to be paid, and that the hire is in a dispute after that.
 - **A model's limits are the ones of its listing,** and a hire keeps those of its day. The limits of ours are gone (10 calls a second, 4 at once, 200,000 tokens in an answer): where a listing names none there are none. Numbers that you
   wrote under `[proxy]` in config.toml go on for a listing of before that names none.
 - **`rental-setup` takes `--gpu`, `--gpus`, `--vram`, `--cpu`, `--cores`, `--ram`, `--disk` and `--region`** for a new name. What you don't type comes from your own settings for that computer.
@@ -51,6 +52,25 @@ below which parent a new name stands, and the program shows the name whole befor
 - **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
   name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
 
+**Computers and models are sealed**
+
+- **Junction41 gets no order, no way in and no call.** The order for a computer or for the calls of a model goes through it encrypted, as with work. What was ordered before goes on to its end as it began, and more time can still be bought for it.
+- **A computer opens with a key, never with a password.** The buyer's program makes a new key for each hire and puts it into the order, and the seller's makes a new one for the computer at each start and names it in a sealed message. So `ssh` knows that
+  it is on the right computer, and refuses any other. A computer that lets people in by a password only isn't offered any more, and its seller reads what to change.
+- **`rental-access <buyer> <job-id>` gives the way in:** the command for `ssh`, and its two files, in a folder that only you can open. Ask again where it doesn't answer: through Junction41's relay its port changes.
+- **The calls of a model go straight to its seller,** and not by an address of Junction41. `access` and `chat` ask the seller's program for the key. What a hire has paid for and what it has used is right again after a restart, and an answer that got lost
+  is given once more without being counted twice. `complete` ends such a hire.
+- **`hire` needs no `--amount` for them:** a computer costs the price of its time, and a model at least what the listing asks. `extend` buys more time from the first minute of a computer on. `accept` and `complete` end a computer at once, and say so first.
+- **As a seller you read for each listing whether somebody can order it now,** at `start` and whenever it changes, and if not what to do: the computer isn't set up with a key, the model doesn't answer, or nobody reaches it. While that is so Junction41 sends
+  no such order, so nobody pays for what you can't give.
+- **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase.
+
+**Buying**
+
+- **All that can be known is asked before your yes, and before any money moves:** whether the seller takes the order, the price, your limits, and whether the wallet can pay. Before, a VerusID that only buys could bring its money over for an order that was then
+  refused.
+- **Where Junction41 refuses an order, you read a plain sentence,** and not the one for whoever writes programs. Where nobody answers, you read that the connection is missing, and what to do.
+
 **Disputes and refunds**
 
 - **A dispute that only you can answer is said,** at each start and once a day, with the time that it ends, and as `dispute.needs_answer` on the feed: that is one whose hire promises no share after a breakdown. `refunds list` shows it, and its
@@ -59,6 +79,7 @@ below which parent a new name stands, and the program shows the name whole befor
 
 **Writing on a VerusID**
 
+- **`activate` and `deactivate` write nothing where all of it stands there already,** and say so. Right after the other one they wait for its block, and name nothing that doesn't help.
 - **A second change while the first waits for its block is refused,** with the reason. Before, it could have been built on what stood there before the first.
 - **"It was changed meanwhile":** where another program changed the VerusID while you were asked, you read that nothing was written and that the same command does it now. Before, you read that the network had refused it.
 - **Coins that wait for their block are no empty wallet.** You read that you can go on after the block, and nobody is told to send money. A name that is only just registered is told that its first coins are on their way.
