@@ -342,7 +342,8 @@ A purchase with `"kind": "compute"` rents a computer for the time of its listing
 
 **The `cause` of `not_sealed`:** the seller takes no sealed hires (`NOT_SEALED`), there is something with their key (`SELLER_KEY_OLD`, `SELLER_KEY_WRONG`, `SELLER_KEY_HIDDEN`), the clock of this computer is wrong (`CLOCK_WRONG`),
 Junction41 takes none at the moment (`SEALED_HIRES_OFF`) or none of this kind yet (`HIRE_KIND_NOT_YET`), or your dispatcher doesn't have them on this network (`SEALED_OFF_HERE`).
-A seller whose program is too old for sealed orders of data is `seller_unavailable`, with the cause `SELLER_PROGRAM_TOO_OLD`.
+A seller whose program doesn't say that it takes sealed orders for this is `seller_unavailable`, with the cause `SELLER_PROGRAM_TOO_OLD`: it is too old, or what it sells can't be reached now.
+One that was started just now says it within a minute. So for the first five minutes you get `seller_busy` (503) with the same `cause`, and ask again after `retryAfter` seconds.
 
 ## Why a seller said no
 

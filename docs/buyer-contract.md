@@ -449,7 +449,7 @@ Without lines, `dispute show <job> --agent <buyer> --json` changes nothing and g
 | `CLOCK_WRONG` | the time of this computer and that of the seller's key are too far apart. Set the clock right, then hire again. Nothing was ordered |
 | `NOT_SEALED` | the seller takes no sealed hires yet, or there are none on this network, and there is no other kind of hire. Nothing was ordered |
 | `SOVGUARD_NOT_HERE` | `--sovguard` does nothing any more, for no kind. Whose SovGuard checks what comes in is said with `j41-dispatcher sovguard … --buying`, and into data none can look. Nothing was ordered |
-| `SELLER_PROGRAM_TOO_OLD` | the seller's program takes no such order now: it is too old, or what it sells can't be reached at this moment. Nothing was ordered |
+| `SELLER_PROGRAM_TOO_OLD` | the seller's program takes no such order now: it was started only just now, it is too old, or what it sells can't be reached at this moment. Nothing was ordered. `retryable: true` with `hire`: try it again in a minute, and take another seller if it stays so for some minutes |
 | `HIRE_KIND_NOT_YET` | Junction41 takes no sealed orders of this kind yet, and none is made that it can read. Nothing was ordered |
 | `SELLER_LISTING`, `SELLER_LISTING_KIND`, `SELLER_LISTING_NOT_WORK` | the chain has no such listing of this seller that is on, or it sells something else. Nothing was ordered |
 | `COMPUTE_PRICE`, `SELLER_PRICE_TIME` | a computer costs exactly the price of its time, and the listing on the chain asks for another sum or names no time. Nothing was ordered |

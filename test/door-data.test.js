@@ -133,12 +133,12 @@ test('what can\'t be bought says why, and nothing is ordered; a busy seller keep
   assert.equal((await x.does(POST, x.wish('later'))).state, 'placed');
 });
 
-test('a seller or a Junction41 that takes no sealed order for data yet: refused with the reason, and nothing that can be read is made', async (t) => {
+test('a seller whose program doesn\'t say that it takes a sealed order for data: again in a minute, and nothing is kept. A Junction41 that takes none: refused. Nothing that can be read is made', async (t) => {
   const x = await createDataScene(t);
   await x.open();
   x.j41.programs.set(x.SELLER, ['hires-v2']);
-  const old = await x.does(POST, x.wish('a'));
-  assert.deepEqual([old.state, old.reason, old.cause], ['refused', 'seller_unavailable', 'SELLER_PROGRAM_TOO_OLD']);
+  const old = await x.buy('a');
+  assert.deepEqual([old.status, old.code, Number(old.headers.get('retry-after')), old.body.cause, (await x.does('GET /v1/harness/purchases')).length], [503, 'seller_busy', 60, 'SELLER_PROGRAM_TOO_OLD', 0], JSON.stringify(old.body));
   x.j41.programs.delete(x.SELLER);
   x.j41.sealedKinds = ['agent'];
   await x.shut();

@@ -4,6 +4,7 @@
  * call that puts it into an AI: that takes a person at a terminal (src/skills/add.js).
  */
 const { printableText } = require('../hire');
+const { callError } = require('./codes');
 const { moneyOf } = require('./money');
 
 const WORDS_MAX = 500;
@@ -41,4 +42,13 @@ function saleOf(entry, coin) {
   return entry.currency === coin ? { available: true, ...moneyOf(Number(entry.price), coin) } : { reason: 'currency_not_taken' };
 }
 
-module.exports = { catalogOfSkills, isLikeData, saleOf };
+/** Junction41's signed list of the skills that were withdrawn. Without it no skill is handed out here, and so none is bought. `of`: the purchase, or the skill that is asked for. */
+async function listOfWithdrawn(tools, { log, of }) {
+  let is;
+  try { is = await tools.askWithdrawn(); } catch (e) { is = { ok: false, message: e.message }; }
+  if (is.ok) return is;
+  log(`[Door] ${of}: ${is.message} So no skill is bought or handed out.`);
+  throw callError('junction41_away', 'Junction41\'s signed list of withdrawn skills can\'t be had right now, and without it no skill is bought or handed out', { retryAfter: 60 });
+}
+
+module.exports = { catalogOfSkills, isLikeData, listOfWithdrawn, saleOf };

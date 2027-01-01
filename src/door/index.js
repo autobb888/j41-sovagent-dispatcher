@@ -27,7 +27,8 @@ const { mostOf } = require('./most');
 const { feeOn, fixed, satsOf, text: amountText } = require('./money');
 const { createReviews, isReview } = require('./reviews');
 const { createPurchaseRunner } = require('./run');
-const { isLikeData } = require('./skills');
+const { AGAIN_MS, TOO_OLD, createSellerStarts } = require('./seller-starts');
+const { isLikeData, listOfWithdrawn } = require('./skills');
 const { withdrawnOf } = require('../skills/withdrawn');
 const { readersOfPurchase, sovguardOf } = require('./terms');
 const { away, createWork, isAway } = require('./work');
@@ -126,6 +127,7 @@ function createDoor({
   const book = createBook({ dir, now, log });
   const files = createFiles({ book, now });
   const iso = (ms = now()) => new Date(ms).toISOString();
+  const starts = createSellerStarts({ now });
   let runner = null;
   let tidyTimer = null;
 
@@ -210,8 +212,8 @@ function createDoor({
 
   /** A step of it hasn't got on for a while. */
   const isStuck = (p) => Boolean(p.stuck) && now() - Date.parse(p.stuck.since) >= UNSURE_MS;
-  const work = createWork({ tools, move, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), beforeOrder: async (p) => { if (p.forHire) await helpers.tellBuyer(p); }, payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles || isRented(p.kind) ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
-  const data = makeData?.({ tools, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
+  const work = createWork({ tools, move, starts, textOf: (p) => (p.forHire ? helpers.textOf(p) : p.text), beforeOrder: async (p) => { if (p.forHire) await helpers.tellBuyer(p); }, payMore, paymentOnFile, paidOnTop, saveFiles: (p, ...o) => (p.isWithoutFiles || isRented(p.kind) ? null : files.save(p, ...o)), tellMessage, takeMore, isStuck, now });
+  const data = makeData?.({ tools, log, book, files, move, paymentOnFile, wake: (id) => runner.wake(id), now }) ?? null;
   const kinds = { agent: work, ...(data ? { data, skill: data } : {}), compute: work, model: work };
 
   // ── is it bought? ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -229,7 +231,11 @@ function createDoor({
       if (isAway(e) || !e.code) throw away(e);
       return { ...no(reasonOf(e), String(e.code)), buyerAgent };
     }
+    if (offer.cause === TOO_OLD && starts.isStarting(q.seller)) {
+      throw callError('seller_busy', 'The seller\'s program doesn\'t say that it can take this now. One that was started just now says it within a minute. Nothing was kept. Ask again with the same key.', { retryAfter: AGAIN_MS / 1000, cause: TOO_OLD });
+    }
     if (offer.refuse) return { ...no(offer.refuse, offer.cause ?? null), wrong: offer.wrong, buyerAgent };
+    starts.heard(q.seller);
     if (!q.forHire) return { offer, buyerAgent, cause: null };
     let limits;
     try { limits = await helpers.look(q, { offer, buyerAgent }); } catch (e) { throw away(e); }
@@ -660,12 +666,7 @@ function createDoor({
 
   /** Is this skill withdrawn? An AI follows what is in one, so without Junction41's signed list nothing of it is handed out, as `skill add` adds nothing. */
   async function refuseWithdrawn(p) {
-    let is;
-    try { is = await tools.askWithdrawn(); } catch (e) { is = { ok: false, message: e.message }; }
-    if (!is.ok) {
-      log(`[Door] ${p.id}: ${is.message} So its files aren't handed out.`);
-      throw callError('junction41_away', 'Junction41\'s signed list of withdrawn skills can\'t be had right now, and without it no skill is handed out', { retryAfter: 60 });
-    }
+    const is = await listOfWithdrawn(tools, { log, of: p.id });
     const hit = p.files.map((f) => withdrawnOf(is, f.sha256)).find(Boolean);
     if (hit) throw callError('skill_withdrawn', `This skill was withdrawn on ${hit.day}. ${hit.says}`);
   }

@@ -273,7 +273,7 @@ function createHelpers({ hiresOf, walletOf, calls, inBlock, chain, warnings, get
     const key = `${hire.ref} ${id}`;
     const end = (code, result) => { waits.delete(key); return { isDone: true, code, result }; };
     try { return end(null, await work()); } catch (e) {
-      if (e.code === 'junction41_away' || e.laterMs !== undefined) {
+      if (['junction41_away', 'seller_busy'].includes(e.code) || e.laterMs !== undefined) {
         if (!waits.has(key)) waits.set(key, now());
         if (now() - waits.get(key) < UNSURE_MS) return { isDone: false, laterMs: e.laterMs ?? AGAIN_MS };
         const no = new HelperError(e.code === 'HELPERS_UNPAID' ? e.code : 'HELPERS_NOT_NOW');

@@ -64,8 +64,9 @@ below which parent a new name stands, and the program shows the name whole befor
 - **`hire` needs no `--amount` for them:** a computer costs the price of its time, and a model at least what the listing asks. `extend` buys more time from the first minute of a computer on. `accept` and `complete` end a computer at once, and say so first.
 - **A computer is started for a payment, and for nothing else.** Once its time is over no complaint starts it again. In a dispute about a computer or the calls of a model you give money back or say no: to do it again is no answer there.
 - **As a seller you read for each listing whether somebody can order it now,** at `start` and whenever it changes, and if not what to do: the computer isn't set up with a key, the model doesn't answer, or nobody reaches it. While that is so Junction41 sends
-  no such order, so nobody pays for what you can't give.
-- **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase.
+  no such order, so nobody pays for what you can't give. Your program says what it takes as soon as it can at `start`, so buyers aren't sent away for a minute or two after each start any more.
+- **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase. Where a seller's program was started only just now, yours hears `seller_busy` and asks again in a minute. A skill whose files couldn't be
+  handed out, because it was withdrawn or Junction41's signed list isn't there, isn't bought.
 
 **Buying**
 

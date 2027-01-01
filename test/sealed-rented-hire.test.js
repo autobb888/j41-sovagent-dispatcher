@@ -83,7 +83,8 @@ for (const name of Object.keys(KINDS)) {
     x.s.j41.sealedKinds = ['agent', x.s.listing.serviceType];
     x.s.j41.programs.set(SELLER, ['hire-1']);
     const { out } = await x.order(['--pay']);
-    assert.equal(out.code, 'SELLER_PROGRAM_TOO_OLD', JSON.stringify(out));
+    assert.deepEqual([out.code, out.retryable], ['SELLER_PROGRAM_TOO_OLD', true], JSON.stringify(out));
+    assert.match(out.message, /If it was started only just now, try again in a minute/);
     x.nothingOrdered();
   });
 
