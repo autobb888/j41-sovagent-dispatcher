@@ -63,9 +63,11 @@ below which parent a new name stands, and the program shows the name whole befor
   is given once more without being counted twice. `complete` ends such a hire. A key that you have from before is changed for a new one by itself the next time you use it.
 - **`hire` needs no `--amount` for them:** a computer costs the price of its time, and a model at least what the listing asks. `extend` buys more time from the first minute of a computer on. `accept` and `complete` end a computer at once, and say so first.
 - **A computer is started for a payment, and for nothing else.** Once its time is over no complaint starts it again. Near the end the computer stays until it is clear whether more time that was agreed to was paid before that,
-  for half an hour at most, and a payment that came in time counts also where it is confirmed later. One that is gone before its time is told to both sides. In a dispute about a computer or the calls of a model you give money back or say no: to do it again is no answer
+  for half an hour at most, and a payment that came in time counts also where it is confirmed later. One that is gone before its time is told to both sides, and what was paid for more time that couldn't be given any more waits in `refunds list`. In a dispute about a computer or the calls of a model you give money back or say no: to do it again is no answer
   there. A buyer to whom it was offered all the same is told that only a no helps (`rework-decline`), and the seller answers once more.
 - **A rented computer from Vast is given up only when Vast says twice that it is gone.**
+- **More time for less than one period of a computer costs can't be agreed to,** not by its seller's own hand either, because it buys nothing. If it was paid all the same, both sides hear once that no time came of it, and its refund waits in `refunds list`.
+- **A payment for more time that stands in `refunds list` twice,** once from your own program and once from Junction41, goes back once. The second one names the refund that returns it already, and `--pay-unconfirmed` doesn't send it either.
 - **A complaint closes a rented computer or model at once, and taking it back opens nothing:** it ends the hire, and what is left of the time or the tokens isn't paid back. `dispute` and `dispute-withdraw` say so before your yes, and in `note`
   with `--json`.
 - **`attention` names an order that its seller has taken and that isn't paid yet,** with the command that pays it. Who rents out a computer reads there for whom it is kept, and how to let go of it. `hire --pay` that waits no longer
@@ -73,7 +75,7 @@ below which parent a new name stands, and the program shows the name whole befor
 - **As a seller you read for each listing whether somebody can order it now,** at `start` and whenever it changes, and if not what to do: the computer isn't set up with a key, the model doesn't answer, or nobody reaches it. While that is so Junction41 sends
   no such order, so nobody pays for what you can't give. Your program says what it takes as soon as it can at `start`, so buyers aren't sent away for a minute or two after each start any more.
 - **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase. Nothing has to be accepted
-  there: `accept` would end it at once, so it only does that with `{"endNow": true}`, and says so without it. Where a seller's program was started only just now, yours hears `seller_busy` and asks again in a minute. A skill whose files couldn't be
+  there: `accept` would end it at once, and so would `withdraw` after a dispute. Both only do that with `{"endNow": true}`, and say so without it. Where a seller's program was started only just now, yours hears `seller_busy` and asks again in a minute. A skill whose files couldn't be
   handed out, because it was withdrawn or Junction41's signed list isn't there, isn't bought.
 
 **Buying**

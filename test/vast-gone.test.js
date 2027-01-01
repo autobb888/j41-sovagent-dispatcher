@@ -25,7 +25,7 @@ const list = (...instances) => () => answer(200, JSON.stringify({ instances, ins
 const states = (actual_status, more = {}) => list({ ...MINE, actual_status, ...more });
 const HERE = list(MINE);
 const NOT_THERE = list(ANOTHER);
-const never = (url, { signal }) => new Promise((_, no) => { signal.addEventListener('abort', () => no(signal.reason)); });
+const never = (url, { signal }) => new Promise((_, no) => { signal?.addEventListener('abort', () => no(signal.reason)); });
 const keepAlive = setInterval(() => {}, 1000); // the time-out of a question holds no process open
 after(() => clearInterval(keepAlive));
 
@@ -45,7 +45,8 @@ async function looks(t, says, { jobId = 'job-1', everyMs = 60_000 } = {}) {
   const there = [];
   for (const next of says) {
     say = next;
-    await controller.reconcileTick();
+    const isDone = await Promise.race([controller.reconcileTick().then(() => true), new Promise((go) => { setTimeout(go, 5000, false); })]);
+    assert.equal(isDone, true, 'a question without an answer ends by itself');
     there.push(deleted.length === 0);
     at += everyMs;
   }

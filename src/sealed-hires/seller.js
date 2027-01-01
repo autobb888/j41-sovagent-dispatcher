@@ -80,7 +80,7 @@ const FOR_WORKER = new Set(['chat', 'file', 'end_reason', 'rejection_reason', 'd
  * @param {(job: object) => Promise<{ok: boolean, code?: string, message?: string, laterMs?: number}>} o.checkBuyer - the buyer's signature under
  *   the line, at both sources (hire-signature.js)
  * @param {(job: object, line: object, kind: string) => Promise<{code: string, message: string}|null>} o.rules - today's rules for a hire of this kind
- * @param {Record<string, (tools: object) => {begin: Function, goOn: Function, over: Function, came?: Function, no?: Function}>} [o.ways] - of each kind but work, what is done with
+ * @param {Record<string, (tools: object) => {begin: Function, goOn: Function, over: Function, came?: Function, no?: Function, whyNever?: Function}>} [o.ways] - of each kind but work, what is done with
  *   its hires once an order is open, on the disk, and every check before that has passed. Each gets (hire, job):
  *     begin   it isn't answered yet: looked at each time, so what is under way already stays so
  *     goOn    Junction41 has the answer. What it throws is tried again
@@ -115,7 +115,7 @@ function createSeller({
     return Number.isNaN(at) || status === 'rework' ? Infinity : at;
   };
   const steps = createSteps({ client, sign, book, now, endOf });
-  const asks = createAsks({ client, sign, checkSigned, mayExtend, now });
+  const asks = createAsks({ client, sign, checkSigned, mayExtend, now, whyNever: (hire, ask) => theirs[hire.kind]?.whyNever?.(hire, ask) });
   let isStopping = false;
 
   const stateOf = (job) => {
@@ -507,6 +507,7 @@ function createSeller({
     due: (hire, job) => dueRound(byJobId(hire.jobId), hire, job),
     take: (hire, id, step) => steps.take(hire, id, step),
     async settle(hire, job, isAsked, hear) { const s = byJobId(hire.jobId); await settleAsks(s, hire, job, isAsked, hear); return heldPart(s); },
+    unseen: (hire) => (byJobId(hire.jobId)?.unseen ?? []).filter((is) => !is.isQuiet).map(({ part }) => part),
   })]));
   /** For another kind the hire and its job are all that its part of the program gets. */
   const asWay = (way) => ({ begin: (s, hire, job) => way.begin(hire, job), goOn: (s, hire, job, o) => way.goOn(hire, job, o), over: (s, hire, job) => way.over(hire, job) });

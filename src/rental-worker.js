@@ -390,6 +390,7 @@ function revertRentalExtension({ state, jobId, extensionId } = {}) {
   if (!lease) return { reverted: false, reason: 'no rental lease for this job' };
   const next = ctrl.revertLeaseExtension(lease.id, extensionId);
   if (!next) return { reverted: false, reason: 'extension not applied' };
+  if (active?.isSealed) state.sealedHires?.of(active.agentInfo)?.seller.heard(jobId); // it writes down the end that is true now
   return { reverted: true, leaseId: lease.id, expiresAt: next.expiresAt };
 }
 

@@ -33,8 +33,8 @@ const CAN_COME = new Set([undefined, 'approved', 'paid']);
 /** Did this side agree to more time that can still be paid, or that it hasn't heard was paid? By the hire's own file, so also while Junction41 doesn't answer. */
 const isTimeAgreed = ({ asks }) => Object.values(asks ?? {}).some(({ what, said, isSettled, last }) => what === 'extension' && said === 'yes' && !isSettled && CAN_COME.has(last));
 
-/** @param {{client: () => object, sign: (text: string) => Promise<string>, checkSigned: (o: object) => Promise<boolean|null>, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no'}} o */
-function createAsks({ client, sign, checkSigned, mayExtend, now }) {
+/** @param {{client: () => object, sign: (text: string) => Promise<string>, checkSigned: (o: object) => Promise<boolean|null>, mayExtend: (hire: object, o: {amount: string}) => 'yes'|'later'|'no', whyNever?: (hire: object, o: {what: string, amount: string}) => string|null}} o - `whyNever`: the code of why also a person can't say yes */
+function createAsks({ client, sign, checkSigned, mayExtend, whyNever = () => null, now }) {
   async function rowsOf(hire) {
     const extensions = await client().getExtensions(hire.jobId);
     const budgets = (await client().request('GET', `/v1/jobs/${hire.jobId}/budget-requests`))?.data;
@@ -179,6 +179,8 @@ function createAsks({ client, sign, checkSigned, mayExtend, now }) {
       if (!row) throw new HireError('HIRE_ASK_NONE');
       const { ask, code } = askFor(hire, row);
       if (isYes && code) throw new HireError(code === 'HIRE_ASK_NONE' ? 'HIRE_AMOUNT_DIFFERS' : code);
+      const never = isYes && whyNever(hire, { what: row.what, amount: ask.amount });
+      if (never) throw new HireError(never);
       await answer(hire, row, ask, isYes);
       return { what: row.what, amount: ask?.amount ?? String(row.amount), currency: ask?.currency ?? row.currency };
     },

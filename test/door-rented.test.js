@@ -103,6 +103,44 @@ test('a computer whose time is over is accepted like all else, and work is accep
   }
 });
 
+test('more time that was paid before the end can still wait for its block after it. Until that is settled a computer isn\'t over by itself, for half an hour at most', async (t) => {
+  for (const [minutes, status, isOver] of [[29, 'expired', true], [29, 'approved', false], [31, 'approved', true]]) {
+    const x = await open(t, createComputerScene, 'compute');
+    const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+    const p = await x.goesTo(id, 'delivered');
+    const job = x.job(p.jobId);
+    job.reviewWindowExpiresAt = new Date(Date.now() - minutes * 60_000).toISOString();
+    (job.extensions ??= []).push({ id: 'more-time', kind: 'extension', status, amount: 0.5, requester: job.buyerVerusId });
+    const is = await accept(x, id);
+    assert.deepEqual([is.data?.state ?? is.body.cause, job.status], isOver ? ['completed', 'completed'] : ['still_rented', 'delivered'], `${minutes} ${status}: ${JSON.stringify(is.body)}`);
+  }
+});
+
+test('a dispute about a computer or a model that is taken back ends it there: that is said first, and only `endNow` does it. For work nothing is asked', async (t) => {
+  for (const [make, kind] of [[createComputerScene, 'compute'], [createModelScene, 'model']]) {
+    const x = await open(t, make, kind);
+    const { id } = await x.does('POST /v1/harness/purchases', x.wish('a'));
+    const p = await x.goesTo(id, 'delivered');
+    await x.does(`POST /v1/harness/purchases/${id}/dispute`, { text: 'It is slow.' });
+    const back = (body) => x.call(`POST /v1/harness/purchases/${id}/withdraw`, body);
+    for (const body of [undefined, {}, { endNow: false }]) {
+      const no = await back(body);
+      assert.deepEqual([no.status, no.code, no.body.cause], [409, 'wrong_state', 'still_rented'], JSON.stringify(no.body));
+      assert.match(no.body.error, /^Taking it back doesn't open it again: that ends it at once, and what is left of its time or its tokens isn't paid back\. If that is meant, send `endNow`/);
+    }
+    for (const endNow of ['true', 1, null]) assert.equal((await back({ endNow })).code, 'bad_request', String(endNow));
+    assert.deepEqual([(await x.get(id)).state, x.job(p.jobId).status], ['disputed', 'disputed']);
+    const done = await back({ endNow: true });
+    assert.deepEqual([done.data?.state, done.data?.reason, x.job(p.jobId).status], ['ended', 'dispute_withdrawn', 'resolved_rejected'], JSON.stringify(done.body));
+  }
+  const work = await createDoorScene(t);
+  await work.open();
+  const its = await work.does('POST /v1/harness/purchases', work.wish('a'));
+  await work.goesTo(its.id, 'delivered');
+  await work.does(`POST /v1/harness/purchases/${its.id}/dispute`, { text: 'It is in German.' });
+  assert.equal((await work.does(`POST /v1/harness/purchases/${its.id}/withdraw`)).state, 'ended');
+});
+
 test('a computer whose seller\'s program was started just now: again in a minute, and with the same key it is bought then', async (t) => {
   const x = await open(t, createComputerScene, 'compute');
   const { programs } = x.s.j41;

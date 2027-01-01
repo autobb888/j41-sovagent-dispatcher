@@ -18163,9 +18163,7 @@ async function settleHeldPayment(state, jobId, way) {
   const { part } = held;
   const error = giveBack(state, {
     job: { id: jobId }, agentId: agentInfo.id, payee: { jobAmount: Number(part ? part.price : paid.amount), buyerPayAddress: paid.to ?? (part && paid.who), buyerVerusId: paid.who, currency: paid.currency },
-  }, `${part ? `${wordsOf(part)} of this hire wasn't begun` : 'nothing was begun for this hire'}, because its payment couldn't be seen`, {
-    more: { isForPayment: true, ...(part && { part: { ...part, jobId } }) }, ...(part && { key: refundKeyOf(part) }),
-  });
+  }, `${part ? `${wordsOf(part)} of this hire wasn't begun` : 'nothing was begun for this hire'}, because its payment couldn't be seen`, part ? asPart(part, jobId) : { more: { isForPayment: true } });
   if (error) return { error };
   clearHeldHire(state, jobId);
   return { ok: true, jobId, way };
@@ -18305,11 +18303,19 @@ function canTakeOf(state) {
   return state.canTake;
 }
 
+/** The refund of one part of a hire, which has a line of its own in the list (fileHireForRefund). */
+const asPart = (part, jobId) => ({ more: { isForPayment: true, part: { ...part, jobId } }, key: refundKeyOf(part) });
+
 /** The computers that are rented out here, as the sealed hires of computers see them. */
 function rentalsOf(state) {
   state.rentals ??= require('./sealed-hires/rentals').createRentals({
     state, settings: loadDispatcherConfig, clientOf: (agentInfo) => agentClientProxy(state, agentInfo), agentCfgOf: (agentInfo) => loadAgentConfig(agentInfo.id),
     refused: (agentInfo, job, e) => skipRefusedRentalStart(state, job, agentInfo, agentClientProxy(state, agentInfo), e),
+    giveBack: (agentInfo, jobId, part, why) => {
+      const { who, to, currency } = state.sealedHires.paidFor(jobId);
+      const payee = { jobAmount: Number(part.price), buyerPayAddress: to ?? who, buyerVerusId: who, currency };
+      if (!fileHireForRefund(state, { job: { id: jobId }, agentId: agentInfo.id, payee }, why, { abandoned: true, refundPercent: 100, ...asPart(part, jobId) })) throw Object.assign(new Error('the refund could not be filed'), { code: 'HIRE_DISK' });
+    },
   });
   return state.rentals;
 }
@@ -18448,8 +18454,9 @@ async function onTopMayBegin(state, agentInfo, job, part) {
   const held = state.heldHires?.get(job.id);
   const isIts = held?.part?.id === part.id;
   if (isIts && (check.ok || check.isQuiet)) clearHeldHire(state, job.id);
-  // One at a time stands there: the next one is said when the first is settled.
-  if (!check.ok && !check.isQuiet && (!held || isIts)) noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job: { ...job, amount: part.price }, paid: true, stage: 'start' });
+  // One at a time stands there: the next one is said when the first is settled. What a sealed hire says itself stands there already.
+  const isSaid = () => Object.values(state.sealedHires?.of(agentInfo)?.sealed.byJob(job.id)?.kept().asks ?? {}).some(({ rowId }) => rowId === part.id);
+  if (!check.ok && !check.isQuiet && (!held || isIts) && !isSaid()) noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: check, job: { ...job, amount: part.price }, paid: true, stage: 'start' });
   return check.ok;
 }
 

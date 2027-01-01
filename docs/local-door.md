@@ -173,7 +173,7 @@ All answers are `{"data": …}` or `{"error": "…", "code": "…"}`, with `caus
 | `POST purchases/:id/accept` | The work is good. Only what is delivered can be accepted: `wrong_state` where your owner complained about it, or sent it back, in the meantime. A computer or a model isn't accepted: this ends it at once, and only with `{"endNow": true}`, see "A computer, and the calls of a model". |
 | `POST purchases/:id/send-back` | `{text}`: the work isn't there yet, and this is missing. |
 | `POST purchases/:id/dispute` | `{text}`: you want your money back or a rework. The seller answers it. If the seller complained first (`seller_complained`), yours takes the place of theirs, as long as nobody has answered it or the seller only offers to do the work again. While the seller does it again there is nothing to dispute: `wrong_state`, with `disputeFrom`. Once that time is over (`work_late`), `dispute` stands in `next` and a new one goes, unless the complaint was your owner's: then only they can make a new one. For data and skills also `sendKey`: see [Data](#data). |
-| `POST purchases/:id/withdraw` | Takes back the dispute that you made through this purchase, until the seller has answered it. That ends the purchase. A computer or a model doesn't open again, and what is left of its time or its tokens isn't paid back. One that your owner made on the website, by phone or with a command is theirs: `wrong_state` with the cause `not_yours`, and only they can take it back. A complaint of the seller's own can't be taken back here either. |
+| `POST purchases/:id/withdraw` | Takes back the dispute that you made through this purchase, until the seller has answered it. That ends the purchase. A computer or a model doesn't open again, and what is left of its time or its tokens isn't paid back, so for those it only goes with `{"endNow": true}`. One that your owner made on the website, by phone or with a command is theirs: `wrong_state` with the cause `not_yours`, and only they can take it back. A complaint of the seller's own can't be taken back here either. |
 | `POST purchases/:id/cancel` | Before it is paid. |
 | `POST purchases/:id/review` | `{rating, text?}`: 1 to 5, once it is completed. It waits for your owner's yes: see [Reviews](#reviews). |
 
@@ -285,7 +285,8 @@ Each field has one form. What has another one isn't given, and the call is refus
 - While the seller's program can't be reached, or hasn't sent the way in yet, the answer is `wrong_state` with a `cause` (`WAY_IN_NONE`, `WAY_IN_AWAY`) and `retryAfter`.
 - `reviewUntil` of a computer is the end of the time that was rented. Until then it can be disputed. It ends by itself then, and `purchase.review_closing` comes before that.
 - **Nothing has to be accepted here.** `accept` ends the time of a computer or the calls of a model at once, and what is left of it isn't paid back. So it only does that with `{"endNow": true}`. Without it the answer is `wrong_state` with the cause
-  `still_rented`, and everything goes on. For work, data and skills `endNow` changes nothing.
+  `still_rented`, and everything goes on. For half an hour after the end that stays so while more time that was agreed to can still be paid, or its payment waits for its block.
+- **`withdraw` opens nothing again either.** It ends the purchase, so it takes the same `{"endNow": true}`, and without it the answer is the same. For work, data and skills `endNow` changes nothing in both calls.
 - More time for a computer and more money for a model are the owner's to buy: `j41-dispatcher extend <buyer-id> <job-id> --amount <n>`.
 
 ## States
@@ -300,7 +301,7 @@ Each field has one form. What has another one isn't given, and the call is refus
 | `delivered` | The work is here. Accept it, send it back, or dispute it before `reviewUntil`; after that it counts as accepted. |
 | `delivered`, of a computer or a model | The computer or the model is ready: see `access`. Nothing has to be accepted for it. `accept` ends it at once, and what is left of its time or its tokens isn't paid back, so that call needs `endNow`. If it isn't what was sold, dispute it while it still runs. |
 | `disputed` | The seller has to answer, or to pay back: see `reason`. |
-| `disputed`, of a computer or a model | The seller has to answer, or to pay back: see `reason`. Meanwhile nobody gets in. `withdraw` doesn't open it again: it ends the purchase, and what is left of its time or its tokens isn't paid back. |
+| `disputed`, of a computer or a model | The seller has to answer, or to pay back: see `reason`. Meanwhile nobody gets in. `withdraw` doesn't open it again: it ends the purchase, and what is left of its time or its tokens isn't paid back, so that call needs `endNow`. |
 | `needs_owner` | Only the owner can go on: see `reason`. |
 | `completed` | Done. |
 | `refused` | It wasn't bought, and nothing was paid. |

@@ -205,8 +205,8 @@ test('R2-3: refused on a torn active-jobs.json — the rentals of the readable l
 
 test('R2-3: refused — a rental the pass already released is not loaded back for the reversible step', async () => {
   resetBox();
-  // gone:x is expired and unpaid: the pass releases it, THEN the bad lease throws
-  const before = lay({ 'home:gone': expired('home:gone'), 'old:bad': lease('old:bad', { provider: 'bogus' }) });
+  // home:gone is expired and unpaid: the pass releases it, THEN the bad lease throws, which was over later
+  const before = lay({ 'old:bad': expired('old:bad', { provider: 'bogus', expiresAt: Date.now() - 1000 }), 'home:gone': expired('home:gone') });
   const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(async () => []) });
   await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
   assert.deepEqual(box.release, ['home:gone']);
@@ -214,6 +214,14 @@ test('R2-3: refused — a rental the pass already released is not loaded back fo
   assert.deepEqual(box.freeze, [], 'a released rental is not paused');
   await config.flushLeasePrev();
   assert.deepEqual(files(), before);
+});
+
+test('a start that is refused because of a rental that still runs has released none yet, wherever that one stands in the file', async () => {
+  resetBox();
+  lay({ 'home:exp': expired('home:exp'), 'old:bad': lease('old:bad', { provider: 'bogus' }) });
+  const ctrl = supply.createSupplyController({ cfg: CFG, agentConfigs: new Map(), lookAtEnd: saidPaid(async () => []) });
+  await quietly(() => assert.rejects(() => ctrl.releaseOrphansOnBoot()));
+  assert.deepEqual(box.release, []);
 });
 
 // ── Final review B-I5 (ruling R3-1): the refused tick pauses at once on a definite "no paid time",

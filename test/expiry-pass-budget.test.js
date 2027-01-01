@@ -159,6 +159,19 @@ test('N3: a lease that nobody answers about goes once its time to wait is over, 
   assert.deepEqual([asked, released], [['job-1', 'job-2', 'job-3', 'job-1'], ['L2', 'L3', 'L1']]);
 });
 
+test('a program that is started again and again, with time for one question at each start, comes to all of them: the one that is over the longest first', async () => {
+  const over = { L1: 20, L2: 60, L3: 40 }; // minutes, in the order of the file
+  config.persistLeases(new Map(Object.entries(over).map(([id, ago]) => [id, { id, provider: 'fake-budget', state: 'ready', jobId: `job-${id}`, expiresAt: T0 - ago * 60_000, boundAgentId: null }])));
+  released.length = 0;
+  const clock = { t: T0 };
+  for (let i = 0; i < 3; i++) {
+    const ctrl = supply.createSupplyController({ cfg, agentConfigs: new Map(), now: () => clock.t,
+      lookAtEnd: saidPaid(slowPlatform([], clock)), expiryVerifyTimeoutMs: 1_000, expiryPassBudgetMs: 1_000 });
+    await quiet(() => ctrl.releaseOrphansOnBoot(() => false));
+  }
+  assert.deepEqual(released, ['L2', 'L3', 'L1']);
+});
+
 test('N3: each cleanup pass starts at the rental the previous one ran out of time for', async () => {
   const cli = require('../src/cli.js');
   const clock = { t: Date.now() };

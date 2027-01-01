@@ -35,12 +35,13 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
     },
   };
   const cfg = { compute: { enabled: true, max_usd_per_hour: 1, providers: { home: { agent_id: 'gpu', ...jailSettings(docker, { device_index: card, ...more }) } } } };
+  const givenBack = []; // [sovagent, hire, part, why] of each refund that was put on the owner's list
   const s = await createWayScene(t, {
     kind: 'computer', type: 'gpu-rental', listing, id: 'gpu', service: o.service, program: o.program,
     parts(_, p) {
       p.state = { agents: [p.sovagent], active: new Map(), available: [p.sovagent], seen: new Map(), outboundSshV1: isOnRelay.isOn, emitEvent: p.emit };
       p.state.computeSupply = createSupplyController({ cfg, agentConfigs: new Map(), now: () => Date.now() });
-      p.rentals = createRentals({ state: p.state, settings: () => cfg, clientOf: () => p.client, edge });
+      p.rentals = createRentals({ state: p.state, settings: () => cfg, clientOf: () => p.client, giveBack: ({ id }, ...its) => givenBack.push([id, ...its]), edge });
       return { mayExtend: (_, hire, { amount }) => (o.isStrict ? p.rentals.mayExtend(hire.jobId, amount, Boolean(hire.kept().computer?.isDone)) : 'yes'), ways: { computer: createComputerWay({ ...p.rentals, ...o.rentals }) } };
     },
     orderOf({ note, keep }) {
@@ -48,7 +49,7 @@ async function createComputerScene(t, { listing = LISTING, relay = false, settin
       return { ...is, text: (secrets) => { keep({ secret: extraKey(secrets.jobSecret, 'ssh') }); return is.text(secrets); } };
     },
   });
-  Object.assign(s, { docker, cfg, relay: isOnRelay });
+  Object.assign(s, { docker, cfg, relay: isOnRelay, givenBack });
   await s.start();
 
   const { order, paid, restart } = s;

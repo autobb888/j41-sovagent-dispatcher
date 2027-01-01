@@ -1949,8 +1949,8 @@ A renter can buy more time **while the box is running**: they request a session 
 your dispatcher answers it, and the lease expiry moves out. The rules:
 
 - **Whole periods only.** One period's price buys one more period of your listing. An
-  amount under one period is rejected at approval, before the buyer sends anything — there
-  is no pro-rata, matching the term they accepted at hire.
+  amount under one period is rejected at approval, before the buyer sends anything, and you
+  can't say yes to it by hand either — there is no pro-rata, matching the term they accepted at hire.
 - **Payment moves the clock, not approval.** The expiry advances on `job.extension_paid`.
 - **Time is added, not reset** — an extension is appended to the time already held.
 - **A dead box cannot be extended.** Once the lease has expired or been released, the
@@ -1961,9 +1961,11 @@ your dispatcher answers it, and the lease expiry moves out. The rules:
   new start of your program. In a dispute and in a hire that is over nothing is waited for: the computer is taken back at its
   end. What was paid and never counted stands in `refunds list`, like other money that you owe back.
 - **A computer that is gone before its time** (its machine stopped, or your program doesn't find it any more after a new start)
-  is told to both of you once, and no other one is started by itself. So is more time that was paid for and could be given on no
-  computer any more. The buyer can open a dispute while the hire is open, and there you can give money back. A computer counts
-  as gone when that is said twice, a minute apart.
+  is told to both of you once, and no other one is started by itself. The buyer can open a dispute while the hire is open, and
+  there you can give money back. A computer counts as gone when that is said twice, a minute apart.
+- **More time that was paid for and couldn't be given any more** is told to both of you once too, and what it cost waits in
+  `refunds list` for your yes, without the buyer having to ask. It is the same where your own Verus node didn't show that payment
+  until the computer was gone: the money then goes out only once the node shows it.
 - **When the time is over the hire ends by itself.** A buyer who says `complete` before that ends it at once, with the
   time that is left. Their dispatcher tells them so before it asks.
 - Rental extensions are decided on the **lease**, not on host CPU/RAM. The capacity gate

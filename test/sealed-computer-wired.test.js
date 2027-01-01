@@ -59,7 +59,7 @@ async function dispatcher(s) {
     agents: [sovagent], active: new Map(), seen: new Map(), queue: [], available: [sovagent], pendingPayment: new Map(), retries: new Map(), capabilities: new Map([['gpu', { services: [{ serviceType: 'gpu-rental' }] }]]),
     emitEvent: (event, data) => { s.events.push([event, data]); }, chainSource: { describe: () => ({ state: 'configured' }), getIdentityNow: async (who) => (who === SELLER ? { iAddress: SELLER, identity: s.identity } : null) },
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: createSupplyController({ cfg: loadDispatcherConfig(), agentConfigs: new Map(), now: () => Date.now() }),
-    _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client }, _sealedHiresOn: true, hireChecks: { ...AS_SIGNED, ofBuyer: async () => ({ ok: true }), signedBy: async () => true }, paymentLook: AS_PAID, outboundSshV1: false,
+    _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(), _testAgentSession: { client }, _sealedHiresOn: true, warnings: { of: async () => new Map() }, hireChecks: { ...AS_SIGNED, ofBuyer: async () => ({ ok: true }), signedBy: async () => true }, paymentLook: AS_PAID, outboundSshV1: false,
   };
   const service = cli.sealedHiresOf(state);
   const p = { sovagent, client, state, service, said: () => service.of(sovagent).seller.list() };
@@ -146,7 +146,7 @@ test('a dispute about it starts no worker, and after a crash nobody files a refu
   assert.deepEqual(cli.loadPendingRefunds(), {});
 });
 
-test('a computer whose machine stops is taken down, and its hire says so. More time that is paid after that starts no other one, and nobody files a refund for it', async (t) => {
+test('a computer whose machine stops is taken down, and its hire says so. More time that is paid after that starts no other one, and only what it cost waits to go back', async (t) => {
   const s = await world(t);
   const hired = await s.hired();
   const late = await s.more(hired, 1, { isPaid: false });
@@ -159,9 +159,15 @@ test('a computer whose machine stops is taken down, and its hire says so. More t
   assert.match(s.lines.join('\n'), /HIRE_COMPUTER_GONE/);
 
   s.paid(hired, late);
+  const list = path.join(dispatcherDir, 'pending-refunds.json');
+  fs.mkdirSync(list); // nothing can be written there, so the owner isn't told of a refund that waits
   await s.program.webhook('job.extension_paid', hired.job.id, { extensionId: late.id, amount: 1 });
+  assert.equal(s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_LATE')).length, 0);
+  fs.rmdirSync(list);
+  await s.look(hired);
   await s.program.poll();
-  assert.deepEqual([(await s.wrote(hired)).length, s.docker.containers.length, cli.loadPendingRefunds()], [2, 1, {}], s.lines.join('\n'));
+  assert.deepEqual([(await s.wrote(hired)).length, s.docker.containers.length], [2, 1], s.lines.join('\n'));
+  assert.deepEqual(Object.entries(cli.loadPendingRefunds()).map(([key, { refundAmount, status, buyerAddress }]) => [key, refundAmount, status, buyerAddress]), [[`extra:${late.id}`, 1, 'pending_approval', BUYER]]);
   assert.equal(s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_LATE')).length, 1);
   assert.equal((await s.more(hired, 0.5, { isPaid: false })).status, 'rejected');
 });
@@ -312,18 +318,103 @@ for (const [more, what] of Object.entries(AT_END)) {
   });
 }
 
+test('Junction41 calls more time paid, and the Verus node here doesn\'t show that payment until the computer is gone: both sides hear it once, and the seller can send it back', async (t) => {
+  const s = await world(t);
+  setRentalLeaseHooks(cli.rentalLeaseHooks(s.program.state));
+  t.after(() => setRentalLeaseHooks({}));
+  const hired = await s.hired();
+  const hook = s.program.state.paymentLook;
+  const missing = { ok: false, code: 'HIRE_PAYMENT_NOT_THERE', message: 'the node doesn\'t show the payment' };
+  let isQuiet = true;
+  let isShown = false;
+  s.program.state.paymentLook = { ...hook, atStart: async (seller, job, o) => (!o.part || isShown ? hook.atStart(seller, job, o) : { ...missing, part: o.part, ...(isQuiet && { isQuiet }) }) };
+  const row = await s.more(hired, 0.5, { isPaid: false });
+  row.agentTxid = 'c'.repeat(64);
+  s.paid(hired, row);
+  const controller = s.program.state.computeSupply;
+  const isThere = async (ago) => {
+    controller.recordLease({ ...s.lease(hired), expiresAt: Date.now() - ago }, undefined, 'gpu');
+    await s.look(hired); // it notes that end
+    await cli._cleanupCompletedJobs(s.program.state);
+    return !s.box().isRemoved;
+  };
+  assert.deepEqual([await isThere(1000), await isThere(29 * 60_000), (await s.wrote(hired)).length], [true, true, 0]);
+  isQuiet = false; // it was looked for long enough, so the owner sees it
+  await s.look(hired);
+  assert.match(s.said(hired).sentence, /doesn't show the payment/);
+  assert.equal(await isThere(29 * 60_000), true);
+  assert.equal(s.program.state.heldHires?.size ?? 0, 0, 'its own hire says it, so it stands nowhere else');
+  assert.equal(await isThere(31 * 60_000), false);
+  for (let i = 0; i < 3; i++) await s.look(hired);
+  const words = await s.wrote(hired);
+  assert.equal(words.length, 1, words.join('\n'));
+  assert.match(words[0], /^You paid 0\.5 VRSCTEST for more time, and no time could be given for it: this program can't see that payment yet, .*Once the payment shows, all of it can go back to you: .*you don't have to ask for it/);
+  const heard = s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_'));
+  assert.equal(heard.length, 1, heard.join('\n'));
+  assert.match(heard[0], /HIRE_COMPUTER_PAID_UNSEEN: Junction41 says that the buyer paid 0\.5 VRSCTEST .*your Verus node doesn't show that payment.*Its refund waits for your yes, and goes out once your node shows the payment: j41-dispatcher refunds list/);
+
+  const key = `extra:${row.id}`;
+  const { [key]: refund } = cli.loadPendingRefunds();
+  assert.deepEqual([refund.refundAmount, refund.status, refund.buyerAddress, refund.part.jobId, refund.part.txid], [0.5, 'pending_approval', BUYER, hired.job.id, row.agentTxid]);
+  assert.match(refund.reason, /the buyer paid 0\.5 VRSCTEST for more time, .* so no time came of it/);
+  // The node has caught up, the hire ends, the program starts anew: nothing is said twice, no time begins, and the refund stays on the list.
+  isShown = true;
+  await s.look(hired);
+  hired.job.status = 'completed';
+  await s.look(hired);
+  assert.deepEqual([(await s.wrote(hired)).length, s.docker.containers.length, s.lines.filter((line) => line.includes('HIRE_COMPUTER_PAID_')).length], [1, 1, 1]);
+  assert.deepEqual([cli.loadPendingRefunds()[key]?.status, s.program.state.heldHires?.size ?? 0], ['pending_approval', 0]);
+
+  // The one command: nothing leaves before the node shows the payment, and what it was once it does.
+  const sent = [];
+  const back = 'd'.repeat(64);
+  const seenOnNode = new Set([back]);
+  const txOf = (txid, from, to, amount) => ({ txid, confirmations: 20, blockhash: 'ab', blocktime: Math.floor(Date.now() / 1000), vin: [{ addresses: [from] }], vout: [{ valueSat: amount * 1e8, scriptPubKey: { addresses: [to], hex: `76a914${'0'.repeat(40)}88ac` } }] });
+  Object.assign(s.program.state.chainSource, {
+    getHeight: async () => 1000, getIdentityAt: async () => ({ primaryaddresses: ['RTheBuyersKey'], minimumsignatures: 1, revoked: false }),
+    getTransaction: async (txid) => (!seenOnNode.has(txid) ? null : txid === back ? txOf(back, SELLER, BUYER, 0.5) : txOf(txid, BUYER, SELLER, 0.5)),
+  });
+  s.program.client.getChainInfo = async () => ({ blockHeight: 1000 });
+  s.program.state._testAgentSession.sendCurrency = async (to, amount) => { sent.push([to, amount]); return back; };
+  await cli.refundsApprove(s.program.state, key, { yes: true });
+  assert.deepEqual(sent, [], s.lines.slice(-6).join('\n'));
+  seenOnNode.add(row.agentTxid);
+  for (let i = 0; i < 2; i++) await cli.refundsApprove(s.program.state, key, { yes: true });
+  assert.deepEqual(sent, [[BUYER, 0.5]], s.lines.slice(-6).join('\n'));
+});
+
 test('more time whose payment stops counting while it runs is taken back from the end, and comes back once it is paid again', async (t) => {
   const s = await world(t);
   const hired = await s.hired();
   const was = s.lease(hired).expiresAt;
+  const hire = () => s.program.service.of(s.program.sovagent).sealed.byJob(hired.job.id);
   for (const word of ['unpaid', 'expired', 'stranded', 'closed']) {
     const row = await s.more(hired, 0.5);
     await s.until(() => s.lease(hired).expiresAt > was + HOUR);
     near(s.lease(hired).expiresAt - was, 2 * HOUR);
-    row.status = word;
+    const isPoll = word === 'unpaid'; // as Junction41's own news of it does, or as the next look at the list does
+    const hears = async (reversed) => {
+      if (isPoll) { await cli.pollForJobs(s.program.state).catch(() => {}); return; }
+      await s.program.webhook(reversed ? 'job.payment.conflicted' : 'job.extension_paid', hired.job.id, { extensionId: row.id, reversed, amount: 0.5 });
+    };
+    const stops = () => { row.status = word; hired.job.amount -= 0.5; };
+    stops();
+    await hears(true);
+    near(s.lease(hired).expiresAt, was);
+    await s.until(() => hire().kept().computer.until < was + HOUR); // the hire has written down the end that is true now, without anybody asking it
+    near(hire().kept().computer.until, was);
+    assert.deepEqual(hire().kept().computer.added, [], word);
+
+    s.paid(hired, row); // the very same one
+    await hears(false);
+    await s.until(() => s.lease(hired).expiresAt > was + HOUR);
+    near(s.lease(hired).expiresAt - was, 2 * HOUR);
+    stops();
     await cli.pollForJobs(s.program.state).catch(() => {});
     near(s.lease(hired).expiresAt, was);
+    assert.equal(s.lease(hired).appliedExtensions?.includes(row.id) ?? false, false);
   }
+  assert.deepEqual(await s.wrote(hired), []);
 });
 
 test('a payment that dies ends the computer, and the way of the hires from before doesn\'t start it again', async (t) => {

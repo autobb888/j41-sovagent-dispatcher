@@ -972,7 +972,11 @@ function createSupplyController({ cfg, agentConfigs, now = Date.now, lookAtEnd =
     const keep = new Map();
     // One deadline for the boot's asks; the caller passes the same one to every controller of a boot.
     const expiryBudget = bootBudget || expiryPassBudget(expiryPassBudgetMs, now);
-    for (const [id, lease] of Object.entries(persisted)) {
+    // First those that nobody has to be asked about: a start that is refused because of one of them has let none go yet. Then those that are over, the longest over first: a program that
+    // is started again and again comes to each of them, also where one question takes all the time there is.
+    const startedAt = now();
+    const overAt = ([, lease]) => (Number(lease?.expiresAt) <= startedAt ? Number(lease.expiresAt) : 0);
+    for (const [id, lease] of Object.entries(persisted).sort((a, b) => overAt(a) - overAt(b))) {
       bootPassSeen.add(id);
       try {
         await bootPassLease(id, lease, keep, active, expiryBudget);
