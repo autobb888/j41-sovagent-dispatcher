@@ -3481,8 +3481,11 @@ program
         }
       }
       const isWork = !isGpuRentalJob(fullJob, rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob);
-      if (isWork && await readableHiresOf({}).isTooLate(fullJob, versionOf(agent.client))) {
-        console.error(`❌ SEALED_ONLY: ${require('./sealed-hires/errors').SENTENCES.SEALED_ONLY}. Nothing was signed or accepted.`);
+      const { state, agentInfo } = sealedForCommand(agentId, agent);
+      const isLate = await isReadableTooLate(state, agentInfo, fullJob, agent.client, { isWork }).catch(() => null);
+      if (isLate !== false) {
+        console.error(isLate ? `❌ SEALED_ONLY: ${require('./sealed-hires/errors').SENTENCES.SEALED_ONLY}. Nothing was signed or accepted.`
+          : '❌ CHAIN_UNREAD: nobody knows just now whether the orders of this sovagent are all sealed, because the chain can\'t be read, and Junction41 can read this one. Nothing was signed or accepted. Try again in a few minutes.');
         process.exit(1);
       }
       const who = { id: agentId, identity: keys.identity, iAddress: keys.iAddress };
@@ -18415,36 +18418,43 @@ const versionOf = (client) => () => client.request('GET', '/v1/version');
 /** `[seal] only = true`: this seller takes no work that Junction41 can read, whatever Junction41 says of it. */
 const takesOnlySealed = () => loadDispatcherConfig().seal?.only === true;
 
-/** True for work whose order Junction41 can read and that came after the end of those: it is held, and nothing is begun for it. One from before is taken still, unless this seller takes none. */
-async function heldAsReadable(state, agentInfo, job, client) {
-  if (!takesOnlySealed() && !(await readableHiresOf(state).isTooLate(job, versionOf(client)))) return false;
-  return holdAsReadable(state, agentInfo, job);
+/** Does the chain say of this sovagent that its orders are sealed? One source that shows the mark is enough. It throws where that can't be known: then nothing new is taken. */
+async function isMarkedSealed(state, agentInfo) {
+  const its = sealedHiresOf(state).of(agentInfo);
+  if (!its && require('./sealed-hires/service').mayHaveSealed(agentInfo)) throw new Error('its sealed hires can\'t be read');
+  return (await its?.published.marks() ?? []).some(Boolean);
 }
-
-function holdAsReadable(state, agentInfo, job) {
-  const code = 'SEALED_ONLY';
-  noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code, message: require('./sealed-hires/errors').SENTENCES[code] }, job, paid: jobPaymentReady(job) });
-  return true;
-}
-
-/** Does the chain say of this sovagent that its orders are sealed? One source that shows the mark is enough. It throws where nobody can be asked: then nothing new is taken. */
-const isMarkedSealed = async (state, agentInfo) => (await sealedHiresOf(state).of(agentInfo)?.published.marks() ?? []).some(Boolean);
 
 /**
- * The same for an order of data, by the mark on the chain alone: a Junction41 that doesn't take data sealed yet says that every hire is sealed and means work.
- * A sale that this program has begun goes on. While the chain can't be read nothing new is begun, and every poll asks again.
+ * Must this new order be left, because every order is sealed and Junction41 can read this one? For everything that is sold, the seller's mark on the chain says it, whatever
+ * Junction41 shows. For work (`isWork`) its word is enough too, and one that was ordered before it said so is taken still: for the other kinds it may have begun with sealed
+ * orders later. Throws where the chain can't be read.
  */
-async function heldAsReadableSale(state, agentInfo, job) {
-  if (job.sealed || require('./dataset-sale-files').isSaleOf(agentDirOf(agentInfo), job.id)) return false;
+async function isReadableTooLate(state, agentInfo, job, client, { isWork }) {
+  if (job.sealed) return false;
+  if (isWork) {
+    if (takesOnlySealed()) return true;
+    const readable = readableHiresOf(state);
+    if (await readable.endedAt(versionOf(client)) !== null) return readable.isTooLate(job, versionOf(client));
+  }
+  return isMarkedSealed(state, agentInfo);
+}
+
+/** True for such an order: it is held, with a sentence, and nothing is begun for it. What this program has begun goes on. While the chain can't be read nothing new is begun either, and every poll asks again. */
+async function heldAsReadable(state, agentInfo, job, client, { isWork }) {
+  if (require('./dataset-sale-files').isSaleOf(agentDirOf(agentInfo), job.id)) return false;
   state.markUnread ??= new Set();
-  let isMarked;
-  try { isMarked = await isMarkedSealed(state, agentInfo); } catch {
-    if (!state.markUnread.has(agentInfo.id)) console.warn(`[Sale] ${agentInfo.id}: the chain can't be read just now, so nobody knows whether its orders are all sealed. An order that Junction41 can read waits until it can.`);
+  let isLate;
+  try { isLate = await isReadableTooLate(state, agentInfo, job, client, { isWork }); } catch {
+    if (!state.markUnread.has(agentInfo.id)) console.warn(`[HIRE] ${agentInfo.id}: nobody knows just now whether its orders are all sealed, because the chain can't be read. An order that Junction41 can read waits until it can.`);
     state.markUnread.add(agentInfo.id);
     return true;
   }
   state.markUnread.delete(agentInfo.id);
-  return isMarked && holdAsReadable(state, agentInfo, job);
+  if (!isLate) return false;
+  const code = 'SEALED_ONLY';
+  noteHeldHire(state, { jobId: job.id, agentId: agentInfo.id, gate: { code, message: require('./sealed-hires/errors').SENTENCES[code] }, job, paid: jobPaymentReady(job) });
+  return true;
 }
 
 /** Null if the hire may be started: its buyer signed it, and it is paid. Otherwise it is held, which says why, and the next poll asks again. */
@@ -18733,14 +18743,12 @@ async function pollForJobs(state) {
               datasetSalesOf(state).notNow(job.id);
               continue;
             }
-            if (sale && await heldAsReadableSale(state, agentInfo, fullJob)) continue;
             if (fullJob?.jobHash && fullJob?.buyerVerusId) {
               const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
               if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) continue;
-              if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
-                if (await heldAsReadable(state, agentInfo, fullJob, agent.client)) continue;
-                if (!(await modelAllowsAccept(state, agentInfo, job.id))) continue;
-              }
+              const isWork = !isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental');
+              if (await heldAsReadable(state, agentInfo, fullJob, agent.client, { isWork })) continue;
+              if (isWork && !(await modelAllowsAccept(state, agentInfo, job.id))) continue;
               if (!state._inviteHeld) state._inviteHeld = new Set();
               const agentCfg = loadAgentConfig(agentInfo.id);
               let inspect;
@@ -19956,15 +19964,13 @@ async function handleWebhookEvent(state, agentId, payload) {
           datasetSalesOf(state).notNow(jobId);
           return;
         }
-        if (sale && await heldAsReadableSale(state, agentInfo, fullJob)) return;
         if (!sale && heldForSetAside(state, fullJob)) return; // the poll accepts it once there is a place
         if (fullJob?.jobHash && fullJob?.buyerVerusId) {
           const _rentalSvcs = servicesForAgent(state, agentInfo, loadAgentConfig);
           if (shouldRefuseLanGpuRental(agentInfo.id, fullJob, _rentalSvcs, undefined, { outboundSshV1: !!state.outboundSshV1 })) return;
-          if (!isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental')) {
-            if (await heldAsReadable(state, agentInfo, fullJob, agent.client)) return;
-            if (!(await modelAllowsAccept(state, agentInfo, jobId))) return;
-          }
+          const isWork = !isGpuRentalJob(fullJob, _rentalSvcs) && !isDatasetJob(fullJob) && !jobOwnsModelWindow(fullJob) && !sellsCatalog(agentInfo.kind) && !(_rentalSvcs || []).some((s) => s && s.serviceType === 'gpu-rental');
+          if (await heldAsReadable(state, agentInfo, fullJob, agent.client, { isWork })) return;
+          if (isWork && !(await modelAllowsAccept(state, agentInfo, jobId))) return;
           if (!state._inviteHeld) state._inviteHeld = new Set();
           const agentCfg = loadAgentConfig(agentInfo.id);
           let inspect;
@@ -20587,7 +20593,7 @@ async function handleWebhookEvent(state, agentId, payload) {
             }
             clearPriceHold(state, bountyJobId);
           }
-          if (await heldAsReadable(state, agentInfo, fullJob, agent.client)) return;
+          if (await heldAsReadable(state, agentInfo, fullJob, agent.client, { isWork: true })) return;
           if (!(await modelAllowsAccept(state, agentInfo, bountyJobId))) return;
           if (!(await acceptHire(state, agent, agentInfo, bountyJobId, fullJob))) return; // it waits for its payment, as every other hire does
           console.log(`[Webhook] ✅ Bounty job ${bountyJobId.substring(0, 8)} accepted (pay→${agentInfo.address.slice(0, 8)}...)`);
@@ -23555,9 +23561,11 @@ function sealedForCommand(agentId, agent = null) {
   const { key, identity, iAddress, address } = loadAgentKeys(agentId);
   const agentInfo = { id: agentId, key, identity, iAddress, address };
   const agentSessions = new Map(agent ? [[agentId, { agent, authedAt: Date.now() }]] : []);
-  const service = sealedHiresOf({ agents: [agentInfo], agentSessions, active: new Map(), queue: [], reactivationQueue: [] });
+  const state = { agents: [agentInfo], agentSessions, active: new Map(), queue: [], reactivationQueue: [] };
+  const service = sealedHiresOf(state);
   const parts = service.of(agentInfo);
   return {
+    state,
     agentInfo,
     service,
     parts,

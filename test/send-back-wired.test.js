@@ -49,7 +49,7 @@ const { SETTLED_ON_J41 } = require('../src/stranded-refunds');
 const { parkLiveHires } = require('../src/set-aside');
 const { createHash } = require('node:crypto');
 const { keyOf } = require('./helpers/key-of');
-const { AS_PAID, AS_SIGNED, SELLER, BUYER } = require('./helpers/signed-hire');
+const { AS_PAID, AS_SIGNED, NO_NODE, SELLER, BUYER } = require('./helpers/signed-hire');
 const g = require('./helpers/signing-goldens');
 
 let made = 0;
@@ -68,7 +68,7 @@ function world(t, change = {}) {
   w.state = {
     agents: [agentInfo], active: new Map(), seen: new Map([[id, Date.now()]]), queue: [], available: [agentInfo], pendingPayment: new Map(), retries: new Map(),
     capabilities: new Map([['agent-1', { services: [{ id: 'svc-1', serviceType: w.job.serviceType, price: 3, verusId: SELLER }] }]]),
-    emitEvent: (type, data) => events.push({ type, ...data }), hireChecks: AS_SIGNED, paymentLook: AS_PAID, llmHealth: new Map(),
+    emitEvent: (type, data) => events.push({ type, ...data }), hireChecks: AS_SIGNED, chainSource: NO_NODE, paymentLook: AS_PAID, llmHealth: new Map(),
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), reactivationQueue: [], computeSupply: { getLeases: () => [] },
     _devUnsafe: true, _containerCrashes: new Map(), _agentErrors: new Map(), _lastExtensionCheck: new Map(),
     _testAgentSession: { client: {

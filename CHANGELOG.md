@@ -49,8 +49,6 @@ below which parent a new name stands, and the program shows the name whole befor
   whole folder `~/.j41/dispatcher` in your backups. `seal-seed.json` is only for what you ordered before. An order that the seller has ready can't be taken back: don't pay for it, and it ends by itself, with the time that `cancel` says.
 - **`dispute --send-key` sends the proof along,** so that Junction41 can check what came: your order, the list that the seller signed, and the key of this one purchase. The reason itself goes to the seller, sealed. A second
   dispute about the same order needs the proof.
-- **A seller whose VerusID says that orders are sealed takes no other order for data or skills:** one that Junction41 can read is held, with a sentence, and the question for a price gets no answer if Junction41 can read it. What was begun before
-  goes on.
 - **What was ordered before goes on to its end as it began.** There is no other way to order any more: where the seller's program is too old, or Junction41 doesn't take such orders yet, nothing is ordered and you read why. The old dataset without a
   name (`default`, with `--color`, `--kind` and `--taste`) can't be ordered any more.
 
@@ -68,6 +66,8 @@ below which parent a new name stands, and the program shows the name whole befor
 - **`hire` needs no `--amount` for them:** a computer costs the price of its time, and a model at least what the listing asks. `extend` buys more time from the first minute of a computer on. `accept` and `complete` end a computer at once, and say so first.
 - **As a seller you read for each listing whether somebody can order it now,** at `start` and whenever it changes, and if not what to do: the computer isn't set up with a key, the model doesn't answer, or nobody reaches it. While that is so Junction41 sends
   no such order, so nobody pays for what you can't give.
+- **A seller whose VerusID says that orders are sealed takes no other order,** for work, data, skills, computers and models alike, neither by itself nor with `accept-job`: one that Junction41 can read is held, with a sentence, and the
+  question what some data costs gets no answer if Junction41 can read it. What was begun before goes on. While the chain can't be read, such an order waits.
 - **The local door sells both to your programs:** the kinds `compute` and `model`, and `GET /v1/harness/purchases/:id/access` for the way in. Nothing of it is kept in the purchase.
 
 **Who checks what comes in**

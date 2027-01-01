@@ -17,7 +17,7 @@ const { test, after, beforeEach } = require('node:test');
 const cli = require('../../src/cli.js');
 const { keyOf } = require('../helpers/key-of');
 const { testKey } = require('../helpers/real-identity');
-const { AS_PAID, AS_SIGNED } = require('../helpers/signed-hire');
+const { AS_PAID, AS_SIGNED, NO_NODE } = require('../helpers/signed-hire');
 const world = require('../helpers/sale-world');
 const { identityOf } = require('../helpers/sealed-seller-scene');
 
@@ -65,7 +65,7 @@ function setUp(jobs, { agent: more = {}, services = [{ id: 'svc-1', serviceType:
     agents: [agent], available: [], active: new Map(), queue: [], seen: new Map(), retries: new Map(), pendingPayment: new Map(), reactivationQueue: [],
     _lastSentStatus: new Map(), _pendingWorkspace: new Map(), agentSessions: new Map(), capabilities: new Map([[agent.id, { services }]]), webhookMode: true, hireChecks: AS_SIGNED, paymentLook: AS_PAID,
     emitEvent: (type, data) => events.push([type, data]),
-    chainSource: { describe: () => ({ state: 'not_configured' }) }, // the chain as Junction41 shows it
+    chainSource: NO_NODE,
     _testAgentSession: { client, authenticate: async () => {} },
     datasetSales: {
       offer: (a, job) => { assert.equal(a, agent); sales.offered.push(job.id); sales.open.add(job.id); },
@@ -554,10 +554,64 @@ test('whose mark on the chain says that orders are sealed: one for data that Jun
       assert.equal(saidAbout(fresh.id).some((line) => /can be read by Junction41, so it isn't taken/.test(line)), isMarked === true, saidAbout(fresh.id).join('\n'));
       assert.ok(!saidAbout(fresh.id).some((line) => /accept-job/.test(line)), 'nobody is told to take it by hand');
       await pollForJobs(w.state);
-      assert.equal(said.filter((line) => /nobody knows whether its orders are all sealed/.test(line)).length, isMarked === null ? 1 : 0, 'said once');
+      assert.equal(said.filter((line) => /nobody knows just now whether its orders are all sealed/.test(line)).length, isMarked === null ? 1 : 0, 'said once');
     }
   }
 });
+
+/** What else is sold, each as Junction41 lists it. */
+const SOLD = {
+  work: { serviceType: 'agent', kind: 'agent', price: 1 }, 'a computer': { serviceType: 'gpu-rental', kind: 'compute', price: 1 }, 'a model': { serviceType: 'api-endpoint', kind: 'api', price: 1 },
+};
+for (const [what, { kind, ...service }] of Object.entries(SOLD)) {
+  const order = (over) => job({ serviceType: service.serviceType, ...over });
+  /** One seller of it, with the mark on the chain as `mark` says: null where the node doesn't answer. */
+  const seller = (jobs, mark, sealedOnly) => {
+    const w = setUp(jobs, { agent: { kind }, services: [{ id: 'svc-1', verusId: SELLER, ...service }] });
+    w.answers.getIdentityRaw = async () => ({ data: { identity: identityOf([{ name: 'It', ...service, status: 'active' }], { iAddress: SELLER, isMarked: false }) } });
+    w.state.outboundSshV1 = true; // a computer at home can be reached
+    w.answers.request = async (_, url) => (url === '/v1/version' ? { hires: { sealedOnly }, sealedKinds: [] } : {});
+    w.state.chainSource = { describe: () => ({ state: 'configured' }), getIdentityNow: async () => { if (mark === null) throw new Error('no answer'); return { iAddress: SELLER, identity: identityOf([{ name: 'It', ...service, status: 'active' }], { iAddress: SELLER, isMarked: mark }) }; } };
+    return w;
+  };
+  const isHeld = (w) => [...(w.state.heldHires?.values() ?? [])].map(({ jobId, code }) => [jobId, code]);
+  const isTaken = (w, { id }) => w.calls.includes('acceptJob the job') && !w.state.heldHires?.has(id);
+
+  test(`${what}: once the chain says that the seller's orders are sealed, none is taken that Junction41 can read, whatever Junction41 shows; what was begun goes on`, async () => {
+    for (const [how, comes] of Object.entries(COMES)) {
+      const fresh = order();
+      const begun = order({ status: 'accepted' });
+      const w = seller([fresh, begun], true, false);
+      said.length = 0;
+      await comes(w, fresh);
+      assert.deepEqual([isHeld(w), w.calls.filter((call) => /^(?!get|request GET)/.test(call)), started().includes(fresh.id)], [[[fresh.id, 'SEALED_ONLY']], [], false], `${how}\n${said.join('\n')}`);
+      assert.ok(saidAbout(fresh.id).some((line) => /can be read by Junction41, so it isn't taken/.test(line)), said.join('\n'));
+      assert.ok(!saidAbout(fresh.id).some((line) => /accept-job/.test(line)), 'nobody is told to take it by hand');
+      await pollForJobs(w.state);
+      assert.deepEqual([w.state.pendingPayment.has(begun.id), isHeld(w).length], [true, 1], how);
+
+      const unmarked = order();
+      const free = seller([unmarked], false, false);
+      await comes(free, unmarked);
+      assert.ok(isTaken(free, unmarked), `${how}, no mark\n${said.join('\n')}`);
+
+      const unread = order();
+      const dark = seller([unread], null, false);
+      said.length = 0;
+      await comes(dark, unread);
+      await pollForJobs(dark.state);
+      assert.deepEqual([isHeld(dark), dark.calls.includes('acceptJob the job')], [[], false], `${how}, the node doesn't answer`);
+      assert.equal(said.filter((line) => /nobody knows just now whether its orders are all sealed/.test(line)).length, 1, 'said once');
+
+      // What it has of sealed hires can't be read here, so nobody asks the chain for it either.
+      const broken = order();
+      const torn = seller([broken], false, false);
+      fs.symlinkSync('sealed-hires', path.join(DISPATCHER, 'agents', torn.agent.id, 'sealed-hires')); // a link to itself
+      await comes(torn, broken);
+      assert.deepEqual([isHeld(torn), torn.calls.includes('acceptJob the job')], [[], false], `${how}, its folder is damaged`);
+    }
+  });
+}
 
 test('an order that can\'t be looked at just now is neither awaited nor forgotten', async () => {
   for (const trouble of ['getJob', 'getIdentityRaw', 'no hash']) {
@@ -754,8 +808,8 @@ test('job.reconnect doesn\'t make a sale new again', async () => {
 
 test('every other job asks Junction41 the same, in the same order, as before there were sales', async () => {
   const [first, chain] = ['getJob the job', 'getIdentityRaw iPiVpd42L8USkzhvXNttuQCgioesR3Xf9x'];
-  const gate = [first, chain];
-  const ofWork = [first, 'request GET', chain]; // does Junction41 still take orders that it can read?
+  const gate = [first, 'getIdentityRaw', chain]; // does the seller's own VerusID say that every order is sealed?
+  const ofWork = [first, 'request GET', 'getIdentityRaw', chain]; // and does Junction41?
   const polled = ['getMyJobs default', 'getMyJobs in_progress'];
   const after = ['getMyJobs disputed', 'getMyJobs rework'];
   const legacy = { serviceType: 'dataset', datasetTerms: { v: 1, canonical: '{}', hash: 'cd'.repeat(32) } };

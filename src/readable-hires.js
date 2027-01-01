@@ -2,7 +2,8 @@
 /**
  * Every hire of a sovagent's work is sealed. Here is what is left of the ones that Junction41 can read: when it stopped to take them, and whether an
  * order came before that. Those that were begun go on to their end, and one that it let through before is still taken. After that none is, whoever
- * passes it on. This is about work alone: for what else is sold, Junction41 may have begun with sealed orders later.
+ * passes it on. This is about work alone: for what else is sold, Junction41 may have begun with sealed
+ * orders later, and the mark on the seller's VerusID says it (cli.js).
  *
  * Junction41 says at GET /v1/version that every hire is sealed (`hires.sealedOnly`), and not since when. So the moment when this computer first
  * heard it is written down, and it counts for good: nothing that Junction41 says later opens it again.
