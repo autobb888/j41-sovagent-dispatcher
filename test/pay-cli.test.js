@@ -310,8 +310,7 @@ test('a payment to the seller\'s own i-address asks only how far the chain is, a
 });
 
 test('a job of its own price only: more than what was agreed to isn\'t paid', async (t) => {
-  const { s, run } = await scene(t, { noted: null });
-  await run(HIRE.filter((a) => a !== '--pay'));
+  const { s, run } = await scene(t); // ordered from here before every hire was sealed; for a sealed one: sealed-buyer-cli.test.js
   s.job = { ...s.job, amount: 200, payment: { ...s.job.payment, feeAmount: 10 } };
   const { out } = await run(['pay', 'agent-1', JOB]);
   assert.deepEqual([out.ok, out.code, s.broadcasts], [false, 'PAY_AMOUNT_DIFFERS', []]);

@@ -40,22 +40,6 @@ test('hire create-only copy does not say Pay later with --pay; CLI has pay compl
   assert.match(cli, /submitBuyerApiSessionReview/);
 });
 
-test('hire --pay gates wallet-pending BEFORE createJob (no unpaid leftover on PAY_PENDING)', () => {
-  const cli = require('./helpers/cli-source').cliSource();
-  const start = cli.indexOf(".command('hire <buyer-agent-id> <seller>')");
-  const end = cli.indexOf(".command('buyers')", start);
-  const hireSrc = cli.slice(start, end);
-  const plan = hireSrc.indexOf('planHirePayment(');
-  const create = hireSrc.indexOf('createJob(');
-  assert.ok(plan > -1, 'hire no longer calls planHirePayment');
-  assert.ok(create > -1, 'hire no longer calls createJob');
-  assert.ok(plan < create, 'planHirePayment must run BEFORE createJob so PAY_PENDING cannot mint an unpaid job');
-  assert.match(hireSrc, /\.option\('--wait'/);
-  const afterCreate = hireSrc.slice(create);
-  assert.doesNotMatch(afterCreate, /planHirePayment\(/,
-    'a second planHirePayment after createJob reintroduces the leftover-job bug');
-});
-
 test('pay --wait polls resolveWalletPending AFTER broadcast, not only before', () => {
   const cli = require('./helpers/cli-source').cliSource();
   const start = cli.indexOf(".command('pay <buyer-agent-id> <job-id>')");
@@ -69,16 +53,13 @@ test('pay --wait polls resolveWalletPending AFTER broadcast, not only before', (
   assert.match(paySrc.slice(waitAfter), /pending:\s*stillPending/);
 });
 
-test('hire --pay --wait also waits after broadcast; planHirePayment stays before createJob', () => {
+test('hire --pay --wait also waits after broadcast', () => { // that nothing is ordered while an earlier payment is on its way: sealed-buyer-cli.test.js
   const cli = require('./helpers/cli-source').cliSource();
   const start = cli.indexOf(".command('hire <buyer-agent-id> <seller>')");
   const end = cli.indexOf(".command('buyers')", start);
   const hireSrc = cli.slice(start, end);
-  const plan = hireSrc.indexOf('planHirePayment(');
-  const create = hireSrc.indexOf('createJob(');
   const save = hireSrc.indexOf('payJobOnce(');
-  assert.ok(plan > -1 && plan < create, 'PAY_PENDING gate stays before createJob');
-  assert.ok(save > create, 'stamp is after create+broadcast');
+  assert.ok(save > -1, 'hire pays through payJobOnce');
   const waitAfter = hireSrc.indexOf('waitWalletPendingUnlink(', save);
   assert.ok(waitAfter > save, 'hire --pay --wait must poll the NEW tx after payJobOnce');
   assert.match(hireSrc, /PAY_WAIT_TIMEOUT/);
